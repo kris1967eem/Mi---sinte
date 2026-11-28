@@ -890,4 +890,56 @@ private:
                             params.sustain->load(),
                             params.release->load());
 
-        filterAdsr.setParameters (params.fAttac
+        filterAdsr.setParameters (params.fAttack->load(),
+                                  params.fDecay->load(),
+                                  params.fSustain->load(),
+                                  params.fRelease->load());
+    }
+
+    struct LfoCfg
+    {
+        int wave = 0, sync = 0, dest = 0;
+        double rate = 1.0, amt = 0.0, fade = 0.0;
+        bool poly = true;
+    };
+
+    VoiceParams params;
+    Envelope adsr;
+    Envelope filterAdsr;
+    juce::Random random;
+
+    double phase[kMaxUnison] {};
+    double masterPhase[kMaxUnison] {};
+    double syncDelta[kMaxUnison] {};
+    double dt[kMaxUnison] {};
+    float gainL[kMaxUnison] {};
+    float gainR[kMaxUnison] {};
+    float driftVal[kMaxUnison] {};
+    float driftTarget[kMaxUnison] {};
+    int driftTimer[kMaxUnison] {};
+
+    LfoCfg lfo[kNumLfos];
+    double lfoPhase[kNumLfos] {};
+    double lfoHold[kNumLfos] {};
+    double lfoRateOct[kNumLfos] {};
+    double lfoAge = 0.0;
+    double lfoPitch = 0.0, lfoCut = 0.0, lfoDetune = 0.0, lfoPw = 0.0;
+    double lfoReso = 0.0, lfoSyncSemis = 0.0;
+    float lfoVol = 1.0f;
+    double bpm = 120.0;
+
+    double pwNow = 0.5;
+    double syncRatio = 1.0;
+    double tuneOffset = 0.0;
+    double targetNote = 60.0;
+    double glideNote = 60.0;
+    float bendSemitones = 0.0f;
+    float level = 0.0f;
+
+    double sL1 = 0.0, sL2 = 0.0, sR1 = 0.0, sR2 = 0.0;
+    double g = 0.0, h = 1.0, k = 1.0;
+    int coefCounter = 0;
+    int noteId = 0;
+
+    std::array<wavetable::WTOscillator, kMaxUnison> wtOscs;
+};
