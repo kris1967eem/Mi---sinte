@@ -1,30 +1,68 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <algorithm>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include "Wavetable/WTData.h"
 #include "Wavetable/WTOscillator.h"
 
-class WaveformDisplay : public juce::Component, private juce::Timer
+class WaveformDisplay : public juce::Component,
+                        public juce::FileDragAndDropTarget,
+                        private juce::Timer
 {
 public:
-    explicit WaveformDisplay (juce::AudioProcessorValueTreeState& state,
-                              std::shared_ptr<const wavetable::WavetableData> wt = nullptr)
-        : wavetable (std::move (wt))
+    WaveformDisplay (juce::AudioProcessorValueTreeState& state,
+                     std::function<std::shared_ptr<const wavetable::WavetableData>()> wtGetterFn,
+                     std::function<void (const juce::File&)> onFileDropFn)
+        : getWavetable (std::move (wtGetterFn)),
+          onFileDrop (std::move (onFileDropFn))
     {
-        waveParam    = state.getParameter ("wave");
-        waveRaw      = state.getRawParameterValue ("wave");
-        pwRaw        = state.getRawParameterValue ("pw");
-        syncRaw      = state.getRawParameterValue ("oscsync");
-        freqRaw      = state.getRawParameterValue ("syncfreq");
+        waveParam     = state.getParameter ("wave");
+        waveRaw       = state.getRawParameterValue ("wave");
+        pwRaw         = state.getRawParameterValue ("pw");
+        syncRaw       = state.getRawParameterValue ("oscsync");
+        freqRaw       = state.getRawParameterValue ("syncfreq");
 
-        oscTypeRaw   = state.getRawParameterValue ("oscType");
-        wtPosRaw     = state.getRawParameterValue ("wtPos");
+        oscTypeRaw    = state.getRawParameterValue ("oscType");
+        wtPosRaw      = state.getRawParameterValue ("wtPos");
+        wtInterpRaw   = state.getRawParameterValue ("wtInterp");
+        wtMorphRaw    = state.getRawParameterValue ("wtMorphMode");
         wtWarpModeRaw = state.getRawParameterValue ("wtWarpMode");
         wtWarpAmtRaw  = state.getRawParameterValue ("wtWarpAmt");
 
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
         startTimerHz (30);
+    }
+
+    bool isInterestedInFileDrag (const juce::StringArray& files) override
+    {
+        if (files.isEmpty())
+            return false;
+
+        const juce::File f (files[0]);
+        const auto ext = f.getFileExtension().toLowerCase();
+        return ext == ".wav" || ext == ".aif" || ext == ".aiff" || ext == ".flac";
+    }
+
+    void fileDragEnter (const juce::StringArray&, int, int) override
+    {
+        dragHover = true;
+        repaint();
+    }
+
+    void fileDragExit (const juce::StringArray&) override
+    {
+        dragHover = false;
+        repaint();
+    }
+
+    void filesDropped (const juce::StringArray& files, int, int) override
+    {
+        dragHover = false;
+        if (! files.isEmpty() && onFileDrop)
+            onFileDrop (juce::File (files[0]));
+        repaint();
     }
 
     void paint (juce::Graphics& g) override
@@ -33,17 +71,17 @@ public:
 
         g.setColour (juce::Colour (0xff101015));
         g.fillRoundedRectangle (bounds, 6.0f);
-        g.setColour (juce::Colour (0xff3d3d4a));
-        g.drawRoundedRectangle (bounds, 6.0f, 1.2f);
+        g.setColour (dragHover ? juce::Colour (0xff3fd0d4) : juce::Colour (0xff3d3d4a));
+        g.drawRoundedRectangle (bounds, 6.0f, dragHover ? 2.2f : 1.2f);
 
         const int oscType = (oscTypeRaw != nullptr) ? (int) oscTypeRaw->load() : 0;
-        const bool isWt = (oscType == 1) && (wavetable != nullptr);
+        const auto wt = getWavetable ? getWavetable() : nullptr;
+        const bool isWt = (oscType == 1) && (wt != nullptr);
 
         const auto area = bounds.reduced (12.0f, 14.0f);
         const float cy = area.getCentreY();
         const float amp = area.getHeight() * 0.48f;
 
-        // Linea central
         g.setColour (juce::Colours::white.withAlpha (0.07f));
         g.drawHorizontalLine ((int) cy, area.getX(), area.getRight());
 
@@ -52,17 +90,35 @@ public:
 
         if (isWt)
         {
-            const float pos01 = (wtPosRaw != nullptr) ? std::clamp (wtPosRaw->load(), 0.0f, 1.0f) : 0.0f;
-            const int wMode   = (wtWarpModeRaw != nullptr) ? (int) wtWarpModeRaw->load() : 0;
-            const float wAmt  = (wtWarpAmtRaw != nullptr) ? wtWarpAmtRaw->load() : 0.0f;
+            const float pos01  = (wtPosRaw != nullptr)      ? std::clamp (wtPosRaw->load(), 0.0f, 1.0f) : 0.0f;
+            const float interp = (wtInterpRaw != nullptr)   ? std::clamp (wtInterpRaw->load(), 0.0f, 1.0f) : 1.0f;
+            const bool spectral = (wtMorphRaw != nullptr)   ? (wtMorphRaw->load() > 0.5f) : false;
+            const int wMode    = (wtWarpModeRaw != nullptr) ? (int) wtWarpModeRaw->load() : 0;
+            const float wAmt   = (wtWarpAmtRaw != nullptr)  ? wtWarpAmtRaw->load() : 0.0f;
 
             const float fpos = pos01 * static_cast<float> (wavetable::WavetableData::kFrames - 1);
             const int f0 = std::min (static_cast<int> (fpos), wavetable::WavetableData::kFrames - 1);
             const int f1 = std::min (f0 + 1, wavetable::WavetableData::kFrames - 1);
-            const float frac = fpos - static_cast<float> (f0);
+            const float rawFrac = fpos - static_cast<float> (f0);
 
-            const float* d0 = wavetable->frame (f0, 0);
-            const float* d1 = wavetable->frame (f1, 0);
+            float frac = 0.0f;
+            if (interp > 0.001f)
+            {
+                if (interp < 0.5f)
+                {
+                    const float width = std::max (0.02f, interp * 2.0f);
+                    frac = std::clamp ((rawFrac - 0.5f) / width + 0.5f, 0.0f, 1.0f);
+                }
+                else
+                {
+                    const float s = (interp - 0.5f) * 2.0f;
+                    const float smooth = rawFrac * rawFrac * (3.0f - 2.0f * rawFrac);
+                    frac = rawFrac + (smooth - rawFrac) * s;
+                }
+            }
+
+            const float* d0 = spectral ? wt->spectralFrame (f0, 0) : wt->frame (f0, 0);
+            const float* d1 = spectral ? wt->spectralFrame (f1, 0) : wt->frame (f1, 0);
             constexpr int N = wavetable::WavetableData::kSamples;
 
             for (int i = 0; i <= steps; ++i)
@@ -120,6 +176,15 @@ public:
         g.strokePath (p, glow);
         g.setColour (waveColour.withAlpha (0.95f));
         g.strokePath (p, line);
+
+        if (dragHover)
+        {
+            g.setColour (juce::Colour (0xff101015).withAlpha (0.75f));
+            g.fillRoundedRectangle (bounds.reduced (2.0f), 5.0f);
+            g.setColour (juce::Colour (0xff3fd0d4));
+            g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
+            g.drawText ("DROP WAVETABLE", bounds.toNearestInt(), juce::Justification::centred);
+        }
     }
 
     void mouseDown (const juce::MouseEvent&) override
@@ -169,18 +234,23 @@ private:
 
     void timerCallback() override
     {
-        const int t   = (int) waveRaw->load();
+        const int t    = (int) waveRaw->load();
         const float pw = pwRaw->load();
         const bool sy  = syncRaw->load() > 0.5f;
         const float fq = freqRaw->load();
 
-        const int ot   = (oscTypeRaw != nullptr) ? (int) oscTypeRaw->load() : 0;
-        const float wp = (wtPosRaw != nullptr) ? wtPosRaw->load() : 0.0f;
+        const int ot   = (oscTypeRaw != nullptr)    ? (int) oscTypeRaw->load() : 0;
+        const float wp = (wtPosRaw != nullptr)      ? wtPosRaw->load() : 0.0f;
+        const float wi = (wtInterpRaw != nullptr)   ? wtInterpRaw->load() : 1.0f;
+        const int mm   = (wtMorphRaw != nullptr)    ? (int) wtMorphRaw->load() : 0;
         const int wm   = (wtWarpModeRaw != nullptr) ? (int) wtWarpModeRaw->load() : 0;
-        const float wa = (wtWarpAmtRaw != nullptr) ? wtWarpAmtRaw->load() : 0.0f;
+        const float wa = (wtWarpAmtRaw != nullptr)  ? wtWarpAmtRaw->load() : 0.0f;
+        const auto* wtPtr = (getWavetable)          ? getWavetable().get() : nullptr;
 
         if (t != lastType || pw != lastPw || sy != lastSync || fq != lastFreq
-            || ot != lastOscType || wp != lastWtPos || wm != lastWtWarpMode || wa != lastWtWarpAmt)
+            || ot != lastOscType || wp != lastWtPos || wi != lastWtInterp
+            || mm != lastWtMorph || wm != lastWtWarpMode || wa != lastWtWarpAmt
+            || wtPtr != lastWtPtr)
         {
             lastType = t;
             lastPw = pw;
@@ -188,14 +258,19 @@ private:
             lastFreq = fq;
             lastOscType = ot;
             lastWtPos = wp;
+            lastWtInterp = wi;
+            lastWtMorph = mm;
             lastWtWarpMode = wm;
             lastWtWarpAmt = wa;
+            lastWtPtr = wtPtr;
             setMouseCursor (ot == 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
             repaint();
         }
     }
 
-    std::shared_ptr<const wavetable::WavetableData> wavetable;
+    std::function<std::shared_ptr<const wavetable::WavetableData>()> getWavetable;
+    std::function<void (const juce::File&)> onFileDrop;
+
     juce::RangedAudioParameter* waveParam = nullptr;
     std::atomic<float>* waveRaw = nullptr;
     std::atomic<float>* pwRaw = nullptr;
@@ -204,6 +279,8 @@ private:
 
     std::atomic<float>* oscTypeRaw = nullptr;
     std::atomic<float>* wtPosRaw = nullptr;
+    std::atomic<float>* wtInterpRaw = nullptr;
+    std::atomic<float>* wtMorphRaw = nullptr;
     std::atomic<float>* wtWarpModeRaw = nullptr;
     std::atomic<float>* wtWarpAmtRaw = nullptr;
 
@@ -213,6 +290,10 @@ private:
     float lastFreq = -1.0f;
     int lastOscType = -1;
     float lastWtPos = -1.0f;
+    float lastWtInterp = -1.0f;
+    int lastWtMorph = -1;
     int lastWtWarpMode = -1;
     float lastWtWarpAmt = -1.0f;
+    const wavetable::WavetableData* lastWtPtr = nullptr;
+    bool dragHover = false;
 };
