@@ -50,9 +50,11 @@ private:
     void layoutLfo (LfoUI& u, int index, float s);
     void showPage (int page);
     void applyEnabledStates();
+    void updateOscTypeControls();
     void updateChordControls();
     void chooseChordFile();
     static void setKnobEnabled (Knob& k, bool enabled);
+    static void setKnobVisible (Knob& k, bool visible);
     static void scaleLabel (juce::Label& l, float s);
 
     MiSinteProcessor& proc;
@@ -61,6 +63,10 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
 
     juce::TextButton pageOscBtn, pageLfoBtn, pageFxBtn;
+
+    // --- Selector de tipo de oscilador (VA / WT) ---
+    juce::TextButton oscVaBtn, oscWtBtn;
+    juce::RangedAudioParameter* oscTypeParam = nullptr;
 
     // --- Pagina OSC: oscilador ---
     WaveformDisplay waveDisplay;
@@ -71,6 +77,13 @@ private:
     juce::TextButton syncBtn, resetBtn;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> syncA, resetA;
     Knob pulseWidth, syncFreq, octave, semi, fine, glide, drift, volume;
+
+    // Controles del Wavetable (visibles cuando WT esta activo)
+    Knob wtPos, wtWarpAmt;
+    juce::ComboBox wtWarpBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> wtWarpAttach;
+    juce::TextButton wtHqBtn;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> wtHqAttach;
 
     // Unison
     Knob unisonVoices, unisonDetune, unisonSpread, harmTilt;
@@ -95,12 +108,16 @@ private:
     // --- Pagina EFFECTS ---
     EffectsPage effectsPage;
 
-    // Estado para atenuar los knobs que no aplican
+    // Estado para atenuar y alternar controles
     std::atomic<float>* waveRaw = nullptr;
     std::atomic<float>* syncRaw = nullptr;
     std::atomic<float>* modeRaw = nullptr;
+    std::atomic<float>* oscTypeRaw = nullptr;
+    std::atomic<float>* wtWarpRaw = nullptr;
     int cachedWave = -1;
     int cachedMode = -1;
+    int cachedOscType = -1;
+    int cachedWtWarp = -1;
     int cachedChordVersion = -1;
     bool cachedSync = false;
     bool cachedValid = false;
