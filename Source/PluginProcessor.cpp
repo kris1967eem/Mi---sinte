@@ -3,6 +3,7 @@
 #include "SynthVoice.h"
 #include "DelayParameters.h"
 #include "Wavetable/WTDefault.h"
+#include "Wavetable/WTLoader.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 
 static constexpr int kNumVoices = 16;
@@ -11,17 +12,14 @@ MiSinteProcessor::MiSinteProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "STATE", createLayout())
 {
-    // 1. Cargar la wavetable por defecto
     defaultWavetable = wavetable::createDefaultWavetable();
 
-    // 2. Inicializar las tablas de los LFOs (a cero para evitar basura)
     for (auto& t : lfoTables) t.store (0.0f);
     for (int i = 0; i < kNumLfos; ++i) {
         lfoWaveName[i] = "";
         lfoWaveLoaded[i] = false;
     }
 
-    // 3. Configurar la voz
     VoiceParams vp;
     vp.wave       = apvts.getRawParameterValue ("wave");
     vp.attack     = apvts.getRawParameterValue ("attack");
@@ -57,12 +55,14 @@ MiSinteProcessor::MiSinteProcessor()
     // Wavetable params
     vp.oscType       = apvts.getRawParameterValue ("oscType");
     vp.wtPos         = apvts.getRawParameterValue ("wtPos");
+    vp.wtInterp      = apvts.getRawParameterValue ("wtInterp");
+    vp.wtMorphMode   = apvts.getRawParameterValue ("wtMorphMode");
+    vp.wtOneShot     = apvts.getRawParameterValue ("wtOneShot");
     vp.wtWarpMode    = apvts.getRawParameterValue ("wtWarpMode");
     vp.wtWarpAmt     = apvts.getRawParameterValue ("wtWarpAmt");
     vp.wtHighQuality = apvts.getRawParameterValue ("wtHighQuality");
     vp.wavetableData = defaultWavetable;
 
-    // BPM y LFOs
     vp.bpm = &hostBpm;
     for (int l = 0; l < kNumLfos; ++l) {
         juce::String n (l + 1);
@@ -87,7 +87,6 @@ MiSinteProcessor::MiSinteProcessor()
     vp.chordCount     = userChord.countPtr();
     vp.globalLfo      = &globalLfo;
 
-    // IMPRESCINDIBLE: pasar los parametros al banco de LFOs globales
     globalLfo.setParams (vp);
 
     for (int i = 0; i < kNumVoices; ++i)
@@ -118,6 +117,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout MiSinteProcessor::createLayo
     // 2. Parámetros del Wavetable
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "oscType", 1 }, "Oscilador", StringArray { "VA", "Wavetable" }, 0));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "wtPos", 1 }, "WT Position", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "wtInterp", 1 }, "WT Interpolation", NormalisableRange<float> (0.0f, 1.0f), 1.0f));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "wtMorphMode", 1 }, "WT Morph Mode", StringArray { "Time", "Spectral" }, 0));
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { "wtOneShot", 1 }, "WT One Shot", false));
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "wtWarpMode", 1 }, "WT Warp Mode", StringArray { "Off", "Bend+", "Bend-", "Sync", "Squeeze" }, 0));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "wtWarpAmt", 1 }, "WT Warp Amount", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "wtHighQuality", 1 }, "WT High Quality", true));
@@ -144,7 +146,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout MiSinteProcessor::createLayo
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "glide", 1 }, "Glide", NormalisableRange<float> (0.0f, 5.0f, 0.0f, 0.5f), 0.0f));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "bpm", 1 }, "BPM", NormalisableRange<float> (20.0f, 300.0f, 1.0f), 120.0f));
 
-    // 4. Parámetros de los LFOs (las 19 divisiones coinciden con kLfoBeats en SynthVoice.h)
+    // 4. Parámetros de los LFOs
     const StringArray lfoSyncChoices {
         "Free",
         "8/1", "4/1", "2/1", "1/1", "1/2", "1/4", "1/8", "1/16", "1/32",
@@ -164,7 +166,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout MiSinteProcessor::createLayo
         layout.add (std::make_unique<AudioParameterBool> (ParameterID { "lfo" + n + "poly", 1 }, "LFO" + n + " Poly", false));
     }
 
-    // 5. IMPRESCINDIBLE: Todos los parámetros del Delay
+    // 5. Delay
     DelayParams::addDelayParameters (layout);
 
     return layout;
@@ -188,7 +190,6 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     juce::ScopedNoDenormals noDenormals;
     buffer.clear();
 
-    // Leer el BPM del host de forma segura en tiempo real (sin setValueNotifyingHost)
     float currentBpm = 120.0f;
     if (auto* hostPlayHead = getPlayHead()) {
         if (auto pos = hostPlayHead->getPosition()) {
@@ -199,7 +200,6 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     }
     hostBpm.store (currentBpm, std::memory_order_relaxed);
 
-    // Calcular si debe dispararse el retrigger de los LFOs globales
     int retrigSample = -1;
     bool anyVoiceActive = false;
     for (int v = 0; v < synth.getNumVoices(); ++v) {
@@ -217,17 +217,12 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         }
     }
 
-    // Procesar chord capture y LFOs globales
     chordCapture.process (midi, buffer.getNumSamples(), getSampleRate(), userChord);
     globalLfo.renderBlock (buffer.getNumSamples(), retrigSample);
 
-    // Renderizar las voces
     synth.renderNextBlock (buffer, midi, 0, buffer.getNumSamples());
-
-    // Procesar la cadena de efectos
     effectChain.process (buffer, static_cast<double> (currentBpm));
 
-    // Ganancia maestra
     const float gain = apvts.getRawParameterValue ("volume")->load();
     buffer.applyGainRamp (0, buffer.getNumSamples(), lastGain, gain);
     lastGain = gain;
@@ -245,6 +240,31 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
     std::unique_ptr<juce::XmlElement> xml (getXmlFromBinary (data, size));
     if (xml != nullptr && xml->hasTagName (apvts.state.getType()))
         apvts.replaceState (juce::ValueTree::fromXml (*xml));
+}
+
+bool MiSinteProcessor::loadWavetable (const juce::File& file)
+{
+    wavetable::WavetableLoader loader;
+    auto loaded = loader.loadFromFile (file);
+    if (loaded == nullptr)
+        return false;
+
+    {
+        const juce::ScopedLock sl (getCallbackLock());
+        defaultWavetable = loaded;
+        for (int i = 0; i < synth.getNumVoices(); ++i)
+        {
+            if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
+                voice->setWavetable (loaded);
+        }
+    }
+    return true;
+}
+
+juce::String MiSinteProcessor::getWavetableName() const
+{
+    const juce::ScopedLock sl (getCallbackLock());
+    return (defaultWavetable != nullptr) ? defaultWavetable->name : juce::String();
 }
 
 bool MiSinteProcessor::loadChordFromMidi (const juce::File& file)
