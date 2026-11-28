@@ -5,19 +5,11 @@
 #include <cmath>
 #include "Wavetable/WTOscillator.h"
 
-// Tamano de las tablas de onda de usuario de los LFO (potencia de 2)
 constexpr int kLfoTableSize = 2048;
 constexpr int kNumLfos = 4;
-
-// Los LFOs (de voz y globales) se actualizan cada 16 muestras (tasa de control)
 constexpr int kLfoControlRate = 16;
-
-// Maximo de pasos de control que guarda el LFO global por bloque (2048 x 16 = 32768 muestras)
 constexpr int kMaxGlobalSteps = 2048;
 
-// Sync de los LFO: duracion de un ciclo en negras (0 = modo libre).
-// FREE, 8/1, 4/1, 2/1, 1/1, 1/2, 1/4, 1/8, 1/16, 1/32,
-// y los mismos en tresillo: 8/1T, 4/1T, 2/1T, 1/1T, 1/2T, 1/4T, 1/8T, 1/16T, 1/32T
 inline constexpr int kNumLfoSyncs = 19;
 inline constexpr double kLfoBeats[kNumLfoSyncs] =
 {
@@ -27,24 +19,22 @@ inline constexpr double kLfoBeats[kNumLfoSyncs] =
     2.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0, 1.0 / 12.0
 };
 
-// Destinos de LFO: 8..11 = LFO 1..4 RATE
 inline constexpr int kLfoDestFirstRate = 8;
 
 struct GlobalLfoBank;
 
-// Punteros a los parametros (los lee la voz en cada bloque de audio)
 struct VoiceParams
 {
     // Oscilador
     std::atomic<float>* wave     = nullptr;
     std::atomic<float>* octave   = nullptr;
     std::atomic<float>* semi     = nullptr;
-    std::atomic<float>* fine     = nullptr;   // cents
-    std::atomic<float>* pw       = nullptr;   // ancho de pulso
-    std::atomic<float>* sync     = nullptr;   // hard sync on/off
-    std::atomic<float>* syncFreq = nullptr;   // semitonos sobre la frecuencia base
-    std::atomic<float>* reset    = nullptr;   // reinicio de fase en cada nota
-    std::atomic<float>* oscVol   = nullptr;   // volumen del oscilador antes del filtro
+    std::atomic<float>* fine     = nullptr;
+    std::atomic<float>* pw       = nullptr;
+    std::atomic<float>* sync     = nullptr;
+    std::atomic<float>* syncFreq = nullptr;
+    std::atomic<float>* reset    = nullptr;
+    std::atomic<float>* oscVol   = nullptr;
 
     // Envolvente de amplitud
     std::atomic<float>* attack  = nullptr;
@@ -65,53 +55,48 @@ struct VoiceParams
     // Unison, drift y glide
     std::atomic<float>* unison     = nullptr;
     std::atomic<float>* unisonMode = nullptr;
-    std::atomic<float>* detune     = nullptr;   // cents
-    std::atomic<float>* stereo     = nullptr;   // spread
-    std::atomic<float>* tilt       = nullptr;   // pendiente de armonicos (modo HARMONIC)
+    std::atomic<float>* detune     = nullptr;
+    std::atomic<float>* stereo     = nullptr;
+    std::atomic<float>* tilt       = nullptr;
     std::atomic<float>* drift      = nullptr;
-    std::atomic<float>* glide      = nullptr;   // segundos
+    std::atomic<float>* glide      = nullptr;
 
     // LFOs
     std::atomic<float>* lfoWave[kNumLfos]       {};
-    std::atomic<float>* lfoRate[kNumLfos]       {};   // Hz (modo libre)
-    std::atomic<float>* lfoSync[kNumLfos]       {};   // 0 = libre, resto = divisiones
+    std::atomic<float>* lfoRate[kNumLfos]       {};
+    std::atomic<float>* lfoSync[kNumLfos]       {};
     std::atomic<float>* lfoAmt[kNumLfos]        {};
     std::atomic<float>* lfoDest[kNumLfos]       {};
     std::atomic<float>* lfoRetrig[kNumLfos]     {};
     std::atomic<float>* lfoFade[kNumLfos]       {};
-    std::atomic<float>* lfoPhaseStart[kNumLfos] {};   // grados
-    std::atomic<float>* lfoPoly[kNumLfos]       {};   // POLY: 1 = un LFO por voz, 0 = LFO global
-    const std::atomic<float>* lfoTable[kNumLfos] {};  // onda de usuario de cada LFO
+    std::atomic<float>* lfoPhaseStart[kNumLfos] {};
+    std::atomic<float>* lfoPoly[kNumLfos]       {};
+    const std::atomic<float>* lfoTable[kNumLfos] {};
 
-    // Tempo del host (para el sync de los LFO)
     std::atomic<float>* bpm = nullptr;
-
-    // LFOs globales (los que tienen POLY apagado): los calcula el procesador y todas las voces los leen
     const GlobalLfoBank* globalLfo = nullptr;
-
-    // Ultima nota tocada (compartida por todas las voces, para el glide)
     std::atomic<float>* lastNote = nullptr;
 
-    // Display del filtro: la nota mas reciente publica su cutoff y reso efectivos
     std::atomic<float>* dispCutoff  = nullptr;
     std::atomic<float>* dispReso    = nullptr;
     std::atomic<int>*   dispWrites  = nullptr;
     std::atomic<int>*   noteCounter = nullptr;
 
-    // Acorde de usuario (modo CHORD): intervalos en semitonos y numero de notas
     const std::atomic<int>* chordIntervals = nullptr;
     const std::atomic<int>* chordCount     = nullptr;
 
     // Wavetable Oscillator
     std::atomic<float>* oscType       = nullptr;
     std::atomic<float>* wtPos         = nullptr;
+    std::atomic<float>* wtInterp      = nullptr;
+    std::atomic<float>* wtMorphMode   = nullptr;
+    std::atomic<float>* wtOneShot     = nullptr;
     std::atomic<float>* wtWarpMode    = nullptr;
     std::atomic<float>* wtWarpAmt     = nullptr;
     std::atomic<float>* wtHighQuality = nullptr;
     std::shared_ptr<const wavetable::WavetableData> wavetableData = nullptr;
 };
 
-// Lee la onda de usuario de un LFO (tabla de un ciclo, con interpolacion)
 inline double readLfoTable (const std::atomic<float>* t, double ph)
 {
     if (t == nullptr)
@@ -126,7 +111,6 @@ inline double readLfoTable (const std::atomic<float>* t, double ph)
     return a + (b - a) * fr;
 }
 
-// Forma de onda de un LFO (compartida por los LFOs de voz y los globales).
 inline double lfoShape (int wave, double ph, double hold, const std::atomic<float>* table)
 {
     switch (wave)
@@ -366,6 +350,13 @@ public:
             osc.setWavetable (params.wavetableData);
     }
 
+    void setWavetable (std::shared_ptr<const wavetable::WavetableData> wt)
+    {
+        params.wavetableData = wt;
+        for (auto& osc : wtOscs)
+            osc.setWavetable (wt);
+    }
+
     bool canPlaySound (juce::SynthesiserSound* s) override
     {
         return dynamic_cast<SynthSound*> (s) != nullptr;
@@ -402,11 +393,17 @@ public:
 
         const int n = juce::jlimit (1, kMaxUnison, (int) params.unison->load());
         const bool resetPhase = params.reset->load() > 0.5f;
+        const bool oneShot = (params.wtOneShot != nullptr) && (params.wtOneShot->load() > 0.5f);
+
         for (int u = 0; u < kMaxUnison; ++u)
         {
             phase[u] = (n > 1 && ! resetPhase) ? (double) random.nextFloat() : 0.0;
             masterPhase[u] = phase[u];
-            wtOscs[(size_t) u].resetPhase ((float) phase[u]);
+
+            auto& osc = wtOscs[(size_t) u];
+            osc.setOneShot (oneShot);
+            osc.resetPhase (oneShot ? 0.0f : static_cast<float> (phase[u]));
+
             syncDelta[u] = 0.0;
             driftVal[u] = driftTarget[u] = random.nextFloat() * 2.0f - 1.0f;
             driftTimer[u] = 0;
@@ -489,15 +486,21 @@ public:
         const bool isWavetable = (oscType == 1) && (params.wavetableData != nullptr);
         if (isWavetable)
         {
-            const float wtPos = (params.wtPos != nullptr) ? params.wtPos->load() : 0.0f;
-            const int wtWarpMode = (params.wtWarpMode != nullptr) ? (int) params.wtWarpMode->load() : 0;
-            const float wtWarpAmt = (params.wtWarpAmt != nullptr) ? params.wtWarpAmt->load() : 0.0f;
-            const bool wtHq = (params.wtHighQuality != nullptr) ? (params.wtHighQuality->load() > 0.5f) : true;
+            const float wtPos      = (params.wtPos != nullptr)         ? params.wtPos->load() : 0.0f;
+            const float wtInterp   = (params.wtInterp != nullptr)      ? params.wtInterp->load() : 1.0f;
+            const bool wtSpectral  = (params.wtMorphMode != nullptr)   ? (params.wtMorphMode->load() > 0.5f) : false;
+            const bool wtOneShot   = (params.wtOneShot != nullptr)     ? (params.wtOneShot->load() > 0.5f) : false;
+            const int wtWarpMode   = (params.wtWarpMode != nullptr)    ? (int) params.wtWarpMode->load() : 0;
+            const float wtWarpAmt  = (params.wtWarpAmt != nullptr)     ? params.wtWarpAmt->load() : 0.0f;
+            const bool wtHq        = (params.wtHighQuality != nullptr) ? (params.wtHighQuality->load() > 0.5f) : true;
 
             for (int u = 0; u < n; ++u)
             {
                 auto& osc = wtOscs[(size_t) u];
                 osc.setPosition (wtPos);
+                osc.setInterpolation (wtInterp);
+                osc.setSpectralMode (wtSpectral);
+                osc.setOneShot (wtOneShot);
                 osc.setWarpMode (wtWarpMode);
                 osc.setWarpAmount (wtWarpAmt);
                 osc.setHighQuality (wtHq);
@@ -887,56 +890,4 @@ private:
                             params.sustain->load(),
                             params.release->load());
 
-        filterAdsr.setParameters (params.fAttack->load(),
-                                  params.fDecay->load(),
-                                  params.fSustain->load(),
-                                  params.fRelease->load());
-    }
-
-    struct LfoCfg
-    {
-        int wave = 0, sync = 0, dest = 0;
-        double rate = 1.0, amt = 0.0, fade = 0.0;
-        bool poly = true;
-    };
-
-    VoiceParams params;
-    Envelope adsr;
-    Envelope filterAdsr;
-    juce::Random random;
-
-    double phase[kMaxUnison] {};
-    double masterPhase[kMaxUnison] {};
-    double syncDelta[kMaxUnison] {};
-    double dt[kMaxUnison] {};
-    float gainL[kMaxUnison] {};
-    float gainR[kMaxUnison] {};
-    float driftVal[kMaxUnison] {};
-    float driftTarget[kMaxUnison] {};
-    int driftTimer[kMaxUnison] {};
-
-    LfoCfg lfo[kNumLfos];
-    double lfoPhase[kNumLfos] {};
-    double lfoHold[kNumLfos] {};
-    double lfoRateOct[kNumLfos] {};
-    double lfoAge = 0.0;
-    double lfoPitch = 0.0, lfoCut = 0.0, lfoDetune = 0.0, lfoPw = 0.0;
-    double lfoReso = 0.0, lfoSyncSemis = 0.0;
-    float lfoVol = 1.0f;
-    double bpm = 120.0;
-
-    double pwNow = 0.5;
-    double syncRatio = 1.0;
-    double tuneOffset = 0.0;
-    double targetNote = 60.0;
-    double glideNote = 60.0;
-    float bendSemitones = 0.0f;
-    float level = 0.0f;
-
-    double sL1 = 0.0, sL2 = 0.0, sR1 = 0.0, sR2 = 0.0;
-    double g = 0.0, h = 1.0, k = 1.0;
-    int coefCounter = 0;
-    int noteId = 0;
-
-    std::array<wavetable::WTOscillator, kMaxUnison> wtOscs;
-};
+        filterAdsr.setParameters (params.fAttac
