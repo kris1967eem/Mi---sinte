@@ -21,14 +21,12 @@ std::shared_ptr<WavetableData> WavetableLoader::generateDefault()
     constexpr int N = WavetableData::kSamples;
     constexpr double twoPi = juce::MathConstants<double>::twoPi;
 
-    // 4 waveforms clave en 256 frames con morphing suave
+    // 4 formas clave en 256 frames: Seno -> Tri -> Sierra -> Cuadrada
     for (int f = 0; f < WavetableData::kFrames; ++f)
     {
         float* dst = wt->frameWrite(f, 0);
         const float t = static_cast<float>(f) / static_cast<float>(WavetableData::kFrames - 1);
 
-        // t: 0..1 -> seno -> tri -> saw -> square
-        // Usamos 3 segmentos con crossfade
         for (int i = 0; i < N; ++i)
         {
             const double ph = static_cast<double>(i) / static_cast<double>(N);
@@ -36,31 +34,33 @@ std::shared_ptr<WavetableData> WavetableLoader::generateDefault()
 
             if (t < 1.0f / 3.0f)
             {
-                const float u = t * 3.0f;
+                const double u = static_cast<double>(t * 3.0f);
                 const double a = std::sin(twoPi * ph);
                 const double b = ph < 0.25 ? 4.0 * ph : (ph < 0.75 ? 2.0 - 4.0 * ph : 4.0 * ph - 4.0);
-                v = a * (1.0f - u) + b * u;
+                v = a * (1.0 - u) + b * u;
             }
             else if (t < 2.0f / 3.0f)
             {
-                const float u = (t - 1.0f / 3.0f) * 3.0f;
+                const double u = static_cast<double>((t - 1.0f / 3.0f) * 3.0f);
                 const double a = ph < 0.25 ? 4.0 * ph : (ph < 0.75 ? 2.0 - 4.0 * ph : 4.0 * ph - 4.0);
                 const double b = 2.0 * ph - 1.0;
-                v = a * (1.0f - u) + b * u;
+                v = a * (1.0 - u) + b * u;
             }
             else
             {
-                const float u = (t - 2.0f / 3.0f) * 3.0f;
+                const double u = static_cast<double>((t - 2.0f / 3.0f) * 3.0f);
                 const double a = 2.0 * ph - 1.0;
                 const double b = ph < 0.5 ? 1.0 : -1.0;
-                v = a * (1.0f - u) + b * u;
+                v = a * (1.0 - u) + b * u;
             }
 
             dst[i] = static_cast<float>(v);
         }
     }
 
-    generateMips(*wt);
+    generateSpectralTable(*wt);
+    generateMipsForPlane(*wt, false);
+    generateMipsForPlane(*wt, true);
     return wt;
 }
 
@@ -80,7 +80,6 @@ std::shared_ptr<WavetableData> WavetableLoader::loadFromFile(const juce::File& f
     if (!reader->read(&buf, 0, len, 0, true, numCh > 1))
         return nullptr;
 
-    // Mezcla a mono
     std::vector<float> mono(static_cast<size_t>(len), 0.0f);
     for (int c = 0; c < numCh; ++c)
     {
@@ -95,7 +94,9 @@ std::shared_ptr<WavetableData> WavetableLoader::loadFromFile(const juce::File& f
 
     splitIntoFrames(*wt, mono.data(), len);
     normalize(*wt);
-    generateMips(*wt);
+    generateSpectralTable(*wt);
+    generateMipsForPlane(*wt, false);
+    generateMipsForPlane(*wt, true);
 
     return wt;
 }
@@ -103,21 +104,36 @@ std::shared_ptr<WavetableData> WavetableLoader::loadFromFile(const juce::File& f
 void WavetableLoader::splitIntoFrames(WavetableData& wt, const float* mono, int numSamples)
 {
     constexpr int N = WavetableData::kSamples;
-    const int numFramesAvail = juce::jmin(WavetableData::kFrames, numSamples / N);
-    wt.sourceNumFrames = juce::jmax(1, numFramesAvail);
 
-    for (int f = 0; f < wt.sourceNumFrames; ++f)
+    if (numSamples < N)
+    {
+        // Ciclo corto: remuestrear a 1 frame de 2048 muestras
+        wt.sourceNumFrames = 1;
+        float* dst = wt.frameWrite(0, 0);
+        for (int i = 0; i < N; ++i)
+        {
+            const float pos = (static_cast<float>(i) / static_cast<float>(N)) * static_cast<float>(numSamples);
+            const int i0 = static_cast<int>(pos) % numSamples;
+            const int i1 = (i0 + 1) % numSamples;
+            const float frac = pos - std::floor(pos);
+            dst[i] = mono[i0] + (mono[i1] - mono[i0]) * frac;
+        }
+        fillMissingFrames(wt, 1);
+        return;
+    }
+
+    const int numFramesAvail = juce::jlimit(1, WavetableData::kFrames, numSamples / N);
+    wt.sourceNumFrames = numFramesAvail;
+
+    for (int f = 0; f < numFramesAvail; ++f)
     {
         float* dst = wt.frameWrite(f, 0);
         const int srcOffset = f * N;
         for (int i = 0; i < N; ++i)
-        {
-            const int idx = srcOffset + i;
-            dst[i] = (idx < numSamples) ? mono[idx] : 0.0f;
-        }
+            dst[i] = mono[srcOffset + i];
     }
 
-    fillMissingFrames(wt, wt.sourceNumFrames);
+    fillMissingFrames(wt, numFramesAvail);
 }
 
 void WavetableLoader::fillMissingFrames(WavetableData& wt, int numSourceFrames)
@@ -127,20 +143,36 @@ void WavetableLoader::fillMissingFrames(WavetableData& wt, int numSourceFrames)
 
     constexpr int N = WavetableData::kSamples;
 
-    for (int f = numSourceFrames; f < WavetableData::kFrames; ++f)
+    if (numSourceFrames <= 1)
+    {
+        const float* src = wt.frame(0, 0);
+        for (int f = 1; f < WavetableData::kFrames; ++f)
+            std::copy(src, src + N, wt.frameWrite(f, 0));
+        return;
+    }
+
+    // Copiar los frames originales antes de repartirlos uniformemente entre 0..255
+    std::vector<float> orig(static_cast<size_t>(numSourceFrames * N));
+    for (int f = 0; f < numSourceFrames; ++f)
+    {
+        const float* src = wt.frame(f, 0);
+        std::copy(src, src + N, orig.data() + static_cast<size_t>(f * N));
+    }
+
+    for (int f = 0; f < WavetableData::kFrames; ++f)
     {
         const float t = static_cast<float>(f) / static_cast<float>(WavetableData::kFrames - 1);
-        const float t0 = t * static_cast<float>(numSourceFrames - 1);
-        const int i0 = juce::jlimit(0, numSourceFrames - 1, static_cast<int>(std::floor(t0)));
+        const float pos = t * static_cast<float>(numSourceFrames - 1);
+        const int i0 = juce::jlimit(0, numSourceFrames - 1, static_cast<int>(std::floor(pos)));
         const int i1 = juce::jlimit(0, numSourceFrames - 1, i0 + 1);
-        const float frac = t0 - static_cast<float>(i0);
+        const float frac = pos - static_cast<float>(i0);
 
-        const float* src0 = wt.frame(i0, 0);
-        const float* src1 = wt.frame(i1, 0);
+        const float* s0 = orig.data() + static_cast<size_t>(i0 * N);
+        const float* s1 = orig.data() + static_cast<size_t>(i1 * N);
         float* dst = wt.frameWrite(f, 0);
 
         for (int i = 0; i < N; ++i)
-            dst[i] = src0[i] + (src1[i] - src0[i]) * frac;
+            dst[i] = s0[i] + (s1[i] - s0[i]) * frac;
     }
 }
 
@@ -164,40 +196,86 @@ void WavetableLoader::normalize(WavetableData& wt)
     }
 }
 
-void WavetableLoader::generateMips(WavetableData& wt)
+void WavetableLoader::generateSpectralTable(WavetableData& wt)
 {
     constexpr int N = WavetableData::kSamples;
-    constexpr int fftSize = N;
-
-    std::vector<float> fftBuffer(static_cast<size_t>(fftSize * 2), 0.0f);
+    std::vector<float> fftBuffer(static_cast<size_t>(N * 2), 0.0f);
 
     for (int f = 0; f < WavetableData::kFrames; ++f)
     {
         const float* src = wt.frame(f, 0);
+        std::fill(fftBuffer.begin(), fftBuffer.end(), 0.0f);
+        std::copy(src, src + N, fftBuffer.begin());
+
+        // FFT compleja completa (Re, Im intercalados)
+        fft.performRealOnlyForwardTransform(fftBuffer.data(), false);
+
+        // Reconstruir con fase senoidal coherente para morphing espectral limpio
+        fftBuffer[0] = 0.0f;
+        fftBuffer[1] = 0.0f;
+        fftBuffer[static_cast<size_t>(N)] = 0.0f;
+        fftBuffer[static_cast<size_t>(N + 1)] = 0.0f;
+
+        for (int k = 1; k < N / 2; ++k)
+        {
+            const float re = fftBuffer[static_cast<size_t>(2 * k)];
+            const float im = fftBuffer[static_cast<size_t>(2 * k + 1)];
+            const float mag = std::sqrt(re * re + im * im);
+
+            fftBuffer[static_cast<size_t>(2 * k)] = 0.0f;
+            fftBuffer[static_cast<size_t>(2 * k + 1)] = -mag;
+
+            const int conj = N - k;
+            fftBuffer[static_cast<size_t>(2 * conj)] = 0.0f;
+            fftBuffer[static_cast<size_t>(2 * conj + 1)] = mag;
+        }
+
+        fft.performRealOnlyInverseTransform(fftBuffer.data());
+
+        float* dst = wt.spectralFrameWrite(f, 0);
+        float peak = 0.0f;
+        for (int i = 0; i < N; ++i)
+        {
+            dst[i] = fftBuffer[static_cast<size_t>(i)];
+            peak = juce::jmax(peak, std::abs(dst[i]));
+        }
+        if (peak > 1.0e-6f)
+        {
+            const float g = 1.0f / peak;
+            for (int i = 0; i < N; ++i)
+                dst[i] *= g;
+        }
+    }
+}
+
+void WavetableLoader::generateMipsForPlane(WavetableData& wt, bool spectral)
+{
+    constexpr int N = WavetableData::kSamples;
+    std::vector<float> fftBuffer(static_cast<size_t>(N * 2), 0.0f);
+
+    for (int f = 0; f < WavetableData::kFrames; ++f)
+    {
+        const float* src = spectral ? wt.spectralFrame(f, 0) : wt.frame(f, 0);
 
         for (int mip = 1; mip < WavetableData::kMips; ++mip)
         {
-            // Copia mip 0 al buffer FFT
             std::fill(fftBuffer.begin(), fftBuffer.end(), 0.0f);
-            for (int i = 0; i < N; ++i)
-                fftBuffer[static_cast<size_t>(i)] = src[i];
+            std::copy(src, src + N, fftBuffer.begin());
 
-            // FFT forward
-            fft.performFrequencyOnlyForwardTransform(fftBuffer.data());
+            // IMPORTANTE: Transformada compleja completa (conserva fase + pares Re/Im)
+            fft.performRealOnlyForwardTransform(fftBuffer.data(), false);
 
-            // Zero bins > Nyquist para este mip
-            const int maxHarm = juce::jmax(1, 1024 >> mip);
-            for (int h = maxHarm; h < fftSize / 2; ++h)
+            // Anular los bins por encima de maxHarm (y sus conjugados negativos)
+            const int maxHarm = juce::jlimit(1, N / 2 - 1, 1024 >> mip);
+            for (int k = maxHarm + 1; k < N - maxHarm; ++k)
             {
-                fftBuffer[static_cast<size_t>(h)] = 0.0f;
-                fftBuffer[static_cast<size_t>(fftSize - h)] = 0.0f;
+                fftBuffer[static_cast<size_t>(2 * k)] = 0.0f;
+                fftBuffer[static_cast<size_t>(2 * k + 1)] = 0.0f;
             }
 
-            // IFFT (real only)
             fft.performRealOnlyInverseTransform(fftBuffer.data());
 
-            // Copia al mip
-            float* dst = wt.frameWrite(f, mip);
+            float* dst = spectral ? wt.spectralFrameWrite(f, mip) : wt.frameWrite(f, mip);
             for (int i = 0; i < N; ++i)
                 dst[i] = fftBuffer[static_cast<size_t>(i)];
         }
