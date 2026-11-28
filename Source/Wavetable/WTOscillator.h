@@ -18,6 +18,9 @@ public:
     void setWavetable(std::shared_ptr<const WavetableData> wt);
 
     void setPosition(float pos01);
+    void setInterpolation(float interp01);
+    void setSpectralMode(bool spectral);
+    void setOneShot(bool enabled);
     void setWarpMode(int mode);
     void setWarpAmount(float amt);
     void setHighQuality(bool hq);
@@ -53,16 +56,19 @@ private:
     }
 
     inline float readSample(int frame, int mip, float phase01) const;
-    inline float readFrame(int f0, int f1, float frac, int mip, float phase01) const;
+    inline float readFrame(int f0, int f1, float frac, int mip, float phase01, bool cubicFrame) const;
 
     std::shared_ptr<const WavetableData> wavetable;
     double sr = 44100.0;
     float phase = 0.0f;
     float inc = 0.0f;
-    float position = 0.0f;
-    int f0 = 0;
-    int f1 = 0;
-    float fFrac = 0.0f;
+    float targetPosition = 0.0f;
+    float smoothedPosition = 0.0f;
+    float posSmoothCoef = 0.01f;
+    float interpAmount = 1.0f;
+    bool spectralMode = false;
+    bool oneShot = false;
+    bool oneShotFinished = false;
     int warpMode = 0;
     float warpAmount = 0.0f;
     bool highQuality = true;
