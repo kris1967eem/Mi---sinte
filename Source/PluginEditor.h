@@ -17,9 +17,9 @@ public:
 private:
     enum class KnobFormat
     {
-        Discrete,    // Enteros exactos (OCT, SEMI, VOICES)
-        Percent,     // 0 a 100 sin simbolo %
-        Bipolar      // -100 a 100 con 0 en el centro (FINE, ENV AMT, LFO AMT)
+        Discrete,
+        Percent,
+        Bipolar
     };
 
     struct Knob
@@ -46,11 +46,14 @@ private:
                     KnobFormat format, juce::Colour accent = juce::Colour (0xffe9b44c), int page = 0);
     void setupLfo (LfoUI& u, int index);
     void chooseLfoWave (int index);
+    void chooseWavetableFile();
+    void loadWavetableFile (const juce::File& file);
     void placeKnob (Knob& k, int x, int y, int w, int sliderH, float s);
     void layoutLfo (LfoUI& u, int index, float s);
     void showPage (int page);
     void applyEnabledStates();
     void updateOscTypeControls();
+    void updateOscModeLayout();
     void updateChordControls();
     void chooseChordFile();
     static void setKnobEnabled (Knob& k, bool enabled);
@@ -64,8 +67,8 @@ private:
 
     juce::TextButton pageOscBtn, pageLfoBtn, pageFxBtn;
 
-    // --- Selector de tipo de oscilador (VA / WT) ---
-    juce::TextButton oscVaBtn, oscWtBtn;
+    // --- Selector de tipo de oscilador (VA / WT) y carga de Wavetable ---
+    juce::TextButton oscVaBtn, oscWtBtn, wtLoadBtn;
     juce::RangedAudioParameter* oscTypeParam = nullptr;
 
     // --- Pagina OSC: oscilador ---
@@ -79,16 +82,16 @@ private:
     Knob pulseWidth, syncFreq, octave, semi, fine, glide, drift, volume;
 
     // Controles del Wavetable (visibles cuando WT esta activo)
-    Knob wtPos, wtWarpAmt;
-    juce::ComboBox wtWarpBox;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> wtWarpAttach;
-    juce::TextButton wtHqBtn;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> wtHqAttach;
+    Knob wtPos, wtInterp, wtWarpAmt;
+    juce::ComboBox wtMorphBox, wtWarpBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> wtMorphAttach, wtWarpAttach;
+    juce::TextButton wtOneShotBtn, wtHqBtn;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> wtOneShotAttach, wtHqAttach;
 
     // Unison
     Knob unisonVoices, unisonDetune, unisonSpread, harmTilt;
 
-    // Modo CHORD (USER): captura desde el teclado, carga desde MIDI y acorde actual
+    // Modo CHORD (USER)
     juce::TextButton captureBtn, loadChordBtn;
     juce::Label chordLabel;
     juce::ComboBox unisonModeBox;
@@ -108,7 +111,7 @@ private:
     // --- Pagina EFFECTS ---
     EffectsPage effectsPage;
 
-    // Estado para atenuar y alternar controles
+    // Estado cacheado
     std::atomic<float>* waveRaw = nullptr;
     std::atomic<float>* syncRaw = nullptr;
     std::atomic<float>* modeRaw = nullptr;
@@ -121,4 +124,5 @@ private:
     int cachedChordVersion = -1;
     bool cachedSync = false;
     bool cachedValid = false;
+    juce::String cachedWtName;
 };
