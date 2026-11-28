@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <cmath>
+#include <algorithm>
 #include "WTData.h"
 
 namespace wavetable
@@ -22,22 +23,14 @@ public:
     void setHighQuality(bool hq);
     void setFrequency(float hz);
 
+    float processSample();
     void process(float* outL, float* outR, int numSamples);
 
     void resetPhase(float phase01 = 0.0f);
 
-private:
-    static inline float hermite4(float xm1, float x0, float x1, float x2, float t)
-    {
-        const float c0 = x0;
-        const float c1 = 0.5f * (x1 - xm1);
-        const float c2 = xm1 - 2.5f * x0 + 2.0f * x1 - 0.5f * x2;
-        const float c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
-        return ((c3 * t + c2) * t + c1) * t + c0;
-    }
-
     static inline float warpPhase(float p, int mode, float amt)
     {
+        p = std::clamp(p, 0.0f, 0.9999999f);
         switch (mode)
         {
             case 1: return std::pow(p, 1.0f + 3.0f * amt);
@@ -49,6 +42,16 @@ private:
         }
     }
 
+private:
+    static inline float hermite4(float xm1, float x0, float x1, float x2, float t)
+    {
+        const float c0 = x0;
+        const float c1 = 0.5f * (x1 - xm1);
+        const float c2 = xm1 - 2.5f * x0 + 2.0f * x1 - 0.5f * x2;
+        const float c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
+        return ((c3 * t + c2) * t + c1) * t + c0;
+    }
+
     inline float readSample(int frame, int mip, float phase01) const;
     inline float readFrame(int f0, int f1, float frac, int mip, float phase01) const;
 
@@ -57,6 +60,9 @@ private:
     float phase = 0.0f;
     float inc = 0.0f;
     float position = 0.0f;
+    int f0 = 0;
+    int f1 = 0;
+    float fFrac = 0.0f;
     int warpMode = 0;
     float warpAmount = 0.0f;
     bool highQuality = true;
