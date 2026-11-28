@@ -7,7 +7,7 @@
 #include "UserChord.h"
 #include "EffectChain.h"
 #include "FilterResponseDisplay.h"
-#include "SynthVoice.h" // Necesario para GlobalLfoBank y kNumLfos
+#include "SynthVoice.h"
 
 class MiSinteProcessor : public juce::AudioProcessor
 {
@@ -40,8 +40,14 @@ public:
 
     juce::AudioProcessorValueTreeState apvts;
 
-    // --- Getter para Wavetable ---
-    std::shared_ptr<const wavetable::WavetableData> getWavetable() const { return defaultWavetable; }
+    // --- Wavetable ---
+    std::shared_ptr<const wavetable::WavetableData> getWavetable() const
+    {
+        const juce::ScopedLock sl (getCallbackLock());
+        return defaultWavetable;
+    }
+    bool loadWavetable (const juce::File& file);
+    juce::String getWavetableName() const;
 
     // --- Getter y funciones que pide el PluginEditor ---
     FilterDisplayState& getFilterDisplay() { return filterDisplay; }
@@ -62,7 +68,6 @@ private:
     std::atomic<float> lastNote { -1.0f };
     std::atomic<float> hostBpm { 120.0f };
 
-    // --- Objetos del motor y la UI ---
     std::shared_ptr<const wavetable::WavetableData> defaultWavetable;
     FilterDisplayState filterDisplay;
     EffectChain effectChain { apvts };
@@ -71,8 +76,6 @@ private:
     GlobalLfoBank globalLfo;
     std::atomic<int> noteCounter { 0 };
 
-    // --- LFOs custom (Tablas de usuario) ---
-    // Usamos 8192 floats para 4 LFOs de 2048 muestras
     std::array<std::atomic<float>, 8192> lfoTables;
     std::array<juce::String, kNumLfos> lfoWaveName;
     std::array<bool, kNumLfos> lfoWaveLoaded {};
