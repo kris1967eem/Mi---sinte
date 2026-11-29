@@ -3,18 +3,12 @@
 #include <atomic>
 #include <memory>
 #include <array>
+#include "DiffraktParams.h"
 #include "Wavetable/WTData.h"
 #include "UserChord.h"
 #include "EffectChain.h"
 #include "FilterResponseDisplay.h"
 #include "SynthVoice.h"
-
-struct WtDisplayState
-{
-    std::atomic<float> pos { 0.0f };
-    std::atomic<float> warp { 0.0f };
-    std::atomic<int>   activeVoices { 0 };
-};
 
 class MiSinteProcessor : public juce::AudioProcessor
 {
@@ -30,7 +24,7 @@ public:
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
 
-    const juce::String getName() const override { return "MiSinte"; }
+    const juce::String getName() const override { return "DIFFRAKT"; }
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
@@ -45,20 +39,40 @@ public:
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
 
+    // IMPORTANTE: undoManager se declara antes de apvts
+    juce::UndoManager undoManager;
     juce::AudioProcessorValueTreeState apvts;
 
-    // --- Wavetable ---
-    std::shared_ptr<const wavetable::WavetableData> getWavetable() const
-    {
-        const juce::ScopedLock sl (getCallbackLock());
-        return defaultWavetable;
-    }
-    bool loadWavetable (const juce::File& file);
-    juce::String getWavetableName() const;
-    const WtDisplayState& getWtDisplay() const { return wtDisplay; }
+    // --- Teclado y ruedas en pantalla ---
+    juce::MidiKeyboardState& getKeyboardState() { return keyboardState; }
+    void queuePitchWheelFromUI (float v01) { pendingPb01.store (juce::jlimit (0.0f, 1.0f, v01), std::memory_order_relaxed); pendingPbFlag.store (true, std::memory_order_release); }
+    void queueModWheelFromUI (float v01)   { pendingMw01.store (juce::jlimit (0.0f, 1.0f, v01), std::memory_order_relaxed); pendingMwFlag.store (true, std::memory_order_release); }
+    float getWheelPitch01() const { return wheelPitch01.load (std::memory_order_relaxed); }
+    float getWheelMod01() const   { return wheelMod01.load (std::memory_order_relaxed); }
 
-    // --- Getter y funciones que pide el PluginEditor ---
-    FilterDisplayState& getFilterDisplay() { return filterDisplay; }
+    // --- Medidores MIDI IN y OUTPUT ---
+    int getMidiInPulse() const   { return midiInPulse.load (std::memory_order_relaxed); }
+    float getOutputPeak() const  { return outputPeak.load (std::memory_order_relaxed); }
+
+    // --- Wavetable por capa (A y B independientes) ---
+    std::shared_ptr<const wavetable::WavetableData> getWavetable (int layer) const
+    {
+        const int l = juce::jlimit (0, diffrakt::kNumLayers - 1, layer);
+        const juce::ScopedLock sl (getCallbackLock());
+        return layerWavetables[(size_t) l];
+    }
+    bool loadWavetable (int layer, const juce::File& file);
+    juce::String getWavetableName (int layer) const;
+    const WtDisplayState& getWtDisplay (int layer) const
+    {
+        return wtDisplays[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
+    }
+
+    // --- Presets / Init ---
+    void initPatch();
+
+    // --- Getters UI ---
+    FilterResponseDisplay::DisplayMatrix& getFilterDisplays() { return filterDisplays; }
     EffectChain& getEffectChain() { return effectChain; }
     UserChord& getUserChord() { return userChord; }
     bool isChordCaptureArmed() const { return chordCapture.isArmed(); }
@@ -76,14 +90,24 @@ private:
     std::atomic<float> lastNote { -1.0f };
     std::atomic<float> hostBpm { 120.0f };
 
-    std::shared_ptr<const wavetable::WavetableData> defaultWavetable;
-    FilterDisplayState filterDisplay;
-    WtDisplayState wtDisplay;
+    std::array<std::shared_ptr<const wavetable::WavetableData>, diffrakt::kNumLayers> layerWavetables;
+    FilterResponseDisplay::DisplayMatrix filterDisplays;
+    std::array<WtDisplayState, diffrakt::kNumLayers> wtDisplays;
     EffectChain effectChain { apvts };
     UserChord userChord;
     ChordCapture chordCapture;
     GlobalLfoBank globalLfo;
     std::atomic<int> noteCounter { 0 };
+
+    juce::MidiKeyboardState keyboardState;
+    std::atomic<float> wheelPitch01 { 0.5f };
+    std::atomic<float> wheelMod01 { 0.0f };
+    std::atomic<float> pendingPb01 { 0.5f };
+    std::atomic<float> pendingMw01 { 0.0f };
+    std::atomic<bool>  pendingPbFlag { false };
+    std::atomic<bool>  pendingMwFlag { false };
+    std::atomic<int>   midiInPulse { 0 };
+    std::atomic<float> outputPeak { 0.0f };
 
     std::array<std::atomic<float>, 8192> lfoTables;
     std::array<juce::String, kNumLfos> lfoWaveName;
