@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <functional>
 #include <memory>
@@ -13,9 +14,15 @@ class WaveformDisplay : public juce::Component,
 {
 public:
     WaveformDisplay (juce::AudioProcessorValueTreeState& state,
+                     const std::atomic<float>* livePosPtr,
+                     const std::atomic<float>* liveWarpPtr,
+                     const std::atomic<int>* activeVoicesPtr,
                      std::function<std::shared_ptr<const wavetable::WavetableData>()> wtGetterFn,
                      std::function<void (const juce::File&)> onFileDropFn)
-        : getWavetable (std::move (wtGetterFn)),
+        : livePos (livePosPtr),
+          liveWarp (liveWarpPtr),
+          activeVoices (activeVoicesPtr),
+          getWavetable (std::move (wtGetterFn)),
           onFileDrop (std::move (onFileDropFn))
     {
         waveParam     = state.getParameter ("wave");
@@ -90,11 +97,17 @@ public:
 
         if (isWt)
         {
-            const float pos01  = (wtPosRaw != nullptr)      ? std::clamp (wtPosRaw->load(), 0.0f, 1.0f) : 0.0f;
-            const float interp = (wtInterpRaw != nullptr)   ? std::clamp (wtInterpRaw->load(), 0.0f, 1.0f) : 1.0f;
-            const bool spectral = (wtMorphRaw != nullptr)   ? (wtMorphRaw->load() > 0.5f) : false;
-            const int wMode    = (wtWarpModeRaw != nullptr) ? (int) wtWarpModeRaw->load() : 0;
-            const float wAmt   = (wtWarpAmtRaw != nullptr)  ? wtWarpAmtRaw->load() : 0.0f;
+            const bool hasVoice = (activeVoices != nullptr) && (activeVoices->load (std::memory_order_relaxed) > 0);
+            const float pos01 = (hasVoice && livePos != nullptr)
+                                    ? std::clamp (livePos->load (std::memory_order_relaxed), 0.0f, 1.0f)
+                                    : ((wtPosRaw != nullptr) ? std::clamp (wtPosRaw->load(), 0.0f, 1.0f) : 0.0f);
+            const float wAmt = (hasVoice && liveWarp != nullptr)
+                                    ? std::clamp (liveWarp->load (std::memory_order_relaxed), 0.0f, 1.0f)
+                                    : ((wtWarpAmtRaw != nullptr) ? wtWarpAmtRaw->load() : 0.0f);
+
+            const float interp  = (wtInterpRaw != nullptr)   ? std::clamp (wtInterpRaw->load(), 0.0f, 1.0f) : 1.0f;
+            const bool spectral = (wtMorphRaw != nullptr)    ? (wtMorphRaw->load() > 0.5f) : false;
+            const int wMode     = (wtWarpModeRaw != nullptr) ? (int) wtWarpModeRaw->load() : 0;
 
             const float fpos = pos01 * static_cast<float> (wavetable::WavetableData::kFrames - 1);
             const int f0 = std::min (static_cast<int> (fpos), wavetable::WavetableData::kFrames - 1);
@@ -179,7 +192,7 @@ public:
 
         if (dragHover)
         {
-            g.setColour (juce::Colour (0xff101015).withAlpha (0.75f));
+            g.setColour (juce::Colour (0xff101015).withAlpha (0.78f));
             g.fillRoundedRectangle (bounds.reduced (2.0f), 5.0f);
             g.setColour (juce::Colour (0xff3fd0d4));
             g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
@@ -240,16 +253,21 @@ private:
         const float fq = freqRaw->load();
 
         const int ot   = (oscTypeRaw != nullptr)    ? (int) oscTypeRaw->load() : 0;
-        const float wp = (wtPosRaw != nullptr)      ? wtPosRaw->load() : 0.0f;
+        const bool hasVoice = (activeVoices != nullptr) && (activeVoices->load (std::memory_order_relaxed) > 0);
+        const float wp = (hasVoice && livePos != nullptr)
+                             ? livePos->load (std::memory_order_relaxed)
+                             : ((wtPosRaw != nullptr) ? wtPosRaw->load() : 0.0f);
+        const float wa = (hasVoice && liveWarp != nullptr)
+                             ? liveWarp->load (std::memory_order_relaxed)
+                             : ((wtWarpAmtRaw != nullptr) ? wtWarpAmtRaw->load() : 0.0f);
         const float wi = (wtInterpRaw != nullptr)   ? wtInterpRaw->load() : 1.0f;
         const int mm   = (wtMorphRaw != nullptr)    ? (int) wtMorphRaw->load() : 0;
         const int wm   = (wtWarpModeRaw != nullptr) ? (int) wtWarpModeRaw->load() : 0;
-        const float wa = (wtWarpAmtRaw != nullptr)  ? wtWarpAmtRaw->load() : 0.0f;
         const auto* wtPtr = (getWavetable)          ? getWavetable().get() : nullptr;
 
         if (t != lastType || pw != lastPw || sy != lastSync || fq != lastFreq
-            || ot != lastOscType || wp != lastWtPos || wi != lastWtInterp
-            || mm != lastWtMorph || wm != lastWtWarpMode || wa != lastWtWarpAmt
+            || ot != lastOscType || std::abs (wp - lastWtPos) > 0.001f || wi != lastWtInterp
+            || mm != lastWtMorph || wm != lastWtWarpMode || std::abs (wa - lastWtWarpAmt) > 0.001f
             || wtPtr != lastWtPtr)
         {
             lastType = t;
@@ -268,6 +286,9 @@ private:
         }
     }
 
+    const std::atomic<float>* livePos = nullptr;
+    const std::atomic<float>* liveWarp = nullptr;
+    const std::atomic<int>* activeVoices = nullptr;
     std::function<std::shared_ptr<const wavetable::WavetableData>()> getWavetable;
     std::function<void (const juce::File&)> onFileDrop;
 
