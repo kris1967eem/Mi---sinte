@@ -32,7 +32,7 @@ MiSinteProcessor::MiSinteProcessor()
     osc1.sync          = apvts.getRawParameterValue ("oscsync");
     osc1.syncFreq      = apvts.getRawParameterValue ("syncfreq");
     osc1.reset         = apvts.getRawParameterValue ("oscreset");
-    osc1.oscVol        = apvts.getRawParameterValue ("volume");
+    osc1.oscVol        = apvts.getRawParameterValue ("oscvol");
     osc1.oscType       = apvts.getRawParameterValue ("oscType");
     osc1.wtPos         = apvts.getRawParameterValue ("wtPos");
     osc1.wtInterp      = apvts.getRawParameterValue ("wtInterp");
@@ -105,7 +105,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout MiSinteProcessor::createLayo
 
     auto timeRange = [] (float maxSeconds) { return NormalisableRange<float> (0.001f, maxSeconds, 0.0f, 0.3f); };
 
-    // 1. Controles básicos del oscilador
+    // 1. Controles básicos del oscilador y salida maestra
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "oscvol", 1 }, "Osc Volumen", NormalisableRange<float> (0.0f, 1.0f), 0.8f));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "volume", 1 }, "Volumen", NormalisableRange<float> (0.0f, 1.0f), 0.7f));
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "wave", 1 }, "Onda", StringArray { "Seno", "Triangulo", "Sierra", "Cuadrada" }, 2));
     layout.add (std::make_unique<AudioParameterInt> (ParameterID { "octave", 1 }, "Octava", -4, 4, 0));
