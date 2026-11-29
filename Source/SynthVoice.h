@@ -9,6 +9,7 @@ constexpr int kLfoTableSize = 2048;
 constexpr int kNumLfos = 4;
 constexpr int kLfoControlRate = 16;
 constexpr int kMaxGlobalSteps = 2048;
+constexpr int kMaxOscLayers = 2; // Capa 1 activa + Capa 2 preparada
 
 inline constexpr int kNumLfoSyncs = 19;
 inline constexpr double kLfoBeats[kNumLfoSyncs] =
@@ -23,18 +24,33 @@ inline constexpr int kLfoDestFirstRate = 8;
 
 struct GlobalLfoBank;
 
+// Parametros por capa de oscilador (facilita anadir Oscilador 2 en el futuro)
+struct OscLayerParams
+{
+    std::atomic<float>* oscType       = nullptr; // 0 = VA, 1 = WT
+    std::atomic<float>* wave          = nullptr;
+    std::atomic<float>* octave        = nullptr;
+    std::atomic<float>* semi          = nullptr;
+    std::atomic<float>* fine          = nullptr;
+    std::atomic<float>* pw            = nullptr;
+    std::atomic<float>* sync          = nullptr;
+    std::atomic<float>* syncFreq      = nullptr;
+    std::atomic<float>* reset         = nullptr;
+    std::atomic<float>* oscVol        = nullptr;
+
+    std::atomic<float>* wtPos         = nullptr;
+    std::atomic<float>* wtInterp      = nullptr;
+    std::atomic<float>* wtMorphMode   = nullptr;
+    std::atomic<float>* wtOneShot     = nullptr;
+    std::atomic<float>* wtWarpMode    = nullptr;
+    std::atomic<float>* wtWarpAmt     = nullptr;
+    std::atomic<float>* wtHighQuality = nullptr;
+    std::shared_ptr<const wavetable::WavetableData> wavetableData = nullptr;
+};
+
 struct VoiceParams
 {
-    // Oscilador
-    std::atomic<float>* wave     = nullptr;
-    std::atomic<float>* octave   = nullptr;
-    std::atomic<float>* semi     = nullptr;
-    std::atomic<float>* fine     = nullptr;
-    std::atomic<float>* pw       = nullptr;
-    std::atomic<float>* sync     = nullptr;
-    std::atomic<float>* syncFreq = nullptr;
-    std::atomic<float>* reset    = nullptr;
-    std::atomic<float>* oscVol   = nullptr;
+    OscLayerParams oscLayers[kMaxOscLayers];
 
     // Envolvente de amplitud
     std::atomic<float>* attack  = nullptr;
@@ -77,24 +93,16 @@ struct VoiceParams
     const GlobalLfoBank* globalLfo = nullptr;
     std::atomic<float>* lastNote = nullptr;
 
+    // Displays en vivo (filtro y modulacion de wavetable)
     std::atomic<float>* dispCutoff  = nullptr;
     std::atomic<float>* dispReso    = nullptr;
     std::atomic<int>*   dispWrites  = nullptr;
+    std::atomic<float>* dispWtPos   = nullptr;
+    std::atomic<float>* dispWtWarp  = nullptr;
     std::atomic<int>*   noteCounter = nullptr;
 
     const std::atomic<int>* chordIntervals = nullptr;
     const std::atomic<int>* chordCount     = nullptr;
-
-    // Wavetable Oscillator
-    std::atomic<float>* oscType       = nullptr;
-    std::atomic<float>* wtPos         = nullptr;
-    std::atomic<float>* wtInterp      = nullptr;
-    std::atomic<float>* wtMorphMode   = nullptr;
-    std::atomic<float>* wtOneShot     = nullptr;
-    std::atomic<float>* wtWarpMode    = nullptr;
-    std::atomic<float>* wtWarpAmt     = nullptr;
-    std::atomic<float>* wtHighQuality = nullptr;
-    std::shared_ptr<const wavetable::WavetableData> wavetableData = nullptr;
 };
 
 inline double readLfoTable (const std::atomic<float>* t, double ph)
@@ -252,9 +260,13 @@ public:
 
     void setParameters (float attackSec, float decaySec, float sustainLevel, float releaseSec)
     {
+        const float sLim = juce::jlimit (0.0f, 1.0f, sustainLevel);
+        if (attack == attackSec && decay == decaySec && sustain == sLim && release == releaseSec)
+            return;
+
         attack = attackSec;
         decay = decaySec;
-        sustain = juce::jlimit (0.0f, 1.0f, sustainLevel);
+        sustain = sLim;
         release = releaseSec;
         recalculate();
     }
@@ -346,14 +358,18 @@ public:
 
     explicit SynthVoice (const VoiceParams& p) : params (p)
     {
-        for (auto& osc : wtOscs)
-            osc.setWavetable (params.wavetableData);
+        for (int layer = 0; layer < kMaxOscLayers; ++layer)
+            for (auto& osc : wtOscs[layer])
+                osc.setWavetable (params.oscLayers[layer].wavetableData);
     }
 
-    void setWavetable (std::shared_ptr<const wavetable::WavetableData> wt)
+    void setWavetable (int layer, std::shared_ptr<const wavetable::WavetableData> wt)
     {
-        params.wavetableData = wt;
-        for (auto& osc : wtOscs)
+        if (layer < 0 || layer >= kMaxOscLayers)
+            return;
+
+        params.oscLayers[layer].wavetableData = wt;
+        for (auto& osc : wtOscs[layer])
             osc.setWavetable (wt);
     }
 
@@ -370,10 +386,13 @@ public:
             adsr.setSampleRate (newRate);
             filterAdsr.setSampleRate (newRate);
 
-            for (auto& osc : wtOscs)
+            for (int layer = 0; layer < kMaxOscLayers; ++layer)
             {
-                osc.prepare (newRate);
-                osc.setWavetable (params.wavetableData);
+                for (auto& osc : wtOscs[layer])
+                {
+                    osc.prepare (newRate);
+                    osc.setWavetable (params.oscLayers[layer].wavetableData);
+                }
             }
         }
     }
@@ -391,16 +410,17 @@ public:
         params.lastNote->store ((float) midiNote);
         noteId = params.noteCounter->fetch_add (1, std::memory_order_relaxed) + 1;
 
+        const auto& osc1 = params.oscLayers[0];
         const int n = juce::jlimit (1, kMaxUnison, (int) params.unison->load());
-        const bool resetPhase = params.reset->load() > 0.5f;
-        const bool oneShot = (params.wtOneShot != nullptr) && (params.wtOneShot->load() > 0.5f);
+        const bool resetPhase = (osc1.reset != nullptr) && (osc1.reset->load() > 0.5f);
+        const bool oneShot = (osc1.wtOneShot != nullptr) && (osc1.wtOneShot->load() > 0.5f);
 
         for (int u = 0; u < kMaxUnison; ++u)
         {
             phase[u] = (n > 1 && ! resetPhase) ? (double) random.nextFloat() : 0.0;
             masterPhase[u] = phase[u];
 
-            auto& osc = wtOscs[(size_t) u];
+            auto& osc = wtOscs[0][(size_t) u];
             osc.setOneShot (oneShot);
             osc.resetPhase (oneShot ? 0.0f : static_cast<float> (phase[u]));
 
@@ -421,6 +441,8 @@ public:
         }
         lfoAge = 0.0;
         lfoPitch = lfoCut = lfoDetune = lfoPw = lfoReso = lfoSyncSemis = 0.0;
+        lfoWtPos = lfoWtWarp = 0.0;
+        lfoOsc2WtPos = lfoOsc2WtWarp = 0.0;
         lfoVol = 1.0f;
 
         sL1 = sL2 = sR1 = sR2 = 0.0;
@@ -460,18 +482,19 @@ public:
 
         updateEnvelopes();
 
+        const auto& osc1 = params.oscLayers[0];
         const double sr = getSampleRate();
-        const int waveType = (int) params.wave->load();
+        const int waveType = (osc1.wave != nullptr) ? (int) osc1.wave->load() : 0;
         const int filterType = (int) params.filterType->load();
         const double cutoff = (double) params.cutoff->load();
         const double amount = (double) params.envAmount->load();
         const double resoBase = (double) params.resonance->load();
-        const double pwBase = (double) params.pw->load();
-        const bool syncOn = params.sync->load() > 0.5f;
-        const double syncBase = (double) params.syncFreq->load();
+        const double pwBase = (osc1.pw != nullptr) ? (double) osc1.pw->load() : 0.5;
+        const bool syncOn = (osc1.sync != nullptr) && (osc1.sync->load() > 0.5f);
+        const double syncBase = (osc1.syncFreq != nullptr) ? (double) osc1.syncFreq->load() : 0.0;
         const double tilt = (double) params.tilt->load();
-        const double oscVol = params.oscVol != nullptr
-                                ? (double) params.oscVol->load (std::memory_order_relaxed)
+        const double oscVol = osc1.oscVol != nullptr
+                                ? (double) osc1.oscVol->load (std::memory_order_relaxed)
                                 : 1.0;
 
         const int n = juce::jlimit (1, kMaxUnison, (int) params.unison->load());
@@ -481,35 +504,33 @@ public:
         const double driftAmt = (double) params.drift->load();
         const double glideTime = (double) params.glide->load();
 
-        // Wavetable: modo y controles
-        const int oscType = (params.oscType != nullptr) ? (int) params.oscType->load() : 0;
-        const bool isWavetable = (oscType == 1) && (params.wavetableData != nullptr);
+        const int oscType = (osc1.oscType != nullptr) ? (int) osc1.oscType->load() : 0;
+        const bool isWavetable = (oscType == 1) && (osc1.wavetableData != nullptr);
+
+        const float baseWtPos     = (osc1.wtPos != nullptr)         ? osc1.wtPos->load() : 0.0f;
+        const float wtInterp      = (osc1.wtInterp != nullptr)      ? osc1.wtInterp->load() : 1.0f;
+        const bool wtSpectral     = (osc1.wtMorphMode != nullptr)   ? (osc1.wtMorphMode->load() > 0.5f) : false;
+        const bool wtOneShot      = (osc1.wtOneShot != nullptr)     ? (osc1.wtOneShot->load() > 0.5f) : false;
+        const int wtWarpMode      = (osc1.wtWarpMode != nullptr)    ? (int) osc1.wtWarpMode->load() : 0;
+        const float baseWtWarpAmt = (osc1.wtWarpAmt != nullptr)     ? osc1.wtWarpAmt->load() : 0.0f;
+        const bool wtHq           = (osc1.wtHighQuality != nullptr) ? (osc1.wtHighQuality->load() > 0.5f) : true;
+
         if (isWavetable)
         {
-            const float wtPos      = (params.wtPos != nullptr)         ? params.wtPos->load() : 0.0f;
-            const float wtInterp   = (params.wtInterp != nullptr)      ? params.wtInterp->load() : 1.0f;
-            const bool wtSpectral  = (params.wtMorphMode != nullptr)   ? (params.wtMorphMode->load() > 0.5f) : false;
-            const bool wtOneShot   = (params.wtOneShot != nullptr)     ? (params.wtOneShot->load() > 0.5f) : false;
-            const int wtWarpMode   = (params.wtWarpMode != nullptr)    ? (int) params.wtWarpMode->load() : 0;
-            const float wtWarpAmt  = (params.wtWarpAmt != nullptr)     ? params.wtWarpAmt->load() : 0.0f;
-            const bool wtHq        = (params.wtHighQuality != nullptr) ? (params.wtHighQuality->load() > 0.5f) : true;
-
             for (int u = 0; u < n; ++u)
             {
-                auto& osc = wtOscs[(size_t) u];
-                osc.setPosition (wtPos);
+                auto& osc = wtOscs[0][(size_t) u];
                 osc.setInterpolation (wtInterp);
                 osc.setSpectralMode (wtSpectral);
                 osc.setOneShot (wtOneShot);
                 osc.setWarpMode (wtWarpMode);
-                osc.setWarpAmount (wtWarpAmt);
                 osc.setHighQuality (wtHq);
             }
         }
 
-        tuneOffset = (double) params.octave->load() * 12.0
-                   + (double) params.semi->load()
-                   + (double) params.fine->load() / 100.0;
+        tuneOffset = ((osc1.octave != nullptr) ? (double) osc1.octave->load() * 12.0 : 0.0)
+                   + ((osc1.semi != nullptr)   ? (double) osc1.semi->load() : 0.0)
+                   + ((osc1.fine != nullptr)   ? (double) osc1.fine->load() / 100.0 : 0.0);
 
         const double hostBpm = (double) params.bpm->load();
         bpm = hostBpm > 1.0 ? hostBpm : 120.0;
@@ -549,12 +570,19 @@ public:
 
                 controlUpdate (sr, n, mode, detuneCents, stereoAmt, driftAmt, glideTime, tilt);
 
+                const float effWtPos  = std::clamp (baseWtPos + static_cast<float> (lfoWtPos), 0.0f, 1.0f);
+                const float effWtWarp = std::clamp (baseWtWarpAmt + static_cast<float> (lfoWtWarp), 0.0f, 1.0f);
+
                 if (isWavetable)
                 {
                     for (int u = 0; u < n; ++u)
                     {
+                        auto& osc = wtOscs[0][(size_t) u];
+                        osc.setPosition (effWtPos);
+                        osc.setWarpAmount (effWtWarp);
+                        osc.updateControl();
                         if (dt[u] > 0.0)
-                            wtOscs[(size_t) u].setFrequency ((float) (dt[u] * sr));
+                            osc.setIncrement (static_cast<float> (dt[u]), sr);
                     }
                 }
 
@@ -568,64 +596,80 @@ public:
                     params.dispCutoff->store ((float) fc, std::memory_order_relaxed);
                     params.dispReso->store ((float) resoEff, std::memory_order_relaxed);
                     params.dispWrites->fetch_add (1, std::memory_order_relaxed);
+
+                    if (params.dispWtPos != nullptr)
+                        params.dispWtPos->store (effWtPos, std::memory_order_relaxed);
+                    if (params.dispWtWarp != nullptr)
+                        params.dispWtWarp->store (effWtWarp, std::memory_order_relaxed);
                 }
             }
 
             double sumL = 0.0, sumR = 0.0;
-            for (int u = 0; u < n; ++u)
+
+            if (isWavetable)
             {
-                const double dtM = dt[u];
-                if (dtM <= 0.0)
-                    continue;
-
-                double o;
-
-                if (isWavetable)
+                for (int u = 0; u < n; ++u)
                 {
-                    o = (double) wtOscs[(size_t) u].processSample();
+                    if (dt[u] <= 0.0)
+                        continue;
+
+                    const double o = (double) wtOscs[0][(size_t) u].processSample();
+                    sumL += o * (double) gainL[u];
+                    sumR += o * (double) gainR[u];
                 }
-                else if (! syncOn)
+            }
+            else
+            {
+                for (int u = 0; u < n; ++u)
                 {
-                    o = (double) oscillator (waveType, (float) phase[u], (float) dtM, (float) pwNow);
-                    phase[u] = frac (phase[u] + dtM);
-                    masterPhase[u] = phase[u];
+                    const double dtM = dt[u];
+                    if (dtM <= 0.0)
+                        continue;
+
+                    double o;
+                    if (! syncOn)
+                    {
+                        o = (double) oscillator (waveType, (float) phase[u], (float) dtM, (float) pwNow);
+                        phase[u] = frac (phase[u] + dtM);
+                        masterPhase[u] = phase[u];
+                    }
+                    else
+                    {
+                        const double dtS = juce::jmin (0.49, dtM * syncRatio);
+                        const double mph = masterPhase[u];
+
+                        o = (double) oscillator (waveType, (float) phase[u], (float) dtS, (float) pwNow);
+
+                        const double toWrap = (1.0 - mph) / dtM;
+                        const double slaveAtWrap = frac (phase[u] + dtS * toWrap);
+
+                        if (mph > 1.0 - dtM)
+                        {
+                            const double delta = (double) naiveShape (waveType, 0.0f, (float) pwNow)
+                                               - (double) naiveShape (waveType, (float) slaveAtWrap, (float) pwNow);
+                            o += 0.5 * delta * (double) polyBlep ((float) mph, (float) dtM);
+                        }
+                        else if (mph < dtM)
+                        {
+                            o += 0.5 * syncDelta[u] * (double) polyBlep ((float) mph, (float) dtM);
+                        }
+
+                        phase[u] = frac (phase[u] + dtS);
+                        double mnext = mph + dtM;
+                        if (mnext >= 1.0)
+                        {
+                            const double over = mnext - 1.0;
+                            syncDelta[u] = (double) naiveShape (waveType, 0.0f, (float) pwNow)
+                                         - (double) naiveShape (waveType, (float) slaveAtWrap, (float) pwNow);
+                            phase[u] = frac (over / dtM * dtS);
+                            mnext = over;
+                        }
+                        masterPhase[u] = mnext;
+                    }
+
+                    sumL += o * (double) gainL[u];
+                    sumR += o * (double) gainR[u];
                 }
-                else
-                {
-                    const double dtS = juce::jmin (0.49, dtM * syncRatio);
-                    const double mph = masterPhase[u];
-
-                    o = (double) oscillator (waveType, (float) phase[u], (float) dtS, (float) pwNow);
-
-                    const double toWrap = (1.0 - mph) / dtM;
-                    const double slaveAtWrap = frac (phase[u] + dtS * toWrap);
-
-                    if (mph > 1.0 - dtM)
-                    {
-                        const double delta = (double) naiveShape (waveType, 0.0f, (float) pwNow)
-                                           - (double) naiveShape (waveType, (float) slaveAtWrap, (float) pwNow);
-                        o += 0.5 * delta * (double) polyBlep ((float) mph, (float) dtM);
-                    }
-                    else if (mph < dtM)
-                    {
-                        o += 0.5 * syncDelta[u] * (double) polyBlep ((float) mph, (float) dtM);
-                    }
-
-                    phase[u] = frac (phase[u] + dtS);
-                    double mnext = mph + dtM;
-                    if (mnext >= 1.0)
-                    {
-                        const double over = mnext - 1.0;
-                        syncDelta[u] = (double) naiveShape (waveType, 0.0f, (float) pwNow)
-                                     - (double) naiveShape (waveType, (float) slaveAtWrap, (float) pwNow);
-                        phase[u] = frac (over / dtM * dtS);
-                        mnext = over;
-                    }
-                    masterPhase[u] = mnext;
-                }
-
-                sumL += o * (double) gainL[u];
-                sumR += o * (double) gainR[u];
             }
 
             const float amp = env * level * lfoVol;
@@ -657,14 +701,19 @@ private:
         {  0,  0,   0,  0,   0,  0,   0,  0,   0,  0,   0,  0,   0,  0,   0,  0 }
     };
 
-    static constexpr int kDestPitch    = 1;
-    static constexpr int kDestCutoff   = 2;
-    static constexpr int kDestReso     = 3;
-    static constexpr int kDestVolume   = 4;
-    static constexpr int kDestDetune   = 5;
-    static constexpr int kDestPW       = 6;
-    static constexpr int kDestSyncFreq = 7;
-    static constexpr int kDestLfoRate  = kLfoDestFirstRate;
+    // Destinos de modulacion LFO (12..13 = WT capa 1; 14..15 reservados para capa 2)
+    static constexpr int kDestPitch      = 1;
+    static constexpr int kDestCutoff     = 2;
+    static constexpr int kDestReso       = 3;
+    static constexpr int kDestVolume     = 4;
+    static constexpr int kDestDetune     = 5;
+    static constexpr int kDestPW         = 6;
+    static constexpr int kDestSyncFreq   = 7;
+    static constexpr int kDestLfoRate    = kLfoDestFirstRate; // 8..11
+    static constexpr int kDestWtPos      = 12;
+    static constexpr int kDestWtWarp     = 13;
+    static constexpr int kDestOsc2WtPos  = 14;
+    static constexpr int kDestOsc2WtWarp = 15;
 
     static double frac (double x) { return x - std::floor (x); }
 
@@ -673,7 +722,8 @@ private:
         lfoAge += 16.0 / sr;
 
         double pitch = 0.0, cut = 0.0, vol = 0.0, det = 0.0, pwMod = 0.0;
-        double reso = 0.0, syncSt = 0.0;
+        double reso = 0.0, syncSt = 0.0, wtPosMod = 0.0, wtWarpMod = 0.0;
+        double osc2PosMod = 0.0, osc2WarpMod = 0.0;
         double rateNew[kNumLfos] = {};
 
         for (int l = 0; l < kNumLfos; ++l)
@@ -707,13 +757,17 @@ private:
 
             switch (c.dest)
             {
-                case kDestPitch:    pitch  += v * c.amt * std::abs (c.amt) * 12.0; break;
-                case kDestCutoff:   cut    += v * c.amt * 5.0; break;
-                case kDestReso:     reso   += v * c.amt; break;
-                case kDestVolume:   vol    += v * c.amt; break;
-                case kDestDetune:   det    += v * c.amt * 300.0; break;
-                case kDestPW:       pwMod  += v * c.amt * 0.45; break;
-                case kDestSyncFreq: syncSt += v * c.amt * 36.0; break;
+                case kDestPitch:      pitch       += v * c.amt * std::abs (c.amt) * 12.0; break;
+                case kDestCutoff:     cut         += v * c.amt * 5.0; break;
+                case kDestReso:       reso        += v * c.amt; break;
+                case kDestVolume:     vol         += v * c.amt; break;
+                case kDestDetune:     det         += v * c.amt * 300.0; break;
+                case kDestPW:         pwMod       += v * c.amt * 0.45; break;
+                case kDestSyncFreq:   syncSt      += v * c.amt * 36.0; break;
+                case kDestWtPos:      wtPosMod    += v * c.amt; break;
+                case kDestWtWarp:     wtWarpMod   += v * c.amt; break;
+                case kDestOsc2WtPos:  osc2PosMod  += v * c.amt; break;
+                case kDestOsc2WtWarp: osc2WarpMod += v * c.amt; break;
                 default:
                     if (c.dest >= kDestLfoRate && c.dest < kDestLfoRate + kNumLfos)
                         rateNew[c.dest - kDestLfoRate] += v * c.amt * 3.0;
@@ -727,6 +781,10 @@ private:
         lfoDetune = det;
         lfoPw = pwMod;
         lfoSyncSemis = syncSt;
+        lfoWtPos = wtPosMod;
+        lfoWtWarp = wtWarpMod;
+        lfoOsc2WtPos = osc2PosMod;
+        lfoOsc2WtWarp = osc2WarpMod;
         for (int l = 0; l < kNumLfos; ++l)
             lfoRateOct[l] = rateNew[l];
         lfoVol = (float) juce::jlimit (0.0, 2.0, 1.0 + vol);
@@ -925,6 +983,8 @@ private:
     double lfoAge = 0.0;
     double lfoPitch = 0.0, lfoCut = 0.0, lfoDetune = 0.0, lfoPw = 0.0;
     double lfoReso = 0.0, lfoSyncSemis = 0.0;
+    double lfoWtPos = 0.0, lfoWtWarp = 0.0;
+    double lfoOsc2WtPos = 0.0, lfoOsc2WtWarp = 0.0;
     float lfoVol = 1.0f;
     double bpm = 120.0;
 
@@ -941,5 +1001,5 @@ private:
     int coefCounter = 0;
     int noteId = 0;
 
-    std::array<wavetable::WTOscillator, kMaxUnison> wtOscs;
+    std::array<std::array<wavetable::WTOscillator, kMaxUnison>, kMaxOscLayers> wtOscs;
 };
