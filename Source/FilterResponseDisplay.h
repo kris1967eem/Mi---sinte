@@ -1,56 +1,72 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <complex>
+#include "DiffraktParams.h"
 
-// Estado compartido entre el motor de audio (que lo escribe) y el display (que lo lee).
-// Son solo atomicos: el hilo de audio nunca espera a la interfaz.
 struct FilterDisplayState
 {
-    std::atomic<float> cutoff { 20000.0f };     // cutoff efectivo (con LFO y FILTER ENV) de la nota mas reciente
-    std::atomic<float> reso { 0.1f };           // resonancia efectiva (0 a 1)
-    std::atomic<int> writes { 0 };              // se incrementa mientras suena alguna nota
+    std::atomic<float> cutoff { 20000.0f };
+    std::atomic<float> reso { 0.1f };
+    std::atomic<int> writes { 0 };
     std::atomic<float> sampleRate { 44100.0f };
 };
 
-// Display de la respuesta en frecuencia del filtro. Mismo marco, colores y estilo que
-// WaveformDisplay. La curva se mueve con CUTOFF, el pico crece con RESO y, mientras
-// suena una nota, refleja tambien la modulacion de los LFO y de FILTER ENV.
 class FilterResponseDisplay : public juce::Component, private juce::Timer
 {
 public:
-    FilterResponseDisplay (juce::AudioProcessorValueTreeState& state, FilterDisplayState& shared)
-        : display (shared)
+    using DisplayMatrix = std::array<std::array<FilterDisplayState, diffrakt::kNumOscKinds>, diffrakt::kNumLayers>;
+
+    FilterResponseDisplay (juce::AudioProcessorValueTreeState& state, DisplayMatrix& sharedMatrix)
+        : apvts (state), displays (sharedMatrix)
     {
-        typeRaw   = state.getRawParameterValue ("ftype");
-        cutoffRaw = state.getRawParameterValue ("cutoff");
-        resoRaw   = state.getRawParameterValue ("resonance");
-
-        smoothLogCutoff = std::log ((double) cutoffRaw->load());
-        smoothReso = (double) resoRaw->load();
-
+        setActiveUnit (0, 0);
         startTimerHz (30);
+    }
+
+    void setActiveUnit (int layer, int osc)
+    {
+        activeLayer = juce::jlimit (0, diffrakt::kNumLayers - 1, layer);
+        activeOsc   = juce::jlimit (0, diffrakt::kNumOscKinds - 1, osc);
+
+        const auto prefix = diffrakt::unitPrefix (activeLayer, activeOsc);
+        typeRaw   = apvts.getRawParameterValue (prefix + "ftype");
+        cutoffRaw = apvts.getRawParameterValue (prefix + "cutoff");
+        resoRaw   = apvts.getRawParameterValue (prefix + "resonance");
+
+        if (cutoffRaw != nullptr)
+            smoothLogCutoff = std::log (juce::jlimit (20.0, 20000.0, (double) cutoffRaw->load()));
+        if (resoRaw != nullptr)
+            smoothReso = (double) resoRaw->load();
+
+        drawnLogCutoff = -1000.0;
+        drawnReso = -1.0;
+        drawnType = -1;
+        lastWrites = displays[(size_t) activeLayer][(size_t) activeOsc].writes.load (std::memory_order_relaxed);
+        idleTicks = 1000;
+        repaint();
     }
 
     void paint (juce::Graphics& g) override
     {
-        // Marco: identico al de WaveformDisplay
         const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
 
-        g.setColour (juce::Colour (0xff101015));
+        g.setColour (juce::Colour (0xff0f1119));
         g.fillRoundedRectangle (bounds, 6.0f);
-        g.setColour (juce::Colour (0xff3d3d4a));
+        g.setColour (juce::Colour (0xff2e3447));
         g.drawRoundedRectangle (bounds, 6.0f, 1.2f);
 
-        const auto area = bounds.reduced (12.0f, 14.0f);
+        if (typeRaw == nullptr || cutoffRaw == nullptr || resoRaw == nullptr)
+            return;
 
+        const auto area = bounds.reduced (12.0f, 14.0f);
         const int type = (int) typeRaw->load();
-        const double fs = (double) display.sampleRate.load();
+        const double fs = (double) displays[(size_t) activeLayer][(size_t) activeOsc].sampleRate.load();
         const double fc = std::exp (smoothLogCutoff);
         const double k = 1.0 / (0.5 * std::pow (40.0, smoothReso));
 
-        // Escala vertical: de -40 dB a +30 dB (la resonancia maxima llega a ~+26 dB)
         constexpr double dbMin = -40.0;
         constexpr double dbMax = 30.0;
 
@@ -60,11 +76,9 @@ public:
             return (float) ((double) area.getBottom() - t * (double) area.getHeight());
         };
 
-        // Linea de 0 dB (equivale a la linea central del display de onda)
         g.setColour (juce::Colours::white.withAlpha (0.07f));
         g.drawHorizontalLine ((int) dbToY (0.0), area.getX(), area.getRight());
 
-        // Curva: eje horizontal logaritmico de 20 Hz a 20 kHz
         juce::Path p;
         const int steps = juce::jmax (16, (int) area.getWidth());
         for (int i = 0; i <= steps; ++i)
@@ -75,23 +89,19 @@ public:
             const float x = area.getX() + area.getWidth() * (float) t;
             const float y = dbToY (responseDb (type, f, fc, k, fs));
 
-            if (i == 0)
-                p.startNewSubPath (x, y);
-            else
-                p.lineTo (x, y);
+            if (i == 0) p.startNewSubPath (x, y);
+            else        p.lineTo (x, y);
         }
 
         const juce::PathStrokeType glow (4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
         const juce::PathStrokeType line (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
-        g.setColour (juce::Colours::white.withAlpha (0.16f));
+        g.setColour (juce::Colours::white.withAlpha (0.18f));
         g.strokePath (p, glow);
         g.setColour (juce::Colours::white.withAlpha (0.95f));
         g.strokePath (p, line);
     }
 
 private:
-    // Respuesta del mismo filtro que usa el motor: SVF de 2 polos (12 dB/oct) con
-    // transformacion bilineal. Tipos: 0 LOWPASS, 1 HIGHPASS, 2 BANDPASS, 3 NOTCH.
     static double responseDb (int type, double f, double fc, double k, double fs)
     {
         const double pi = juce::MathConstants<double>::pi;
@@ -117,7 +127,10 @@ private:
 
     void timerCallback() override
     {
-        // Mientras suena una nota, "writes" cambia; si no cambia, se muestran los valores de los knobs
+        if (typeRaw == nullptr || cutoffRaw == nullptr || resoRaw == nullptr)
+            return;
+
+        auto& display = displays[(size_t) activeLayer][(size_t) activeOsc];
         const int w = display.writes.load (std::memory_order_relaxed);
         if (w != lastWrites)
         {
@@ -135,7 +148,6 @@ private:
         const double targetReso = active ? (double) display.reso.load (std::memory_order_relaxed)
                                          : (double) resoRaw->load();
 
-        // Suavizado (el cutoff en escala logaritmica) para que el movimiento sea fluido
         const double targetLog = std::log (juce::jlimit (20.0, 20000.0, targetCutoff));
         smoothLogCutoff += (targetLog - smoothLogCutoff) * 0.4;
         smoothReso += (juce::jlimit (0.0, 1.0, targetReso) - smoothReso) * 0.4;
@@ -153,7 +165,11 @@ private:
         }
     }
 
-    FilterDisplayState& display;
+    juce::AudioProcessorValueTreeState& apvts;
+    DisplayMatrix& displays;
+    int activeLayer = 0;
+    int activeOsc = 0;
+
     std::atomic<float>* typeRaw = nullptr;
     std::atomic<float>* cutoffRaw = nullptr;
     std::atomic<float>* resoRaw = nullptr;
