@@ -5,6 +5,7 @@
 #include <cmath>
 #include <functional>
 #include <memory>
+#include "DiffraktParams.h"
 #include "Wavetable/WTData.h"
 #include "Wavetable/WTOscillator.h"
 
@@ -14,32 +15,41 @@ class WaveformDisplay : public juce::Component,
 {
 public:
     WaveformDisplay (juce::AudioProcessorValueTreeState& state,
-                     const std::atomic<float>* livePosPtr,
-                     const std::atomic<float>* liveWarpPtr,
-                     const std::atomic<int>* activeVoicesPtr,
-                     std::function<std::shared_ptr<const wavetable::WavetableData>()> wtGetterFn,
-                     std::function<void (const juce::File&)> onFileDropFn)
-        : livePos (livePosPtr),
-          liveWarp (liveWarpPtr),
-          activeVoices (activeVoicesPtr),
+                     std::function<const WtDisplayState& (int)> wtDispFn,
+                     std::function<std::shared_ptr<const wavetable::WavetableData> (int)> wtGetterFn,
+                     std::function<void (int, const juce::File&)> onFileDropFn)
+        : apvts (state),
+          getWtDisp (std::move (wtDispFn)),
           getWavetable (std::move (wtGetterFn)),
           onFileDrop (std::move (onFileDropFn))
     {
-        waveParam     = state.getParameter ("wave");
-        waveRaw       = state.getRawParameterValue ("wave");
-        pwRaw         = state.getRawParameterValue ("pw");
-        syncRaw       = state.getRawParameterValue ("oscsync");
-        freqRaw       = state.getRawParameterValue ("syncfreq");
-
-        oscTypeRaw    = state.getRawParameterValue ("oscType");
-        wtPosRaw      = state.getRawParameterValue ("wtPos");
-        wtInterpRaw   = state.getRawParameterValue ("wtInterp");
-        wtMorphRaw    = state.getRawParameterValue ("wtMorphMode");
-        wtWarpModeRaw = state.getRawParameterValue ("wtWarpMode");
-        wtWarpAmtRaw  = state.getRawParameterValue ("wtWarpAmt");
-
-        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        setActiveUnit (0, diffrakt::OscVA);
         startTimerHz (30);
+    }
+
+    void setActiveUnit (int layer, int osc)
+    {
+        activeLayer = juce::jlimit (0, diffrakt::kNumLayers - 1, layer);
+        activeOsc   = juce::jlimit (0, diffrakt::kNumOscKinds - 1, osc);
+        const auto p = diffrakt::unitPrefix (activeLayer, activeOsc);
+
+        onRaw         = apvts.getRawParameterValue (p + "on");
+        waveParam     = apvts.getParameter (p + "wave");
+        waveRaw       = apvts.getRawParameterValue (p + "wave");
+        pwRaw         = apvts.getRawParameterValue (p + "pw");
+        syncRaw       = apvts.getRawParameterValue (p + "oscsync");
+        freqRaw       = apvts.getRawParameterValue (p + "syncfreq");
+
+        wtPosRaw      = apvts.getRawParameterValue (p + "wtPos");
+        wtInterpRaw   = apvts.getRawParameterValue (p + "wtInterp");
+        wtMorphRaw    = apvts.getRawParameterValue (p + "wtMorphMode");
+        wtWarpModeRaw = apvts.getRawParameterValue (p + "wtWarpMode");
+        wtWarpAmtRaw  = apvts.getRawParameterValue (p + "wtWarpAmt");
+
+        lastOsc = -1;
+        setMouseCursor (activeOsc == diffrakt::OscVA ? juce::MouseCursor::PointingHandCursor
+                                                     : juce::MouseCursor::NormalCursor);
+        repaint();
     }
 
     bool isInterestedInFileDrag (const juce::StringArray& files) override
@@ -52,23 +62,14 @@ public:
         return ext == ".wav" || ext == ".aif" || ext == ".aiff" || ext == ".flac";
     }
 
-    void fileDragEnter (const juce::StringArray&, int, int) override
-    {
-        dragHover = true;
-        repaint();
-    }
-
-    void fileDragExit (const juce::StringArray&) override
-    {
-        dragHover = false;
-        repaint();
-    }
+    void fileDragEnter (const juce::StringArray&, int, int) override { dragHover = true; repaint(); }
+    void fileDragExit (const juce::StringArray&) override             { dragHover = false; repaint(); }
 
     void filesDropped (const juce::StringArray& files, int, int) override
     {
         dragHover = false;
         if (! files.isEmpty() && onFileDrop)
-            onFileDrop (juce::File (files[0]));
+            onFileDrop (activeLayer, juce::File (files[0]));
         repaint();
     }
 
@@ -76,14 +77,14 @@ public:
     {
         const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
 
-        g.setColour (juce::Colour (0xff101015));
+        g.setColour (juce::Colour (0xff0f1119));
         g.fillRoundedRectangle (bounds, 6.0f);
-        g.setColour (dragHover ? juce::Colour (0xff3fd0d4) : juce::Colour (0xff3d3d4a));
+        g.setColour (dragHover ? juce::Colour (0xff3fd0d4) : juce::Colour (0xff2e3447));
         g.drawRoundedRectangle (bounds, 6.0f, dragHover ? 2.2f : 1.2f);
 
-        const int oscType = (oscTypeRaw != nullptr) ? (int) oscTypeRaw->load() : 0;
-        const auto wt = getWavetable ? getWavetable() : nullptr;
-        const bool isWt = (oscType == 1) && (wt != nullptr);
+        const auto wt = getWavetable ? getWavetable (activeLayer) : nullptr;
+        const bool isWt = (activeOsc == diffrakt::OscWT) && (wt != nullptr);
+        const bool oscEnabled = (onRaw != nullptr) && (onRaw->load (std::memory_order_relaxed) > 0.5f);
 
         const auto area = bounds.reduced (12.0f, 14.0f);
         const float cy = area.getCentreY();
@@ -92,18 +93,25 @@ public:
         g.setColour (juce::Colours::white.withAlpha (0.07f));
         g.drawHorizontalLine ((int) cy, area.getX(), area.getRight());
 
+        if (activeOsc != diffrakt::OscVA && activeOsc != diffrakt::OscWT)
+        {
+            g.setColour (diffrakt::oscAccent (activeOsc).withAlpha (0.65f));
+            g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
+            g.drawText ("FASE 2: MOTOR EN DESARROLLO", bounds.toNearestInt(), juce::Justification::centred);
+            return;
+        }
+
         juce::Path p;
         const int steps = juce::jmax (8, (int) area.getWidth());
 
         if (isWt)
         {
-            const bool hasVoice = (activeVoices != nullptr) && (activeVoices->load (std::memory_order_relaxed) > 0);
-            const float pos01 = (hasVoice && livePos != nullptr)
-                                    ? std::clamp (livePos->load (std::memory_order_relaxed), 0.0f, 1.0f)
-                                    : ((wtPosRaw != nullptr) ? std::clamp (wtPosRaw->load(), 0.0f, 1.0f) : 0.0f);
-            const float wAmt = (hasVoice && liveWarp != nullptr)
-                                    ? std::clamp (liveWarp->load (std::memory_order_relaxed), 0.0f, 1.0f)
-                                    : ((wtWarpAmtRaw != nullptr) ? wtWarpAmtRaw->load() : 0.0f);
+            const auto& disp = getWtDisp (activeLayer);
+            const bool hasVoice = disp.activeVoices.load (std::memory_order_relaxed) > 0;
+            const float pos01 = hasVoice ? std::clamp (disp.pos.load (std::memory_order_relaxed), 0.0f, 1.0f)
+                                         : ((wtPosRaw != nullptr) ? std::clamp (wtPosRaw->load(), 0.0f, 1.0f) : 0.0f);
+            const float wAmt  = hasVoice ? std::clamp (disp.warp.load (std::memory_order_relaxed), 0.0f, 1.0f)
+                                         : ((wtWarpAmtRaw != nullptr) ? wtWarpAmtRaw->load() : 0.0f);
 
             const float interp  = (wtInterpRaw != nullptr)   ? std::clamp (wtInterpRaw->load(), 0.0f, 1.0f) : 1.0f;
             const bool spectral = (wtMorphRaw != nullptr)    ? (wtMorphRaw->load() > 0.5f) : false;
@@ -155,7 +163,7 @@ public:
                 else        p.lineTo (x, y);
             }
         }
-        else
+        else if (waveRaw != nullptr && pwRaw != nullptr && syncRaw != nullptr && freqRaw != nullptr)
         {
             const int type = (int) waveRaw->load();
             const float pw = pwRaw->load();
@@ -185,14 +193,22 @@ public:
         const juce::PathStrokeType glow (4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
         const juce::PathStrokeType line (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
         const auto waveColour = isWt ? juce::Colour (0xff3fd0d4) : juce::Colours::white;
-        g.setColour (waveColour.withAlpha (0.18f));
+        const float dim = oscEnabled ? 1.0f : 0.25f;
+        g.setColour (waveColour.withAlpha (0.18f * dim));
         g.strokePath (p, glow);
-        g.setColour (waveColour.withAlpha (0.95f));
+        g.setColour (waveColour.withAlpha (0.95f * dim));
         g.strokePath (p, line);
+
+        if (! oscEnabled)
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.45f));
+            g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
+            g.drawText ("OFF", bounds.reduced (8.0f, 5.0f).toNearestInt(), juce::Justification::topRight);
+        }
 
         if (dragHover)
         {
-            g.setColour (juce::Colour (0xff101015).withAlpha (0.78f));
+            g.setColour (juce::Colour (0xff0f1119).withAlpha (0.82f));
             g.fillRoundedRectangle (bounds.reduced (2.0f), 5.0f);
             g.setColour (juce::Colour (0xff3fd0d4));
             g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
@@ -202,8 +218,7 @@ public:
 
     void mouseDown (const juce::MouseEvent&) override
     {
-        const int oscType = (oscTypeRaw != nullptr) ? (int) oscTypeRaw->load() : 0;
-        if (oscType == 0)
+        if (activeOsc == diffrakt::OscVA)
             showMenu();
     }
 
@@ -221,8 +236,10 @@ private:
 
     void showMenu()
     {
-        const int current = (int) waveRaw->load();
+        if (waveRaw == nullptr)
+            return;
 
+        const int current = (int) waveRaw->load();
         juce::PopupMenu menu;
         menu.addItem (1, "SINE",     true, current == 0);
         menu.addItem (2, "TRIANGLE", true, current == 1);
@@ -247,26 +264,26 @@ private:
 
     void timerCallback() override
     {
-        const int t    = (int) waveRaw->load();
-        const float pw = pwRaw->load();
-        const bool sy  = syncRaw->load() > 0.5f;
-        const float fq = freqRaw->load();
+        const int t    = (waveRaw != nullptr) ? (int) waveRaw->load() : 0;
+        const float pw = (pwRaw != nullptr)   ? pwRaw->load() : 0.5f;
+        const bool sy  = (syncRaw != nullptr) && (syncRaw->load() > 0.5f);
+        const float fq = (freqRaw != nullptr) ? freqRaw->load() : 0.0f;
+        const bool on  = (onRaw != nullptr)   && (onRaw->load (std::memory_order_relaxed) > 0.5f);
 
-        const int ot   = (oscTypeRaw != nullptr)    ? (int) oscTypeRaw->load() : 0;
-        const bool hasVoice = (activeVoices != nullptr) && (activeVoices->load (std::memory_order_relaxed) > 0);
-        const float wp = (hasVoice && livePos != nullptr)
-                             ? livePos->load (std::memory_order_relaxed)
-                             : ((wtPosRaw != nullptr) ? wtPosRaw->load() : 0.0f);
-        const float wa = (hasVoice && liveWarp != nullptr)
-                             ? liveWarp->load (std::memory_order_relaxed)
-                             : ((wtWarpAmtRaw != nullptr) ? wtWarpAmtRaw->load() : 0.0f);
+        const auto& disp = getWtDisp (activeLayer);
+        const bool hasVoice = disp.activeVoices.load (std::memory_order_relaxed) > 0;
+        const float wp = hasVoice ? disp.pos.load (std::memory_order_relaxed)
+                                  : ((wtPosRaw != nullptr) ? wtPosRaw->load() : 0.0f);
+        const float wa = hasVoice ? disp.warp.load (std::memory_order_relaxed)
+                                  : ((wtWarpAmtRaw != nullptr) ? wtWarpAmtRaw->load() : 0.0f);
         const float wi = (wtInterpRaw != nullptr)   ? wtInterpRaw->load() : 1.0f;
         const int mm   = (wtMorphRaw != nullptr)    ? (int) wtMorphRaw->load() : 0;
         const int wm   = (wtWarpModeRaw != nullptr) ? (int) wtWarpModeRaw->load() : 0;
-        const auto* wtPtr = (getWavetable)          ? getWavetable().get() : nullptr;
+        const auto* wtPtr = (getWavetable)          ? getWavetable (activeLayer).get() : nullptr;
 
         if (t != lastType || pw != lastPw || sy != lastSync || fq != lastFreq
-            || ot != lastOscType || std::abs (wp - lastWtPos) > 0.001f || wi != lastWtInterp
+            || activeOsc != lastOsc || activeLayer != lastLayer || on != lastOn
+            || std::abs (wp - lastWtPos) > 0.001f || wi != lastWtInterp
             || mm != lastWtMorph || wm != lastWtWarpMode || std::abs (wa - lastWtWarpAmt) > 0.001f
             || wtPtr != lastWtPtr)
         {
@@ -274,47 +291,45 @@ private:
             lastPw = pw;
             lastSync = sy;
             lastFreq = fq;
-            lastOscType = ot;
+            lastOsc = activeOsc;
+            lastLayer = activeLayer;
+            lastOn = on;
             lastWtPos = wp;
             lastWtInterp = wi;
             lastWtMorph = mm;
             lastWtWarpMode = wm;
             lastWtWarpAmt = wa;
             lastWtPtr = wtPtr;
-            setMouseCursor (ot == 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
             repaint();
         }
     }
 
-    const std::atomic<float>* livePos = nullptr;
-    const std::atomic<float>* liveWarp = nullptr;
-    const std::atomic<int>* activeVoices = nullptr;
-    std::function<std::shared_ptr<const wavetable::WavetableData>()> getWavetable;
-    std::function<void (const juce::File&)> onFileDrop;
+    juce::AudioProcessorValueTreeState& apvts;
+    std::function<const WtDisplayState& (int)> getWtDisp;
+    std::function<std::shared_ptr<const wavetable::WavetableData> (int)> getWavetable;
+    std::function<void (int, const juce::File&)> onFileDrop;
 
+    int activeLayer = 0;
+    int activeOsc = 0;
+
+    std::atomic<float>* onRaw = nullptr;
     juce::RangedAudioParameter* waveParam = nullptr;
     std::atomic<float>* waveRaw = nullptr;
     std::atomic<float>* pwRaw = nullptr;
     std::atomic<float>* syncRaw = nullptr;
     std::atomic<float>* freqRaw = nullptr;
 
-    std::atomic<float>* oscTypeRaw = nullptr;
     std::atomic<float>* wtPosRaw = nullptr;
     std::atomic<float>* wtInterpRaw = nullptr;
     std::atomic<float>* wtMorphRaw = nullptr;
     std::atomic<float>* wtWarpModeRaw = nullptr;
     std::atomic<float>* wtWarpAmtRaw = nullptr;
 
-    int lastType = -1;
-    float lastPw = -1.0f;
-    bool lastSync = false;
-    float lastFreq = -1.0f;
-    int lastOscType = -1;
-    float lastWtPos = -1.0f;
-    float lastWtInterp = -1.0f;
-    int lastWtMorph = -1;
-    int lastWtWarpMode = -1;
-    float lastWtWarpAmt = -1.0f;
+    int lastType = -1, lastOsc = -1, lastLayer = -1;
+    float lastPw = -1.0f, lastFreq = -1.0f;
+    bool lastSync = false, lastOn = true;
+    float lastWtPos = -1.0f, lastWtInterp = -1.0f, lastWtWarpAmt = -1.0f;
+    int lastWtMorph = -1, lastWtWarpMode = -1;
     const wavetable::WavetableData* lastWtPtr = nullptr;
     bool dragHover = false;
 };
