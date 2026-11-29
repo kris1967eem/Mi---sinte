@@ -106,7 +106,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     oscVolSlider.setColour (juce::Slider::backgroundColourId, juce::Colour (0xff3a3a46));
     addToPage (0, oscVolSlider);
     oscVolAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
-        proc.apvts, "volume", oscVolSlider);
+        proc.apvts, "oscvol", oscVolSlider);
 
     syncBtn.setClickingTogglesState (true);
     resetBtn.setClickingTogglesState (true);
