@@ -8,7 +8,7 @@
 class RoundLedButton final : public juce::Button
 {
 public:
-    explicit RoundLedButton (const juce::String& labelText) : juce::Button (labelText)
+    explicit RoundLedButton (const juce::String& labelText = {}) : juce::Button (labelText)
     {
         setClickingTogglesState (true);
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
@@ -16,10 +16,12 @@ public:
 
     void paintButton (juce::Graphics& g, bool isOver, bool) override
     {
+        const float w = (float) getWidth();
         const float h = (float) getHeight();
-        const float d = juce::jmin (h * 0.72f, 12.0f);
+        const float d = juce::jmin (h * 0.68f, 11.5f);
         const float cy = h * 0.5f;
-        const float cx = d * 0.5f + 1.0f;
+        const bool hasText = getButtonText().isNotEmpty();
+        const float cx = hasText ? (d * 0.5f + 1.0f) : (w * 0.5f);
 
         const bool on = getToggleState();
         const juce::Colour ledCol = on ? juce::Colour (0xffe9843a)
@@ -34,12 +36,15 @@ public:
         g.setColour (ledCol);
         g.fillEllipse (cx - d * 0.5f, cy - d * 0.5f, d, d);
 
-        g.setColour (on ? juce::Colours::white.withAlpha (0.95f)
-                        : juce::Colours::white.withAlpha (isOver ? 0.85f : 0.6f));
-        g.setFont (juce::Font (juce::FontOptions (juce::jmax (9.5f, h * 0.58f), juce::Font::bold)));
-        g.drawText (getButtonText(), juce::roundToInt (cx + d * 0.5f + 5.0f), 0,
-                    getWidth() - juce::roundToInt (cx + d * 0.5f + 5.0f), getHeight(),
-                    juce::Justification::centredLeft);
+        if (hasText)
+        {
+            g.setColour (on ? juce::Colours::white.withAlpha (0.95f)
+                            : juce::Colours::white.withAlpha (isOver ? 0.85f : 0.6f));
+            g.setFont (juce::Font (juce::FontOptions (juce::jmax (9.5f, h * 0.58f), juce::Font::bold)));
+            const int tx = juce::roundToInt (cx + d * 0.5f + 5.0f);
+            g.drawText (getButtonText(), tx, 0, getWidth() - tx, getHeight(),
+                        juce::Justification::centredLeft);
+        }
     }
 };
 
@@ -145,7 +150,11 @@ private:
 
     juce::TextButton pageOscBtn, pageLfoBtn, pageFxBtn;
 
-    // --- Selector de tipo de oscilador (VA / WT) ---
+    // --- Selector de tipo de oscilador (VA / WT) y sus LEDs ON/OFF ---
+    RoundLedButton vaLedBtn { "" };
+    RoundLedButton wtLedBtn { "" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> vaOnAttach, wtOnAttach;
+
     FlatPillButton oscVaBtn { "VA", juce::Colour (0xffe9843a), juce::Colour (0xff1a1208) };
     FlatPillButton oscWtBtn { "WT", juce::Colour (0xffe9843a), juce::Colour (0xff1a1208) };
     juce::RangedAudioParameter* oscTypeParam = nullptr;
@@ -158,6 +167,8 @@ private:
     juce::Slider oscVolSlider;
     juce::Label oscVolLabel;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> oscVolAttach;
+    int attachedVolType = -1;
+
     FlatPillButton syncBtn  { "SYNC",  juce::Colour (0xffe9843a), juce::Colour (0xff1a1208) };
     FlatPillButton resetBtn { "RESET", juce::Colour (0xffe9843a), juce::Colour (0xff1a1208) };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> syncA, resetA;
@@ -199,6 +210,8 @@ private:
     std::atomic<float>* syncRaw = nullptr;
     std::atomic<float>* modeRaw = nullptr;
     std::atomic<float>* oscTypeRaw = nullptr;
+    std::atomic<float>* vaOnRaw = nullptr;
+    std::atomic<float>* wtOnRaw = nullptr;
     std::atomic<float>* wtMorphRaw = nullptr;
     std::atomic<float>* wtWarpRaw = nullptr;
     int cachedWave = -1;
@@ -208,6 +221,8 @@ private:
     int cachedWtWarp = -1;
     int cachedChordVersion = -1;
     bool cachedSync = false;
+    bool cachedVaOn = true;
+    bool cachedWtOn = false;
     bool cachedValid = false;
     juce::String cachedWtName;
 };
