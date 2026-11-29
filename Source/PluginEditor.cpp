@@ -44,6 +44,8 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     syncRaw    = proc.apvts.getRawParameterValue ("oscsync");
     modeRaw    = proc.apvts.getRawParameterValue ("umode");
     oscTypeRaw = proc.apvts.getRawParameterValue ("oscType");
+    vaOnRaw    = proc.apvts.getRawParameterValue ("vaOn");
+    wtOnRaw    = proc.apvts.getRawParameterValue ("wtOn");
     wtMorphRaw = proc.apvts.getRawParameterValue ("wtMorphMode");
     wtWarpRaw  = proc.apvts.getRawParameterValue ("wtWarpMode");
 
@@ -68,7 +70,12 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     pageLfoBtn.onClick = [this] { showPage (1); };
     pageFxBtn.onClick  = [this] { showPage (2); };
 
-    // --- Selector VA / WT sobre el WaveDisplay ---
+    // --- LEDs ON/OFF y Selector VA / WT sobre el WaveDisplay ---
+    addToPage (0, vaLedBtn);
+    addToPage (0, wtLedBtn);
+    vaOnAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "vaOn", vaLedBtn);
+    wtOnAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "wtOn", wtLedBtn);
+
     addToPage (0, oscVaBtn);
     addToPage (0, oscWtBtn);
     oscVaBtn.onClick = [this]
@@ -105,8 +112,6 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     oscVolSlider.setColour (juce::Slider::thumbColourId, kOrange.brighter (0.35f));
     oscVolSlider.setColour (juce::Slider::backgroundColourId, juce::Colour (0xff3a3a46));
     addToPage (0, oscVolSlider);
-    oscVolAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
-        proc.apvts, "oscvol", oscVolSlider);
 
     syncBtn.setClickingTogglesState (true);
     resetBtn.setClickingTogglesState (true);
@@ -270,21 +275,26 @@ void MiSinteEditor::loadWavetableFile (const juce::File& file)
 
 void MiSinteEditor::timerCallback()
 {
-    const int w  = (int) waveRaw->load();
+    const int w   = (int) waveRaw->load();
     const bool sy = syncRaw->load() > 0.5f;
-    const int m  = (int) modeRaw->load();
-    const int ot = (oscTypeRaw != nullptr) ? (int) oscTypeRaw->load() : 0;
-    const int mm = (wtMorphRaw != nullptr) ? (int) wtMorphRaw->load() : 0;
-    const int wm = (wtWarpRaw != nullptr)  ? (int) wtWarpRaw->load() : 0;
+    const int m   = (int) modeRaw->load();
+    const int ot  = (oscTypeRaw != nullptr) ? (int) oscTypeRaw->load() : 0;
+    const bool vo = (vaOnRaw == nullptr) || (vaOnRaw->load() > 0.5f);
+    const bool wo = (wtOnRaw != nullptr) && (wtOnRaw->load() > 0.5f);
+    const int mm  = (wtMorphRaw != nullptr) ? (int) wtMorphRaw->load() : 0;
+    const int wm  = (wtWarpRaw != nullptr)  ? (int) wtWarpRaw->load() : 0;
 
     if (! cachedValid || w != cachedWave || sy != cachedSync || m != cachedMode
-        || ot != cachedOscType || mm != cachedWtMorph || wm != cachedWtWarp)
+        || ot != cachedOscType || vo != cachedVaOn || wo != cachedWtOn
+        || mm != cachedWtMorph || wm != cachedWtWarp)
     {
         cachedValid = true;
         cachedWave = w;
         cachedSync = sy;
         cachedMode = m;
         cachedOscType = ot;
+        cachedVaOn = vo;
+        cachedWtOn = wo;
         cachedWtMorph = mm;
         cachedWtWarp = wm;
         applyEnabledStates();
@@ -354,6 +364,23 @@ void MiSinteEditor::updateOscTypeControls()
     const bool isWt = (cachedOscType == 1);
     oscVaBtn.setToggleState (! isWt, juce::dontSendNotification);
     oscWtBtn.setToggleState (isWt,   juce::dontSendNotification);
+
+    // Conectar el slider VOL al volumen independiente del oscilador seleccionado
+    const int targetVolType = isWt ? 1 : 0;
+    if (attachedVolType != targetVolType)
+    {
+        oscVolAttach.reset();
+        oscVolAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+            proc.apvts, isWt ? "wtVol" : "vaVol", oscVolSlider);
+        attachedVolType = targetVolType;
+    }
+
+    const juce::Colour volCol = isWt ? kCyan : kOrange;
+    const bool currentOscOn = isWt ? cachedWtOn : cachedVaOn;
+    oscVolLabel.setColour (juce::Label::textColourId, volCol.withAlpha (currentOscOn ? 1.0f : 0.45f));
+    oscVolSlider.setColour (juce::Slider::trackColourId, volCol);
+    oscVolSlider.setColour (juce::Slider::thumbColourId, volCol.brighter (0.35f));
+    oscVolSlider.setAlpha (currentOscOn ? 1.0f : 0.45f);
 
     const bool onOscPage = (currentPage == 0);
     setKnobVisible (pulseWidth, onOscPage && ! isWt);
@@ -659,7 +686,7 @@ void MiSinteEditor::paint (juce::Graphics& g)
         caption ("TUNING", 303, 69, 80);
         caption ("UNISON", 308, 227, 70);
 
-        const juce::Rectangle<float> rFm ((float) S (140), (float) S (95), (float) S (44), (float) S (22));
+        const juce::Rectangle<float> rFm ((float) S (170), (float) S (95), (float) S (40), (float) S (22));
         g.setColour (juce::Colour (0xff2c2c36));
         g.fillRoundedRectangle (rFm, 11.0f * s);
         g.setColour (juce::Colour (0xff6c6c78));
@@ -727,8 +754,10 @@ void MiSinteEditor::resized()
     pageLfoBtn.setBounds (S (382), S (13), S (80), S (26));
     pageFxBtn.setBounds (S (467), S (13), S (90), S (26));
 
-    oscVaBtn.setBounds (S (44), S (95), S (44), S (22));
-    oscWtBtn.setBounds (S (92), S (95), S (44), S (22));
+    vaLedBtn.setBounds (S (44),  S (95), S (16), S (22));
+    oscVaBtn.setBounds (S (61),  S (95), S (38), S (22));
+    wtLedBtn.setBounds (S (107), S (95), S (16), S (22));
+    oscWtBtn.setBounds (S (124), S (95), S (38), S (22));
 
     waveDisplay.setBounds (S (44), S (127), S (228), S (83));
     oscVolLabel.setBounds (S (44), S (232), S (30), S (17));
