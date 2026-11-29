@@ -9,6 +9,13 @@
 #include "FilterResponseDisplay.h"
 #include "SynthVoice.h"
 
+struct WtDisplayState
+{
+    std::atomic<float> pos { 0.0f };
+    std::atomic<float> warp { 0.0f };
+    std::atomic<int>   activeVoices { 0 };
+};
+
 class MiSinteProcessor : public juce::AudioProcessor
 {
 public:
@@ -48,6 +55,7 @@ public:
     }
     bool loadWavetable (const juce::File& file);
     juce::String getWavetableName() const;
+    const WtDisplayState& getWtDisplay() const { return wtDisplay; }
 
     // --- Getter y funciones que pide el PluginEditor ---
     FilterDisplayState& getFilterDisplay() { return filterDisplay; }
@@ -70,6 +78,7 @@ private:
 
     std::shared_ptr<const wavetable::WavetableData> defaultWavetable;
     FilterDisplayState filterDisplay;
+    WtDisplayState wtDisplay;
     EffectChain effectChain { apvts };
     UserChord userChord;
     ChordCapture chordCapture;
