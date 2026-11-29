@@ -31,7 +31,9 @@ namespace
 
 MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     : AudioProcessorEditor (&p), proc (p),
-      waveDisplay (p.apvts, p.getWavetable()),
+      waveDisplay (p.apvts,
+                   [this] { return proc.getWavetable(); },
+                   [this] (const juce::File& f) { loadWavetableFile (f); }),
       filterDisplay (p.apvts, p.getFilterDisplay()),
       effectsPage (p.apvts, p.getEffectChain())
 {
@@ -41,6 +43,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     oscTypeRaw = proc.apvts.getRawParameterValue ("oscType");
     wtWarpRaw  = proc.apvts.getRawParameterValue ("wtWarpMode");
     oscTypeParam = proc.apvts.getParameter ("oscType");
+    cachedWtName = proc.getWavetableName();
 
     // --- Pestanas ---
     pageOscBtn.setButtonText ("OSC");
@@ -58,7 +61,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     pageLfoBtn.onClick = [this] { showPage (1); };
     pageFxBtn.onClick  = [this] { showPage (2); };
 
-    // --- Selector VA / WT sobre el WaveDisplay ---
+    // --- Selector VA / WT y carga de Wavetable ---
     oscVaBtn.setButtonText ("VA");
     oscWtBtn.setButtonText ("WT");
     for (auto* b : { &oscVaBtn, &oscWtBtn })
@@ -88,6 +91,12 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
             oscTypeParam->endChangeGesture();
         }
     };
+
+    wtLoadBtn.setButtonText ("LOAD WT");
+    wtLoadBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2a353d));
+    wtLoadBtn.setColour (juce::TextButton::textColourOffId, kCyan);
+    wtLoadBtn.onClick = [this] { chooseWavetableFile(); };
+    addToPage (0, wtLoadBtn);
 
     // --- Oscilador ---
     addToPage (0, waveDisplay);
@@ -123,13 +132,27 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     setupKnob (syncFreq,   "FREQ",  "syncfreq", KnobFormat::Percent, kOrange);
 
     // --- Controles Wavetable ---
-    setupKnob (wtPos,     "POS",  "wtPos",     KnobFormat::Percent, kCyan);
-    setupKnob (wtWarpAmt, "WARP", "wtWarpAmt", KnobFormat::Percent, kCyan);
+    setupKnob (wtPos,     "POS",    "wtPos",     KnobFormat::Percent, kCyan);
+    setupKnob (wtInterp,  "INTERP", "wtInterp",  KnobFormat::Percent, kCyan);
+    setupKnob (wtWarpAmt, "WARP",   "wtWarpAmt", KnobFormat::Percent, kCyan);
+
+    fillCombo (proc.apvts, wtMorphBox, "wtMorphMode");
+    addToPage (0, wtMorphBox);
+    wtMorphAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
+        proc.apvts, "wtMorphMode", wtMorphBox);
 
     fillCombo (proc.apvts, wtWarpBox, "wtWarpMode");
     addToPage (0, wtWarpBox);
     wtWarpAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
         proc.apvts, "wtWarpMode", wtWarpBox);
+
+    wtOneShotBtn.setButtonText ("1-SHOT");
+    wtOneShotBtn.setClickingTogglesState (true);
+    wtOneShotBtn.setColour (juce::TextButton::buttonOnColourId, kCyan);
+    wtOneShotBtn.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff10181a));
+    addToPage (0, wtOneShotBtn);
+    wtOneShotAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+        proc.apvts, "wtOneShot", wtOneShotBtn);
 
     wtHqBtn.setButtonText ("HQ");
     wtHqBtn.setClickingTogglesState (true);
@@ -225,6 +248,42 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
 
 // ------------------------------------------------------------------------------------
 
+void MiSinteEditor::chooseWavetableFile()
+{
+    chooser = std::make_unique<juce::FileChooser> (
+        "Choose a Wavetable file (WAV, AIFF or FLAC)",
+        juce::File(), "*.wav;*.aif;*.aiff;*.flac");
+
+    juce::Component::SafePointer<MiSinteEditor> safe (this);
+
+    chooser->launchAsync (juce::FileBrowserComponent::openMode
+                              | juce::FileBrowserComponent::canSelectFiles,
+                          [safe] (const juce::FileChooser& fc)
+    {
+        if (safe == nullptr)
+            return;
+
+        const auto file = fc.getResult();
+        if (file.existsAsFile())
+            safe->loadWavetableFile (file);
+    });
+}
+
+void MiSinteEditor::loadWavetableFile (const juce::File& file)
+{
+    if (proc.loadWavetable (file))
+    {
+        cachedWtName = proc.getWavetableName();
+        if (oscTypeParam != nullptr)
+        {
+            oscTypeParam->beginChangeGesture();
+            oscTypeParam->setValueNotifyingHost (oscTypeParam->convertTo0to1 (1.0f));
+            oscTypeParam->endChangeGesture();
+        }
+        repaint();
+    }
+}
+
 void MiSinteEditor::timerCallback()
 {
     const int w  = (int) waveRaw->load();
@@ -281,6 +340,17 @@ void MiSinteEditor::applyEnabledStates()
     updateChordControls();
 }
 
+void MiSinteEditor::updateOscModeLayout()
+{
+    const float s = (float) getWidth() / (float) kDesignW;
+    auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
+
+    if (cachedOscType == 1)
+        resetBtn.setBounds (S (244), S (352), S (84), S (21));
+    else
+        resetBtn.setBounds (S (217), S (313), S (57), S (25));
+}
+
 void MiSinteEditor::updateOscTypeControls()
 {
     const bool isWt = (cachedOscType == 1);
@@ -293,9 +363,14 @@ void MiSinteEditor::updateOscTypeControls()
     syncBtn.setVisible (onOscPage && ! isWt);
 
     setKnobVisible (wtPos,     onOscPage && isWt);
+    setKnobVisible (wtInterp,  onOscPage && isWt);
     setKnobVisible (wtWarpAmt, onOscPage && isWt);
-    wtWarpBox.setVisible (onOscPage && isWt);
-    wtHqBtn.setVisible   (onOscPage && isWt);
+    wtMorphBox.setVisible   (onOscPage && isWt);
+    wtWarpBox.setVisible    (onOscPage && isWt);
+    wtOneShotBtn.setVisible (onOscPage && isWt);
+    wtHqBtn.setVisible      (onOscPage && isWt);
+
+    updateOscModeLayout();
 }
 
 void MiSinteEditor::updateChordControls()
@@ -586,7 +661,6 @@ void MiSinteEditor::paint (juce::Graphics& g)
         caption ("TUNING", 303, 69, 80);
         caption ("UNISON", 308, 227, 70);
 
-        // FM aun no implementado (VA y WT ya son botones reales arriba)
         const juce::Rectangle<float> rFm ((float) S (140), (float) S (95), (float) S (44), (float) S (22));
         g.setColour (juce::Colour (0xff2c2c36));
         g.fillRoundedRectangle (rFm, 11.0f * s);
@@ -594,10 +668,12 @@ void MiSinteEditor::paint (juce::Graphics& g)
         g.setFont (juce::Font (juce::FontOptions (12.0f * s, juce::Font::bold)));
         g.drawText ("FM", rFm.toNearestInt(), juce::Justification::centred);
 
-        g.setColour (juce::Colours::white.withAlpha (0.35f));
+        g.setColour (cachedOscType == 1 ? kCyan.withAlpha (0.75f) : juce::Colours::white.withAlpha (0.35f));
         g.setFont (juce::Font (juce::FontOptions (11.0f * s)));
-        g.drawText (cachedOscType == 1 ? "WAVETABLE" : "WAVEFORM",
-                    S (44), S (213), S (228), S (16), juce::Justification::centred);
+        const juce::String waveCaption = (cachedOscType == 1)
+            ? ("WT: " + (cachedWtName.isNotEmpty() ? cachedWtName : juce::String ("Default")) + "  (drop WAV here)")
+            : juce::String ("WAVEFORM");
+        g.drawText (waveCaption, S (44), S (213), S (228), S (16), juce::Justification::centred);
 
         caption ("FILTER", 729, 70, 60);
 
@@ -653,8 +729,9 @@ void MiSinteEditor::resized()
     pageLfoBtn.setBounds (S (382), S (13), S (80), S (26));
     pageFxBtn.setBounds (S (467), S (13), S (90), S (26));
 
-    oscVaBtn.setBounds (S (44), S (95), S (44), S (22));
-    oscWtBtn.setBounds (S (92), S (95), S (44), S (22));
+    oscVaBtn.setBounds  (S (44),  S (95), S (44), S (22));
+    oscWtBtn.setBounds  (S (92),  S (95), S (44), S (22));
+    wtLoadBtn.setBounds (S (192), S (95), S (80), S (22));
 
     waveDisplay.setBounds (S (44), S (127), S (228), S (83));
     oscVolLabel.setBounds (S (44), S (232), S (30), S (17));
@@ -665,13 +742,17 @@ void MiSinteEditor::resized()
     placeKnob (pulseWidth, 45,  kMidY, kKnobW, kDialH, s);
     placeKnob (syncFreq,   129, kMidY, kKnobW, kDialH, s);
     syncBtn.setBounds  (S (217), S (279), S (57), S (25));
-    resetBtn.setBounds (S (217), S (313), S (57), S (25));
 
-    // Controles WT (ocupan el mismo hueco cuando seleccionas WT)
-    placeKnob (wtPos,     45,  kMidY, kKnobW, kDialH, s);
-    placeKnob (wtWarpAmt, 129, kMidY, kKnobW, kDialH, s);
-    wtWarpBox.setBounds (S (213), S (252), S (68), S (24));
-    wtHqBtn.setBounds   (S (217), S (282), S (57), S (24));
+    // Controles WT
+    placeKnob (wtPos,     14,  kMidY, 72, 92, s);
+    placeKnob (wtInterp,  90,  kMidY, 72, 92, s);
+    placeKnob (wtWarpAmt, 166, kMidY, 72, 92, s);
+    wtMorphBox.setBounds   (S (244), S (252), S (84), S (21));
+    wtWarpBox.setBounds    (S (244), S (277), S (84), S (21));
+    wtOneShotBtn.setBounds (S (244), S (302), S (84), S (21));
+    wtHqBtn.setBounds      (S (244), S (327), S (84), S (21));
+
+    updateOscModeLayout();
 
     placeKnob (octave, 304, kTuningY, kKnobW, kDialH, s);
     placeKnob (semi,   384, kTuningY, kKnobW, kDialH, s);
