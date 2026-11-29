@@ -24,29 +24,54 @@ public:
     void setWarpMode(int mode);
     void setWarpAmount(float amt);
     void setHighQuality(bool hq);
+
     void setFrequency(float hz);
+    void setIncrement(float dt01, double sampleRate);
+
+    // Actualiza interpolacion de frame y punteros (llamar a tasa de control, p.ej. cada 16 muestras)
+    void updateControl();
 
     float processSample();
     void process(float* outL, float* outR, int numSamples);
 
     void resetPhase(float phase01 = 0.0f);
 
-    static inline float warpPhase(float p, int mode, float amt)
+    static inline float warpPhase(float p, int mode, float amt) noexcept
     {
+        if (mode == 0 || amt <= 0.001f)
+            return p;
+
         p = std::clamp(p, 0.0f, 0.9999999f);
         switch (mode)
         {
-            case 1: return std::pow(p, 1.0f + 3.0f * amt);
-            case 2: return 1.0f - std::pow(1.0f - p, 1.0f + 3.0f * amt);
-            case 3: { const float q = p * (1.0f + 7.0f * amt); return q - std::floor(q); }
-            case 4: { const float t = 0.5f - 0.49f * amt;
-                      return p < t ? 0.5f * p / t : 0.5f + 0.5f * (p - t) / (1.0f - t); }
-            default: return p;
+            case 1:
+            {
+                const float k = 0.85f * amt;
+                return p * (1.0f - k) / (1.0f - k * p);
+            }
+            case 2:
+            {
+                const float k = 0.85f * amt;
+                const float q = 1.0f - p;
+                return 1.0f - q * (1.0f - k) / (1.0f - k * q);
+            }
+            case 3:
+            {
+                const float q = p * (1.0f + 7.0f * amt);
+                return q - std::floor(q);
+            }
+            case 4:
+            {
+                const float t = 0.5f - 0.49f * amt;
+                return p < t ? (0.5f * p / t) : (0.5f + 0.5f * (p - t) / (1.0f - t));
+            }
+            default:
+                return p;
         }
     }
 
 private:
-    static inline float hermite4(float xm1, float x0, float x1, float x2, float t)
+    static inline float hermite4(float xm1, float x0, float x1, float x2, float t) noexcept
     {
         const float c0 = x0;
         const float c1 = 0.5f * (x1 - xm1);
@@ -55,8 +80,8 @@ private:
         return ((c3 * t + c2) * t + c1) * t + c0;
     }
 
-    inline float readSample(int frame, int mip, float phase01) const;
-    inline float readFrame(int f0, int f1, float frac, int mip, float phase01, bool cubicFrame) const;
+    inline float readSampleFast(const float* data, float phase01) const noexcept;
+    void refreshFramePointers() noexcept;
 
     std::shared_ptr<const WavetableData> wavetable;
     double sr = 44100.0;
@@ -64,7 +89,7 @@ private:
     float inc = 0.0f;
     float targetPosition = 0.0f;
     float smoothedPosition = 0.0f;
-    float posSmoothCoef = 0.01f;
+    float posSmoothCoef = 0.08f;
     float interpAmount = 1.0f;
     bool spectralMode = false;
     bool oneShot = false;
@@ -73,6 +98,13 @@ private:
     float warpAmount = 0.0f;
     bool highQuality = true;
     int currentMip = 0;
+
+    // Estado cacheado a tasa de control para maxima velocidad en processSample()
+    int cachedF0 = 0;
+    int cachedF1 = 0;
+    float cachedFrac = 0.0f;
+    const float* ptr0 = nullptr;
+    const float* ptr1 = nullptr;
 };
 
 } // namespace wavetable
