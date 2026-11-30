@@ -28,10 +28,14 @@ public:
 
     void setActiveUnit (int layer, int osc)
     {
-        activeLayer = juce::jlimit (0, diffrakt::kNumLayers - 1, layer);
-        activeOsc   = juce::jlimit (0, diffrakt::kNumOscKinds - 1, osc);
+        const int l = juce::jlimit (0, diffrakt::kNumLayers - 1, layer);
+        const int o = juce::jlimit (0, diffrakt::kNumOscKinds - 1, osc);
+        setCustomPrefix (diffrakt::unitPrefix (l, o), displays[(size_t) l][(size_t) o]);
+    }
 
-        const auto prefix = diffrakt::unitPrefix (activeLayer, activeOsc);
+    void setCustomPrefix (const juce::String& prefix, FilterDisplayState& stateRef)
+    {
+        activeDisplay = &stateRef;
         typeRaw   = apvts.getRawParameterValue (prefix + "ftype");
         cutoffRaw = apvts.getRawParameterValue (prefix + "cutoff");
         resoRaw   = apvts.getRawParameterValue (prefix + "resonance");
@@ -44,7 +48,7 @@ public:
         drawnLogCutoff = -1000.0;
         drawnReso = -1.0;
         drawnType = -1;
-        lastWrites = displays[(size_t) activeLayer][(size_t) activeOsc].writes.load (std::memory_order_relaxed);
+        lastWrites = activeDisplay->writes.load (std::memory_order_relaxed);
         idleTicks = 1000;
         repaint();
     }
@@ -58,12 +62,12 @@ public:
         g.setColour (juce::Colour (0xff2e3447));
         g.drawRoundedRectangle (bounds, 6.0f, 1.2f);
 
-        if (typeRaw == nullptr || cutoffRaw == nullptr || resoRaw == nullptr)
+        if (typeRaw == nullptr || cutoffRaw == nullptr || resoRaw == nullptr || activeDisplay == nullptr)
             return;
 
         const auto area = bounds.reduced (12.0f, 14.0f);
         const int type = (int) typeRaw->load();
-        const double fs = (double) displays[(size_t) activeLayer][(size_t) activeOsc].sampleRate.load();
+        const double fs = (double) activeDisplay->sampleRate.load();
         const double fc = std::exp (smoothLogCutoff);
         const double k = 1.0 / (0.5 * std::pow (40.0, smoothReso));
 
@@ -127,11 +131,10 @@ private:
 
     void timerCallback() override
     {
-        if (typeRaw == nullptr || cutoffRaw == nullptr || resoRaw == nullptr)
+        if (typeRaw == nullptr || cutoffRaw == nullptr || resoRaw == nullptr || activeDisplay == nullptr)
             return;
 
-        auto& display = displays[(size_t) activeLayer][(size_t) activeOsc];
-        const int w = display.writes.load (std::memory_order_relaxed);
+        const int w = activeDisplay->writes.load (std::memory_order_relaxed);
         if (w != lastWrites)
         {
             lastWrites = w;
@@ -143,9 +146,9 @@ private:
         }
         const bool active = idleTicks < 4;
 
-        const double targetCutoff = active ? (double) display.cutoff.load (std::memory_order_relaxed)
+        const double targetCutoff = active ? (double) activeDisplay->cutoff.load (std::memory_order_relaxed)
                                            : (double) cutoffRaw->load();
-        const double targetReso = active ? (double) display.reso.load (std::memory_order_relaxed)
+        const double targetReso = active ? (double) activeDisplay->reso.load (std::memory_order_relaxed)
                                          : (double) resoRaw->load();
 
         const double targetLog = std::log (juce::jlimit (20.0, 20000.0, targetCutoff));
@@ -167,8 +170,7 @@ private:
 
     juce::AudioProcessorValueTreeState& apvts;
     DisplayMatrix& displays;
-    int activeLayer = 0;
-    int activeOsc = 0;
+    FilterDisplayState* activeDisplay = nullptr;
 
     std::atomic<float>* typeRaw = nullptr;
     std::atomic<float>* cutoffRaw = nullptr;
