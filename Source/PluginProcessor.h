@@ -8,6 +8,7 @@
 #include "UserChord.h"
 #include "EffectChain.h"
 #include "FilterResponseDisplay.h"
+#include "NoiseSamplerEngine.h"
 #include "SynthVoice.h"
 
 class MiSinteProcessor : public juce::AudioProcessor
@@ -39,22 +40,20 @@ public:
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
 
-    // IMPORTANTE: undoManager se declara antes de apvts
     juce::UndoManager undoManager;
     juce::AudioProcessorValueTreeState apvts;
 
-    // --- Teclado y ruedas en pantalla ---
+    // --- Teclado y ruedas ---
     juce::MidiKeyboardState& getKeyboardState() { return keyboardState; }
     void queuePitchWheelFromUI (float v01) { pendingPb01.store (juce::jlimit (0.0f, 1.0f, v01), std::memory_order_relaxed); pendingPbFlag.store (true, std::memory_order_release); }
     void queueModWheelFromUI (float v01)   { pendingMw01.store (juce::jlimit (0.0f, 1.0f, v01), std::memory_order_relaxed); pendingMwFlag.store (true, std::memory_order_release); }
     float getWheelPitch01() const { return wheelPitch01.load (std::memory_order_relaxed); }
     float getWheelMod01() const   { return wheelMod01.load (std::memory_order_relaxed); }
 
-    // --- Medidores MIDI IN y OUTPUT ---
-    int getMidiInPulse() const   { return midiInPulse.load (std::memory_order_relaxed); }
-    float getOutputPeak() const  { return outputPeak.load (std::memory_order_relaxed); }
+    int getMidiInPulse() const  { return midiInPulse.load (std::memory_order_relaxed); }
+    float getOutputPeak() const { return outputPeak.load (std::memory_order_relaxed); }
 
-    // --- Wavetable por capa (A y B independientes) ---
+    // --- Wavetable por capa ---
     std::shared_ptr<const wavetable::WavetableData> getWavetable (int layer) const
     {
         const int l = juce::jlimit (0, diffrakt::kNumLayers - 1, layer);
@@ -68,10 +67,19 @@ public:
         return wtDisplays[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
     }
 
-    // --- Presets / Init ---
+    // --- Sampler ---
+    std::shared_ptr<const SamplerData> getSamplerData() const
+    {
+        const juce::ScopedLock sl (getCallbackLock());
+        return samplerData;
+    }
+    bool loadSamplerFile (const juce::File& file);
+    const std::atomic<float>* getSamplerPlayheadPtr() const { return &samplerPlayhead01; }
+    FilterDisplayState& getNoiseFilterDisplay()   { return noiseFilterDisplay; }
+    FilterDisplayState& getSamplerFilterDisplay() { return samplerFilterDisplay; }
+
     void initPatch();
 
-    // --- Getters UI ---
     FilterResponseDisplay::DisplayMatrix& getFilterDisplays() { return filterDisplays; }
     EffectChain& getEffectChain() { return effectChain; }
     UserChord& getUserChord() { return userChord; }
@@ -91,6 +99,14 @@ private:
     std::atomic<float> hostBpm { 120.0f };
 
     std::array<std::shared_ptr<const wavetable::WavetableData>, diffrakt::kNumLayers> layerWavetables;
+    std::shared_ptr<const SamplerData> samplerData;
+    std::atomic<float> samplerPlayhead01 { -1.0f };
+
+    NoiseEngine noiseEngine;
+    NoiseParams noiseParams;
+    FilterDisplayState noiseFilterDisplay;
+    FilterDisplayState samplerFilterDisplay;
+
     FilterResponseDisplay::DisplayMatrix filterDisplays;
     std::array<WtDisplayState, diffrakt::kNumLayers> wtDisplays;
     EffectChain effectChain { apvts };
