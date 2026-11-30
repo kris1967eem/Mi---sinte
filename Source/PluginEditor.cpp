@@ -3,28 +3,87 @@
 namespace
 {
     constexpr int kDesignW = 1000;
-    constexpr int kDesignH = 634;
+    constexpr int kDesignH = 656;
     constexpr int kSubTop  = 76;
     constexpr int kKnobW   = 78;
     constexpr int kDialH   = 92;
 
-    constexpr int kMidY     = 246;
-    constexpr int kBottomY  = 416;
-    constexpr int kLfoTop   = 78;
+    constexpr int kMidY      = 244;
+    constexpr int kBottomY   = 412;
+    constexpr int kLfoTop    = 78;
     constexpr int kLfoBlockH = 236;
     constexpr float kStartScale = 0.85f;
 
-    const juce::Colour kAmber  (0xffe9b44c);
-    const juce::Colour kOrange (0xfff08a5d);
-    const juce::Colour kCyan   (0xff3fd0d4);
-    const juce::Colour kGreen  (0xff8be04e);
-    const juce::Colour kPink   (0xffe0679f);
-    const juce::Colour kBlue   (0xff2b7de9);
+    const juce::Colour kAmber  (0xfff2ba49);
+    const juce::Colour kOrange (0xfff5842a);
+    const juce::Colour kCyan   (0xff36d8e6);
+    const juce::Colour kGreen  (0xff89eb36);
+    const juce::Colour kPink   (0xffe85ca8);
+    const juce::Colour kBlue   (0xff1e7bf0);
 
     void fillCombo (juce::AudioProcessorValueTreeState& apvts, juce::ComboBox& box, const juce::String& paramID)
     {
         if (auto* choice = dynamic_cast<juce::AudioParameterChoice*> (apvts.getParameter (paramID)))
             box.addItemList (choice->choices, 1);
+    }
+
+    // Logo vectorial DIFFRAKT con la K prismatica cian/magenta
+    void drawDiffraktLogo (juce::Graphics& g, float rightX, float y, float h)
+    {
+        const float fontH = h * 0.92f;
+        juce::Font logoFont (juce::FontOptions (fontH, juce::Font::bold));
+        g.setFont (logoFont);
+
+        const juce::String leftPart  ("DIFFRA");
+        const juce::String rightPart ("T");
+        const float leftW  = logoFont.getStringWidthFloat (leftPart);
+        const float kW     = fontH * 0.68f;
+        const float rightW = logoFont.getStringWidthFloat (rightPart);
+        const float totalW = leftW + kW + rightW + 4.0f;
+        const float startX = rightX - totalW;
+
+        // Sombra suave y gradiente metalico plateado en DIFFRA y T
+        juce::ColourGradient metal (juce::Colour (0xfff4f7ff), startX, y,
+                                    juce::Colour (0xff97a4bc), startX, y + h, false);
+        g.setGradientFill (metal);
+        g.drawText (leftPart, juce::roundToInt (startX), juce::roundToInt (y),
+                    juce::roundToInt (leftW + 4.0f), juce::roundToInt (h), juce::Justification::centredLeft);
+        g.drawText (rightPart, juce::roundToInt (startX + leftW + kW + 1.0f), juce::roundToInt (y),
+                    juce::roundToInt (rightW + 4.0f), juce::roundToInt (h), juce::Justification::centredLeft);
+
+        // K estilizada con destello prismatico (cian -> blanco -> magenta)
+        const float kx = startX + leftW + 1.5f;
+        const float ky = y + h * 0.16f;
+        const float kh = h * 0.68f;
+        const float kw = kW * 0.78f;
+
+        // Palo vertical de la K
+        g.setGradientFill (metal);
+        g.fillRoundedRectangle (kx, ky, 3.0f, kh, 1.0f);
+
+        // Haz prismatico diagonal
+        const float cx = kx + kw * 0.35f;
+        const float cy = ky + kh * 0.50f;
+        g.setColour (juce::Colour (0xff38e8ff).withAlpha (0.28f));
+        g.fillEllipse (cx - 9.0f, cy - 9.0f, 18.0f, 18.0f);
+        g.setColour (juce::Colour (0xffff4fd8).withAlpha (0.24f));
+        g.fillEllipse (cx - 5.0f, cy - 7.0f, 16.0f, 14.0f);
+
+        juce::Path upperLeg;
+        upperLeg.startNewSubPath (kx + 2.8f, cy);
+        upperLeg.lineTo (kx + kw, ky);
+        juce::ColourGradient prismUp (juce::Colour (0xff38e8ff), kx + 3.0f, cy,
+                                      juce::Colour (0xffffffff), kx + kw, ky, false);
+        g.setGradientFill (prismUp);
+        g.strokePath (upperLeg, juce::PathStrokeType (2.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+        juce::Path lowerLeg;
+        lowerLeg.startNewSubPath (kx + 2.8f, cy);
+        lowerLeg.lineTo (kx + kw, ky + kh);
+        juce::ColourGradient prismDown (juce::Colour (0xffff4fd8), kx + 3.0f, cy,
+                                        juce::Colour (0xffc9d6f0), kx + kw, ky + kh, false);
+        g.setGradientFill (prismDown);
+        g.strokePath (lowerLeg, juce::PathStrokeType (2.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
 }
 
@@ -83,6 +142,14 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     pageMatrixBtn.onClick = [this] { showPage (4); };
     pageArpBtn.onClick    = [this] { showPage (5); };
 
+    // --- Slider global OUTPUT arriba a la derecha ---
+    outputVolSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    outputVolSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    outputVolSlider.setColour (juce::Slider::trackColourId, kPink);
+    addAndMakeVisible (outputVolSlider);
+    outputVolAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+        proc.apvts, "volume", outputVolSlider);
+
     // --- LEDs ON/OFF y selector de generadores (VA | WT | FM | GRA | N/S) ---
     for (int k = 0; k < diffrakt::kNumOscKinds; ++k)
         addToPage (0, oscLedBtn[k]);
@@ -101,15 +168,13 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
 
     oscVolLabel.setText ("VOL", juce::dontSendNotification);
     oscVolLabel.setJustificationType (juce::Justification::centredLeft);
-    oscVolLabel.setColour (juce::Label::textColourId, kOrange);
+    oscVolLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.75f));
     oscVolLabel.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
     addToPage (0, oscVolLabel);
 
     oscVolSlider.setSliderStyle (juce::Slider::LinearHorizontal);
     oscVolSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     oscVolSlider.setColour (juce::Slider::trackColourId, kOrange);
-    oscVolSlider.setColour (juce::Slider::thumbColourId, kOrange.brighter (0.35f));
-    oscVolSlider.setColour (juce::Slider::backgroundColourId, juce::Colour (0xff272b39));
     addToPage (0, oscVolSlider);
 
     syncBtn.setClickingTogglesState (true);
@@ -121,7 +186,6 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     setupKnob (pulseWidth, "PW",    defP + "pw",       KnobFormat::Percent, kOrange);
     setupKnob (syncFreq,   "FREQ",  defP + "syncfreq", KnobFormat::Percent, kOrange);
 
-    // --- Controles Wavetable ---
     const auto defWt = diffrakt::unitPrefix (0, 1);
     setupKnob (wtPos,     "POS",    defWt + "wtPos",     KnobFormat::Percent, kCyan);
     setupKnob (wtInterp,  "INTERP", defWt + "wtInterp",  KnobFormat::Percent, kCyan);
@@ -146,7 +210,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     wtHqBtn.setClickingTogglesState (true);
     addToPage (0, wtHqBtn);
 
-    // --- Tuning en orden exacto: OCT, SEMI, FINE, DRIFT, GLIDE ---
+    // --- Tuning: OCT, SEMI, FINE, DRIFT, GLIDE ---
     setupKnob (octave, "OCT",   defP + "oct",   KnobFormat::Discrete, kAmber);
     setupKnob (semi,   "SEMI",  defP + "semi",  KnobFormat::Discrete, kAmber);
     setupKnob (fine,   "FINE",  defP + "fine",  KnobFormat::Bipolar,  kAmber);
@@ -164,7 +228,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
 
     // --- CHORD (USER) ---
     captureBtn.setButtonText ("CAPTURE");
-    captureBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffe9843a));
+    captureBtn.setColour (juce::TextButton::buttonOnColourId, kOrange);
     captureBtn.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff1a1208));
     captureBtn.onClick = [this]
     {
@@ -204,34 +268,30 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     setupKnob (fSustain, "SUSTAIN", defP + "fsustain",  KnobFormat::Percent, kPink);
     setupKnob (fRelease, "RELEASE", defP + "frelease",  KnobFormat::Percent, kPink);
 
-    // --- Bloque Output & Polifonia ---
-    setupKnob (volume, "VOLUME", "volume", KnobFormat::Percent, kGreen);
+    // --- Bloque Central Inferior: Voices & Limiter ---
     addToPage (0, softClipBtn);
     softClipAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "softClip", softClipBtn);
 
     polyLabel.setText ("MAX VOICES", juce::dontSendNotification);
     polyLabel.setJustificationType (juce::Justification::centred);
-    polyLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.65f));
+    polyLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.68f));
     addToPage (0, polyLabel);
 
     fillCombo (proc.apvts, polyBox, "polyphony");
     addToPage (0, polyBox);
     polyAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, "polyphony", polyBox);
 
-    // --- LFOs ---
+    // --- LFOs & Effects ---
     for (int i = 0; i < kNumLfos; ++i)
         setupLfo (lfoUI[i], i);
 
-    // --- Effects ---
     addToPage (2, effectsPage);
 
-    // --- Placeholder para Fases 2-4 (MSEGs, MATRIX, ARPs, SETTINGS) ---
     placeholderLabel.setJustificationType (juce::Justification::centred);
-    placeholderLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.65f));
+    placeholderLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.68f));
     placeholderLabel.setFont (juce::Font (juce::FontOptions (15.0f, juce::Font::bold)));
     addChildComponent (placeholderLabel);
 
-    // --- Teclado inferior ---
     keyboardBar.pbWheel.onValueChanged = [this] (float v) { proc.queuePitchWheelFromUI (v); };
     keyboardBar.mwWheel.onValueChanged = [this] (float v) { proc.queueModWheelFromUI (v); };
     addAndMakeVisible (keyboardBar);
@@ -502,10 +562,9 @@ void MiSinteEditor::updateOscVisibility()
     const bool isWt  = (activeOscTab == diffrakt::OscWT);
 
     const juce::Colour accent = diffrakt::oscAccent (juce::jmin (3, activeOscTab));
-    oscVolLabel.setColour (juce::Label::textColourId, accent.withAlpha (cachedUnitOn ? 1.0f : 0.45f));
     oscVolSlider.setColour (juce::Slider::trackColourId, accent);
-    oscVolSlider.setColour (juce::Slider::thumbColourId, accent.brighter (0.35f));
     oscVolSlider.setAlpha (cachedUnitOn ? 1.0f : 0.45f);
+    oscVolLabel.setAlpha (cachedUnitOn ? 0.85f : 0.45f);
     oscVolLabel.setVisible (onOsc && (isVa || isWt));
     oscVolSlider.setVisible (onOsc && (isVa || isWt));
 
@@ -526,12 +585,12 @@ void MiSinteEditor::updateOscVisibility()
     auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
     if (isWt)
     {
-        resetBtn.setOnColour (kCyan, juce::Colour (0xff10181a));
+        resetBtn.setOnColour (kCyan, juce::Colour (0xff0b181c));
         resetBtn.setBounds (S (242), S (342), S (68), S (17));
     }
     else
     {
-        resetBtn.setOnColour (kOrange, juce::Colour (0xff1a1208));
+        resetBtn.setOnColour (kOrange, juce::Colour (0xff1a1006));
         resetBtn.setBounds (S (222), S (304), S (66), S (22));
     }
 }
@@ -609,15 +668,15 @@ void MiSinteEditor::setupKnob (Knob& k, const juce::String& text, const juce::St
     k.slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
     k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 68, 16);
     k.slider.setColour (juce::Slider::rotarySliderFillColourId, accent);
-    k.slider.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff272b39));
-    k.slider.setColour (juce::Slider::thumbColourId, accent.brighter (0.45f));
+    k.slider.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff23293a));
+    k.slider.setColour (juce::Slider::thumbColourId, accent.brighter (0.5f));
     k.slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
     k.slider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white.withAlpha (0.85f));
     addToPage (page, k.slider);
 
     k.label.setText (text, juce::dontSendNotification);
     k.label.setJustificationType (juce::Justification::centred);
-    k.label.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.72f));
+    k.label.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.74f));
     addToPage (page, k.label);
 
     rebindKnob (k, paramID);
@@ -765,7 +824,7 @@ void MiSinteEditor::chooseLfoWave (int index)
 
 void MiSinteEditor::scaleLabel (juce::Label& l, float s)
 {
-    l.setFont (juce::Font (juce::FontOptions (11.5f * s, juce::Font::bold)));
+    l.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
 }
 
 void MiSinteEditor::placeKnob (Knob& k, int x, int y, int w, int sliderH, float s)
@@ -820,110 +879,152 @@ void MiSinteEditor::paint (juce::Graphics& g)
     const float s = (float) getWidth() / (float) kDesignW;
     auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
 
-    g.fillAll (juce::Colour (0xff0e1017));
+    // Fondo espacial oscuro azulado DIFFRAKT
+    juce::ColourGradient bgGrad (juce::Colour (0xff090c14), 0.0f, 0.0f,
+                                 juce::Colour (0xff0e1422), 0.0f, (float) getHeight(), false);
+    g.setGradientFill (bgGrad);
+    g.fillAll();
 
-    g.setColour (juce::Colour (0xff131620));
+    // Resplandor ambiental sutil cian/azul detras de los paneles
+    juce::ColourGradient ambientGlow (juce::Colour (0xff1c5b96).withAlpha (0.20f),
+                                      (float) getWidth() * 0.5f, (float) S (240),
+                                      juce::Colours::transparentBlack,
+                                      (float) getWidth() * 0.5f, (float) S (550), true);
+    g.setGradientFill (ambientGlow);
+    g.fillRect (0, 0, getWidth(), getHeight());
+
+    // Cabecera superior
+    g.setColour (juce::Colour (0xff0c1019).withAlpha (0.88f));
     g.fillRect (0, 0, getWidth(), S (kSubTop));
-
-    g.setColour (juce::Colour (0xff273046));
-    g.drawHorizontalLine (S (37), 0.0f, (float) getWidth());
+    g.setColour (juce::Colour (0xff274770).withAlpha (0.75f));
+    g.drawHorizontalLine (S (39), 0.0f, (float) getWidth());
     g.drawHorizontalLine (S (kSubTop - 1), 0.0f, (float) getWidth());
 
-    g.setColour (juce::Colours::white.withAlpha (0.55f));
+    // VOICES y mini LEDs por capa
+    g.setColour (juce::Colours::white.withAlpha (0.60f));
     g.setFont (juce::Font (juce::FontOptions (10.5f * s, juce::Font::bold)));
-    g.drawText ("VOICES", S (10), S (10), S (46), S (18), juce::Justification::left);
+    g.drawText ("VOICES", S (12), S (11), S (46), S (18), juce::Justification::left);
 
+    bool layerHasActive[2] = { false, false };
     for (int layer = 0; layer < 2; ++layer)
     {
-        const int baseX = (layer == 0) ? 56 : 88;
+        const int baseX = (layer == 0) ? 60 : 94;
         for (int o = 0; o < 4; ++o)
         {
             const bool on = (allOnRaws[(size_t) layer][(size_t) o] != nullptr)
                             && (allOnRaws[(size_t) layer][(size_t) o]->load (std::memory_order_relaxed) > 0.5f);
-            g.setColour (on ? diffrakt::oscAccent (o) : juce::Colour (0xff2e3446));
-            g.fillEllipse ((float) S (baseX + o * 6), (float) S (31), 3.6f * s, 3.6f * s);
+            if (on)
+                layerHasActive[layer] = true;
+            g.setColour (on ? diffrakt::oscAccent (o) : juce::Colour (0xff2c3346));
+            g.fillEllipse ((float) S (baseX + o * 6), (float) S (32), 3.4f * s, 3.4f * s);
         }
     }
 
-    const auto presetRect = juce::Rectangle<float> ((float) S (382), (float) S (6), (float) S (198), (float) S (24));
-    g.setColour (juce::Colour (0xff0b0d13));
+    // Caja de preset ancha oscura (con flechas < > integradas a la derecha)
+    const auto presetRect = juce::Rectangle<float> ((float) S (266), (float) S (6), (float) S (278), (float) S (26));
+    g.setColour (juce::Colour (0xff070a10));
     g.fillRoundedRectangle (presetRect, 5.0f * s);
-    g.setColour (juce::Colour (0xff2c3448));
+    g.setColour (juce::Colour (0xff2a4870));
     g.drawRoundedRectangle (presetRect, 5.0f * s, 1.0f);
-    g.setColour (juce::Colours::white.withAlpha (0.82f));
+    g.setColour (juce::Colours::white.withAlpha (0.85f));
     g.setFont (juce::Font (juce::FontOptions (11.5f * s)));
-    g.drawText ("Default Init", presetRect.toNearestInt(), juce::Justification::centred);
+    g.drawText ("Default Init", S (276), S (6), S (212), S (26), juce::Justification::centredLeft);
 
-    g.setFont (juce::Font (juce::FontOptions (19.0f * s, juce::Font::bold)));
-    g.setColour (juce::Colour (0xff3fd0d4).withAlpha (0.35f));
-    g.drawText ("DIFFRAKT", S (640), S (5), S (280), S (26), juce::Justification::centredRight);
-    g.setColour (juce::Colours::white.withAlpha (0.92f));
-    g.drawText ("DIFFRAKT", S (639), S (4), S (280), S (26), juce::Justification::centredRight);
+    // Logo DIFFRAKT vectorial
+    drawDiffraktLogo (g, (float) S (930), (float) S (4), 30.0f * s);
 
-    g.setColour (diffrakt::layerAccent (activeLayer));
-    g.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
-    g.drawText ("LAYER " + juce::String (activeLayer == 0 ? "A" : "B") + " · " + diffrakt::unitDisplayName (activeLayer, activeOscTab < 4 ? activeOscTab : 0),
-                S (12), S (45), S (160), S (20), juce::Justification::left);
+    // Sub-barra: OSCILLATOR + 2 orbes luminosos (Capa A y Capa B)
+    g.setColour (juce::Colours::white.withAlpha (0.65f));
+    g.setFont (juce::Font (juce::FontOptions (10.5f * s, juce::Font::bold)));
+    g.drawText ("OSCILLATOR", S (12), S (47), S (78), S (18), juce::Justification::left);
 
-    g.setColour (juce::Colours::white.withAlpha (0.55f));
-    g.setFont (juce::Font (juce::FontOptions (9.5f * s, juce::Font::bold)));
-    g.drawText ("MIDI IN", S (746), S (46), S (46), S (18), juce::Justification::right);
-    const auto midiLedCol = kPink.interpolatedWith (juce::Colour (0xff322736), 1.0f - midiLedAlpha);
-    if (midiLedAlpha > 0.1f)
+    for (int l = 0; l < 2; ++l)
     {
-        g.setColour (kPink.withAlpha (0.35f * midiLedAlpha));
-        g.fillEllipse ((float) S (796), (float) S (49), 12.0f * s, 12.0f * s);
+        const float ox = (float) S (96 + l * 22);
+        const float oy = (float) S (50);
+        const float od = 11.0f * s;
+        const bool lit = layerHasActive[l];
+        const juce::Colour orbCol = lit ? kOrange : juce::Colour (0xff2f3648);
+        if (lit)
+        {
+            g.setColour (orbCol.withAlpha (0.35f));
+            g.fillEllipse (ox - 3.5f * s, oy - 3.5f * s, od + 7.0f * s, od + 7.0f * s);
+        }
+        g.setColour (orbCol);
+        g.fillEllipse (ox, oy, od, od);
+        if (l == activeLayer)
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.75f));
+            g.drawEllipse (ox - 1.5f * s, oy - 1.5f * s, od + 3.0f * s, od + 3.0f * s, 1.0f);
+        }
     }
-    g.setColour (midiLedCol);
-    g.fillEllipse ((float) S (798), (float) S (51), 8.0f * s, 8.0f * s);
 
-    g.setColour (juce::Colours::white.withAlpha (0.55f));
-    g.drawText ("OUTPUT", S (822), S (46), S (46), S (18), juce::Justification::right);
-    const auto meterR = juce::Rectangle<float> ((float) S (874), (float) S (51), (float) S (110), (float) S (8));
-    g.setColour (juce::Colour (0xff090b10));
-    g.fillRoundedRectangle (meterR, 4.0f * s);
-    const float fillW = juce::jlimit (0.0f, 1.0f, outMeterLevel) * meterR.getWidth();
-    if (fillW > 1.0f)
-    {
-        g.setColour (outMeterLevel > 0.92f ? kOrange : kGreen);
-        g.fillRoundedRectangle (meterR.withWidth (fillW), 4.0f * s);
-    }
-    g.setColour (juce::Colour (0xff2b3347));
-    g.drawRoundedRectangle (meterR, 4.0f * s, 1.0f);
+    // MIDI IN orbe rosa luminoso
+    const float midX = (float) S (746);
+    const float midY = (float) S (46);
+    const float midD = 12.0f * s;
+    const auto midiCol = juce::Colour (0xffff4eb5).interpolatedWith (juce::Colour (0xff662952), 1.0f - midiLedAlpha * 0.85f);
+    g.setColour (midiCol.withAlpha (0.28f + 0.32f * midiLedAlpha));
+    g.fillEllipse (midX - 4.0f * s, midY - 4.0f * s, midD + 8.0f * s, midD + 8.0f * s);
+    g.setColour (midiCol);
+    g.fillEllipse (midX, midY, midD, midD);
+    g.setColour (juce::Colours::white.withAlpha (0.72f));
+    g.fillEllipse (midX + midD * 0.28f, midY + midD * 0.22f, midD * 0.44f, midD * 0.44f);
 
-    auto drawPanel = [&] (int x, int y, int w, int h, const juce::String& title)
+    g.setColour (juce::Colours::white.withAlpha (0.60f));
+    g.setFont (juce::Font (juce::FontOptions (8.5f * s, juce::Font::bold)));
+    g.drawText ("MIDI IN", S (728), S (60), S (48), S (12), juce::Justification::centred);
+
+    // OUTPUT etiqueta debajo del slider global
+    g.drawText ("OUTPUT", S (820), S (60), S (160), S (12), juce::Justification::centred);
+
+    // Paneles de cristal biselado con halo neón azulado
+    auto drawGlassPanel = [&] (int x, int y, int w, int h, const juce::String& title)
     {
         const auto r = juce::Rectangle<float> ((float) S (x), (float) S (y), (float) S (w), (float) S (h));
-        g.setColour (juce::Colour (0xff151822));
-        g.fillRoundedRectangle (r, 8.0f * s);
-        g.setColour (juce::Colour (0xff273046));
-        g.drawRoundedRectangle (r, 8.0f * s, 1.1f);
+        const float rad = 9.0f * s;
+
+        // Halo exterior azul cian sutil
+        g.setColour (juce::Colour (0xff2b88d8).withAlpha (0.09f));
+        g.drawRoundedRectangle (r.expanded (2.0f), rad + 2.0f, 3.0f);
+        g.setColour (juce::Colour (0xff3aaeff).withAlpha (0.14f));
+        g.drawRoundedRectangle (r.expanded (0.8f), rad + 0.8f, 1.5f);
+
+        juce::ColourGradient glass (juce::Colour (0xff131926).withAlpha (0.94f), r.getX(), r.getY(),
+                                    juce::Colour (0xff0b0f18).withAlpha (0.96f), r.getX(), r.getBottom(), false);
+        g.setGradientFill (glass);
+        g.fillRoundedRectangle (r, rad);
+
+        juce::ColourGradient rim (juce::Colour (0xff3b7bb8).withAlpha (0.75f), r.getX(), r.getY(),
+                                  juce::Colour (0xff1f3654).withAlpha (0.55f), r.getX(), r.getBottom(), false);
+        g.setGradientFill (rim);
+        g.drawRoundedRectangle (r, rad, 1.15f);
 
         if (title.isNotEmpty())
         {
-            g.setColour (juce::Colours::white.withAlpha (0.68f));
+            g.setColour (juce::Colours::white.withAlpha (0.72f));
             g.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
-            g.drawText (title, S (x + 12), S (y + 6), S (140), S (16), juce::Justification::left);
+            g.drawText (title, S (x + 12), S (y + 6), S (150), S (16), juce::Justification::left);
         }
     };
 
     if (currentPage == 0)
     {
-        drawPanel (12,  82, 316, 298, {});
-        drawPanel (336, 82, 372, 114, "TUNING");
-        drawPanel (336, 202, 372, 178, "UNISON");
-        drawPanel (716, 82, 272, 298, "FILTER");
+        drawGlassPanel (12,  82, 316, 294, {});
+        drawGlassPanel (336, 82, 372, 110, "TUNING");
+        drawGlassPanel (336, 198, 372, 178, "UNISON");
+        drawGlassPanel (716, 82, 272, 294, "FILTER");
 
-        drawPanel (12,  388, 316, 160, "AMP ENV");
-        drawPanel (336, 388, 328, 160, "OUTPUT");
-        drawPanel (672, 388, 316, 160, "FILTER ENV");
+        drawGlassPanel (12,  384, 316, 162, "AMP ENV");
+        drawGlassPanel (336, 384, 328, 162, "VOICES & MASTER");
+        drawGlassPanel (672, 384, 316, 162, "FILTER ENV");
 
-        g.setColour (activeOscTab == 1 ? kCyan.withAlpha (0.78f) : juce::Colours::white.withAlpha (0.38f));
+        g.setColour (activeOscTab == 1 ? kCyan.withAlpha (0.82f) : juce::Colours::white.withAlpha (0.42f));
         g.setFont (juce::Font (juce::FontOptions (10.5f * s)));
         const juce::String cap = (activeOscTab == 1)
             ? (cachedWtName.isNotEmpty() ? cachedWtName : juce::String ("Default Init"))
             : (activeOscTab == 0 ? juce::String ("WAVEFORM") : juce::String ("FASE 2"));
-        g.drawText (cap, S (22), S (204), S (294), S (15), juce::Justification::centred);
+        g.drawText (cap, S (22), S (204), S (294), S (14), juce::Justification::centred);
     }
     else if (currentPage == 1)
     {
@@ -932,9 +1033,10 @@ void MiSinteEditor::paint (juce::Graphics& g)
         g.drawHorizontalLine (S (kLfoTop + 6 + kLfoBlockH - 12), (float) S (20), (float) S (kDesignW - 20));
     }
 
-    g.setColour (juce::Colour (0xff0b0d13));
+    // Fondo barra inferior teclado
+    g.setColour (juce::Colour (0xff080a10));
     g.fillRect (0, S (554), getWidth(), getHeight() - S (554));
-    g.setColour (juce::Colour (0xff273046));
+    g.setColour (juce::Colour (0xff274770).withAlpha (0.75f));
     g.drawHorizontalLine (S (554), 0.0f, (float) getWidth());
 }
 
@@ -954,7 +1056,7 @@ void MiSinteEditor::paintOverChildren (juce::Graphics& g)
         const auto c = area.getCentre();
         const float r = juce::jmin (area.getWidth(), area.getHeight()) * 0.2f;
 
-        g.setColour (juce::Colours::white.withAlpha (0.48f));
+        g.setColour (juce::Colours::white.withAlpha (0.50f));
         g.drawEllipse (c.x - r * 1.5f, c.y - r * 1.5f, r * 3.0f, r * 3.0f, 1.2f);
         g.drawLine (c.x - r * 0.7f, c.y - r * 0.7f, c.x + r * 0.7f, c.y + r * 0.7f, 1.6f);
         g.drawLine (c.x - r * 0.7f, c.y + r * 0.7f, c.x + r * 0.7f, c.y - r * 0.7f, 1.6f);
@@ -971,23 +1073,27 @@ void MiSinteEditor::resized()
     const float s = (float) getWidth() / (float) kDesignW;
     auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
 
-    layerABtn.setBounds     (S (56),  S (7), S (28), S (21));
-    layerBBtn.setBounds     (S (88),  S (7), S (28), S (21));
-    saveBtn.setBounds       (S (146), S (7), S (46), S (22));
-    initBtn.setBounds       (S (196), S (7), S (42), S (22));
-    undoBtn.setBounds       (S (242), S (7), S (46), S (22));
-    redoBtn.setBounds       (S (292), S (7), S (46), S (22));
-    prevPresetBtn.setBounds (S (354), S (7), S (24), S (22));
-    nextPresetBtn.setBounds (S (584), S (7), S (24), S (22));
-    settingsBtn.setBounds   (S (944), S (7), S (44), S (22));
+    // Cabecera superior estilo DIFFRAKT (A/B + 2x2 SAVE/INIT/UNDO/REDO + Preset < > + SET)
+    layerABtn.setBounds     (S (60),  S (7),  S (28), S (22));
+    layerBBtn.setBounds     (S (92),  S (7),  S (28), S (22));
+    saveBtn.setBounds       (S (146), S (4),  S (48), S (16));
+    initBtn.setBounds       (S (198), S (4),  S (48), S (16));
+    undoBtn.setBounds       (S (146), S (21), S (48), S (16));
+    redoBtn.setBounds       (S (198), S (21), S (48), S (16));
+    prevPresetBtn.setBounds (S (492), S (9),  S (22), S (20));
+    nextPresetBtn.setBounds (S (516), S (9),  S (22), S (20));
+    settingsBtn.setBounds   (S (944), S (8),  S (44), S (22));
 
-    pageOscBtn.setBounds    (S (200), S (43), S (66), S (24));
-    pageLfoBtn.setBounds    (S (272), S (43), S (66), S (24));
-    pageFxBtn.setBounds     (S (344), S (43), S (82), S (24));
-    pageMsegBtn.setBounds   (S (432), S (43), S (76), S (24));
-    pageMatrixBtn.setBounds (S (514), S (43), S (78), S (24));
-    pageArpBtn.setBounds    (S (598), S (43), S (66), S (24));
+    // Sub-barra: 6 pestanas + slider global OUTPUT
+    pageOscBtn.setBounds    (S (200), S (44), S (68), S (24));
+    pageLfoBtn.setBounds    (S (274), S (44), S (68), S (24));
+    pageFxBtn.setBounds     (S (348), S (44), S (82), S (24));
+    pageMsegBtn.setBounds   (S (436), S (44), S (76), S (24));
+    pageMatrixBtn.setBounds (S (518), S (44), S (78), S (24));
+    pageArpBtn.setBounds    (S (602), S (44), S (68), S (24));
+    outputVolSlider.setBounds (S (816), S (42), S (168), S (18));
 
+    // Generadores y LEDs ON/OFF
     oscLedBtn[0].setBounds (S (20),  S (90), S (14), S (18));
     oscVaBtn.setBounds     (S (35),  S (89), S (38), S (20));
     oscLedBtn[1].setBounds (S (78),  S (90), S (14), S (18));
@@ -999,14 +1105,16 @@ void MiSinteEditor::resized()
     oscNsBtn.setBounds     (S (258), S (89), S (58), S (20));
 
     waveDisplay.setBounds (S (22), S (116), S (294), S (86));
-    oscVolLabel.setBounds (S (22), S (222), S (30),  S (16));
+    oscVolLabel.setBounds (S (22), S (221), S (30),  S (16));
     oscVolLabel.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
-    oscVolSlider.setBounds (S (54), S (222), S (262), S (16));
+    oscVolSlider.setBounds (S (54), S (220), S (262), S (18));
 
+    // Controles VA
     placeKnob (pulseWidth, 38,  kMidY, 78, 92, s);
     placeKnob (syncFreq,   126, kMidY, 78, 92, s);
     syncBtn.setBounds (S (222), S (272), S (66), S (22));
 
+    // Controles WT
     placeKnob (wtPos,     20,  kMidY, 68, 90, s);
     placeKnob (wtInterp,  92,  kMidY, 68, 90, s);
     placeKnob (wtWarpAmt, 164, kMidY, 68, 90, s);
@@ -1015,38 +1123,42 @@ void MiSinteEditor::resized()
     wtOneShotBtn.setBounds  (S (242), S (296), S (68), S (17));
     wtHqBtn.setBounds       (S (242), S (319), S (68), S (17));
 
-    placeKnob (octave, 344, 102, 70, 74, s);
-    placeKnob (semi,   416, 102, 70, 74, s);
-    placeKnob (fine,   488, 102, 70, 74, s);
-    placeKnob (drift,  560, 102, 70, 74, s);
-    placeKnob (glide,  632, 102, 70, 74, s);
+    // Tuning: OCT, SEMI, FINE, DRIFT, GLIDE
+    placeKnob (octave, 344, 100, 70, 72, s);
+    placeKnob (semi,   416, 100, 70, 72, s);
+    placeKnob (fine,   488, 100, 70, 72, s);
+    placeKnob (drift,  560, 100, 70, 72, s);
+    placeKnob (glide,  632, 100, 70, 72, s);
 
-    unisonModeBox.setBounds (S (416), S (207), S (118), S (22));
-    captureBtn.setBounds    (S (538), S (207), S (66),  S (22));
-    loadChordBtn.setBounds  (S (608), S (207), S (44),  S (22));
-    chordLabel.setBounds    (S (655), S (207), S (48),  S (22));
+    // Unison
+    unisonModeBox.setBounds (S (416), S (204), S (118), S (22));
+    captureBtn.setBounds    (S (538), S (204), S (66),  S (22));
+    loadChordBtn.setBounds  (S (608), S (204), S (44),  S (22));
+    chordLabel.setBounds    (S (655), S (204), S (48),  S (22));
     chordLabel.setFont (juce::Font (juce::FontOptions (11.5f * s)));
     placeKnob (unisonVoices, 352, kMidY, kKnobW, kDialH, s);
     placeKnob (unisonDetune, 440, kMidY, kKnobW, kDialH, s);
     placeKnob (unisonSpread, 528, kMidY, kKnobW, kDialH, s);
     placeKnob (harmTilt,     616, kMidY, kKnobW, kDialH, s);
 
+    // Filtro
     filterBox.setBounds     (S (784), S (88),  S (126), S (22));
     filterDisplay.setBounds (S (728), S (116), S (248), S (86));
     placeKnob (cutoff, 730, kMidY, kKnobW, kDialH, s);
     placeKnob (reso,   812, kMidY, kKnobW, kDialH, s);
     placeKnob (envAmt, 894, kMidY, kKnobW, kDialH, s);
 
+    // Envolventes
     placeKnob (attack,  20,  kBottomY, 72, 92, s);
     placeKnob (decay,   96,  kBottomY, 72, 92, s);
     placeKnob (sustain, 172, kBottomY, 72, 92, s);
     placeKnob (release, 248, kBottomY, 72, 92, s);
 
-    placeKnob (volume, 356, kBottomY, 76, 92, s);
-    softClipBtn.setBounds (S (452), S (438), S (94), S (20));
-    polyLabel.setFont (juce::Font (juce::FontOptions (10.5f * s, juce::Font::bold)));
-    polyLabel.setBounds   (S (452), S (472), S (94), S (16));
-    polyBox.setBounds     (S (452), S (490), S (94), S (22));
+    // Centro inferior: Polifonia + Limiter
+    polyLabel.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
+    polyLabel.setBounds   (S (390), S (430), S (110), S (18));
+    polyBox.setBounds     (S (390), S (452), S (110), S (24));
+    softClipBtn.setBounds (S (524), S (454), S (100), S (22));
 
     placeKnob (fAttack,  680, kBottomY, 72, 92, s);
     placeKnob (fDecay,   756, kBottomY, 72, 92, s);
