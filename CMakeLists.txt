@@ -5,7 +5,6 @@ project(MiSinte VERSION 0.1.0)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# JUCE se descarga automaticamente durante la configuracion.
 include(FetchContent)
 FetchContent_Declare(
     JUCE
@@ -47,7 +46,8 @@ target_sources(MiSinte PRIVATE
 target_compile_definitions(MiSinte PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
-    JUCE_VST3_CAN_REPLACE_VST2=0)
+    JUCE_VST3_CAN_REPLACE_VST2=0
+    JUCE_USE_MP3AUDIOFORMAT=1)
 
 target_link_libraries(MiSinte
     PRIVATE
@@ -57,10 +57,6 @@ target_link_libraries(MiSinte
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags)
 
-# ============================================================================
-#  Test ejecutable de WavetableOscillator
-#  No forma parte del VST. Se compila aparte.
-# ============================================================================
 add_executable(WavetableTest
     Source/Wavetable/Test/main.cpp
     Source/Wavetable/WTOscillator.cpp
