@@ -61,7 +61,7 @@ private:
 
     void selectLayer (int layer);
     void selectOscKind (int oscKind);
-    void selectNsSubTab (int sub); // 0 = Noise, 1 = Sampler
+    void selectNsSubTab (int sub);
     void rebindActiveUnit();
     void showPage (int page);
     void applyEnabledStates();
@@ -76,8 +76,8 @@ private:
     DiffraktLookAndFeel lookAndFeel;
     int currentPage = 0;
     int activeLayer = 0;
-    int activeOscTab = 0; // 0=VA, 1=WT, 2=FM, 3=GRA, 4=N/S
-    int nsSubTab = 0;     // 0=Noise, 1=Sampler
+    int activeOscTab = 0;
+    int nsSubTab = 0;
     std::vector<juce::Component*> pages[7];
     std::unique_ptr<juce::FileChooser> chooser;
 
@@ -179,4 +179,26 @@ private:
 
     LfoUI lfoUI[kNumLfos];
     EffectsPage effectsPage;
-    juce::Label placeholderLabel
+    juce::Label placeholderLabel;
+
+    KeyboardBar keyboardBar;
+
+    std::atomic<float>* unitOnRaw = nullptr;
+    std::atomic<float>* waveRaw = nullptr;
+    std::atomic<float>* syncRaw = nullptr;
+    std::atomic<float>* modeRaw = nullptr;
+    std::atomic<float>* wtMorphRaw = nullptr;
+    std::atomic<float>* wtWarpRaw = nullptr;
+    std::atomic<float>* noiseTypeRaw = nullptr;
+    std::atomic<float>* noiseOnRaw = nullptr;
+    std::atomic<float>* smpOnRaw = nullptr;
+
+    std::array<std::array<std::atomic<float>*, diffrakt::kNumOscKinds>, diffrakt::kNumLayers> allOnRaws {};
+    int lastMidiPulse = 0;
+    float midiLedAlpha = 0.0f;
+    float outMeterLevel = 0.0f;
+
+    int cachedWave = -1, cachedMode = -1, cachedWtMorph = -1, cachedWtWarp = -1, cachedNoiseType = -1, cachedChordVersion = -1;
+    bool cachedSync = false, cachedUnitOn = true, cachedNoiseOn = false, cachedSmpOn = false, cachedValid = false;
+    juce::String cachedWtName;
+};
