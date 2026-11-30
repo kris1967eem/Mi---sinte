@@ -5,13 +5,6 @@
 #include "DelayParameters.h"
 #include "EffectModule.h"
 
-// ============================================================================
-//  Registro de los parametros que pertenecen a cada modulo de la cadena EFFECTS.
-//  Lo usan los presets de cadena y "Reset Chain": solo estos parametros se guardan, se cargan
-//  y se restauran, asi que un preset de cadena NUNCA toca osciladores, filtro, envolventes ni LFOs.
-//
-//  Para anadir un efecto nuevo: devolver aqui la lista de sus IDs de APVTS.
-// ============================================================================
 namespace EffectParams
 {
     inline juce::StringArray getDelayIds()
@@ -22,10 +15,10 @@ namespace EffectParams
         for (auto* id : { DelayParams::kOn, DelayParams::kMode, DelayParams::kLink,
                           DelayParams::kSyncL, DelayParams::kSyncR, DelayParams::kDivL, DelayParams::kDivR,
                           DelayParams::kModifierL, DelayParams::kModifierR,
-                          DelayParams::kPingPongMonoSum, DelayParams::kFilterMode, DelayParams::kReverseOctave })
+                          DelayParams::kPingPongMonoSum, DelayParams::kFilterMode })
             ids.add (id);
 
-        // Todos los float (los modulables)
+        // Todos los float (los modulables, incluido kReversePitch)
         for (int i = 0; i < kNumDelayModTargets; ++i)
             ids.add (DelayParams::kDelayFloatParams[i].id);
 
@@ -44,7 +37,7 @@ namespace EffectParams
             case EffectId::Flanger:
             case EffectId::RingMod:
             case EffectId::Reverb:
-            case EffectId::Compressor:  break;   // aun no implementados: sin parametros
+            case EffectId::Compressor:  break;
         }
 
         return {};
