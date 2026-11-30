@@ -292,7 +292,6 @@ void MiSinteEditor::rebindActiveUnit()
     oscGraBtn.setToggleState (activeOscTab == 3, juce::dontSendNotification);
     oscNsBtn.setToggleState  (activeOscTab == 4, juce::dontSendNotification);
 
-    // Reenlazar los 4 botones LED ON/OFF a los 4 motores de la capa activa
     for (int k = 0; k < diffrakt::kNumOscKinds; ++k)
     {
         oscOnAttach[k].reset();
@@ -300,7 +299,6 @@ void MiSinteEditor::rebindActiveUnit()
             proc.apvts, diffrakt::unitPrefix (activeLayer, k) + "on", oscLedBtn[k]);
     }
 
-    // Reenlazar controles comunes de esta unidad (8 unidades independientes)
     oscVolAttach.reset();
     oscVolAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
         proc.apvts, p + "vol", oscVolSlider);
@@ -342,7 +340,6 @@ void MiSinteEditor::rebindActiveUnit()
     rebindKnob (fSustain, p + "fsustain");
     rebindKnob (fRelease, p + "frelease");
 
-    // Desconectar especificos antes de conectar los del motor seleccionado
     syncA.reset();
     wtOneShotAttach.reset();
     wtHqAttach.reset();
@@ -448,7 +445,6 @@ void MiSinteEditor::timerCallback()
     if (armed != captureBtn.getToggleState())
         captureBtn.setToggleState (armed, juce::dontSendNotification);
 
-    // Medidores MIDI IN, OUTPUT y ruedas PB / MW
     const int pulse = proc.getMidiInPulse();
     if (pulse != lastMidiPulse)
     {
@@ -824,7 +820,6 @@ void MiSinteEditor::paint (juce::Graphics& g)
     const float s = (float) getWidth() / (float) kDesignW;
     auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
 
-    // Fondo estilo DIFFRAKT
     g.fillAll (juce::Colour (0xff0e1017));
 
     g.setColour (juce::Colour (0xff131620));
@@ -834,7 +829,6 @@ void MiSinteEditor::paint (juce::Graphics& g)
     g.drawHorizontalLine (S (37), 0.0f, (float) getWidth());
     g.drawHorizontalLine (S (kSubTop - 1), 0.0f, (float) getWidth());
 
-    // Cabecera: VOICES, 4 mini LEDs por capa A/B, caja de Preset, logo DIFFRAKT
     g.setColour (juce::Colours::white.withAlpha (0.55f));
     g.setFont (juce::Font (juce::FontOptions (10.5f * s, juce::Font::bold)));
     g.drawText ("VOICES", S (10), S (10), S (46), S (18), juce::Justification::left);
@@ -860,20 +854,17 @@ void MiSinteEditor::paint (juce::Graphics& g)
     g.setFont (juce::Font (juce::FontOptions (11.5f * s)));
     g.drawText ("Default Init", presetRect.toNearestInt(), juce::Justification::centred);
 
-    // Logo DIFFRAKT
     g.setFont (juce::Font (juce::FontOptions (19.0f * s, juce::Font::bold)));
     g.setColour (juce::Colour (0xff3fd0d4).withAlpha (0.35f));
     g.drawText ("DIFFRAKT", S (640), S (5), S (280), S (26), juce::Justification::centredRight);
     g.setColour (juce::Colours::white.withAlpha (0.92f));
     g.drawText ("DIFFRAKT", S (639), S (4), S (280), S (26), juce::Justification::centredRight);
 
-    // Sub-barra: capa activa + MIDI IN + OUTPUT medidor
     g.setColour (diffrakt::layerAccent (activeLayer));
     g.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
     g.drawText ("LAYER " + juce::String (activeLayer == 0 ? "A" : "B") + " · " + diffrakt::unitDisplayName (activeLayer, activeOscTab < 4 ? activeOscTab : 0),
                 S (12), S (45), S (160), S (20), juce::Justification::left);
 
-    // MIDI IN LED
     g.setColour (juce::Colours::white.withAlpha (0.55f));
     g.setFont (juce::Font (juce::FontOptions (9.5f * s, juce::Font::bold)));
     g.drawText ("MIDI IN", S (746), S (46), S (46), S (18), juce::Justification::right);
@@ -886,7 +877,6 @@ void MiSinteEditor::paint (juce::Graphics& g)
     g.setColour (midiLedCol);
     g.fillEllipse ((float) S (798), (float) S (51), 8.0f * s, 8.0f * s);
 
-    // OUTPUT meter
     g.setColour (juce::Colours::white.withAlpha (0.55f));
     g.drawText ("OUTPUT", S (822), S (46), S (46), S (18), juce::Justification::right);
     const auto meterR = juce::Rectangle<float> ((float) S (874), (float) S (51), (float) S (110), (float) S (8));
@@ -901,7 +891,6 @@ void MiSinteEditor::paint (juce::Graphics& g)
     g.setColour (juce::Colour (0xff2b3347));
     g.drawRoundedRectangle (meterR, 4.0f * s, 1.0f);
 
-    // Paneles de la pagina OSC
     auto drawPanel = [&] (int x, int y, int w, int h, const juce::String& title)
     {
         const auto r = juce::Rectangle<float> ((float) S (x), (float) S (y), (float) S (w), (float) S (h));
@@ -929,7 +918,6 @@ void MiSinteEditor::paint (juce::Graphics& g)
         drawPanel (336, 388, 328, 160, "OUTPUT");
         drawPanel (672, 388, 316, 160, "FILTER ENV");
 
-        // Subtitulo bajo WaveDisplay
         g.setColour (activeOscTab == 1 ? kCyan.withAlpha (0.78f) : juce::Colours::white.withAlpha (0.38f));
         g.setFont (juce::Font (juce::FontOptions (10.5f * s)));
         const juce::String cap = (activeOscTab == 1)
@@ -944,7 +932,6 @@ void MiSinteEditor::paint (juce::Graphics& g)
         g.drawHorizontalLine (S (kLfoTop + 6 + kLfoBlockH - 12), (float) S (20), (float) S (kDesignW - 20));
     }
 
-    // Fondo barra inferior teclado
     g.setColour (juce::Colour (0xff0b0d13));
     g.fillRect (0, S (554), getWidth(), getHeight() - S (554));
     g.setColour (juce::Colour (0xff273046));
@@ -961,4 +948,117 @@ void MiSinteEditor::paintOverChildren (juce::Graphics& g)
     auto drawX = [&] (const Knob& k)
     {
         if (! k.slider.isVisible() || k.slider.isEnabled())
-            retu
+            return;
+
+        const auto area = k.slider.getBounds().toFloat().withTrimmedBottom (16.0f * s);
+        const auto c = area.getCentre();
+        const float r = juce::jmin (area.getWidth(), area.getHeight()) * 0.2f;
+
+        g.setColour (juce::Colours::white.withAlpha (0.48f));
+        g.drawEllipse (c.x - r * 1.5f, c.y - r * 1.5f, r * 3.0f, r * 3.0f, 1.2f);
+        g.drawLine (c.x - r * 0.7f, c.y - r * 0.7f, c.x + r * 0.7f, c.y + r * 0.7f, 1.6f);
+        g.drawLine (c.x - r * 0.7f, c.y + r * 0.7f, c.x + r * 0.7f, c.y - r * 0.7f, 1.6f);
+    };
+
+    drawX (pulseWidth);
+    drawX (syncFreq);
+    drawX (wtWarpAmt);
+    drawX (harmTilt);
+}
+
+void MiSinteEditor::resized()
+{
+    const float s = (float) getWidth() / (float) kDesignW;
+    auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
+
+    layerABtn.setBounds     (S (56),  S (7), S (28), S (21));
+    layerBBtn.setBounds     (S (88),  S (7), S (28), S (21));
+    saveBtn.setBounds       (S (146), S (7), S (46), S (22));
+    initBtn.setBounds       (S (196), S (7), S (42), S (22));
+    undoBtn.setBounds       (S (242), S (7), S (46), S (22));
+    redoBtn.setBounds       (S (292), S (7), S (46), S (22));
+    prevPresetBtn.setBounds (S (354), S (7), S (24), S (22));
+    nextPresetBtn.setBounds (S (584), S (7), S (24), S (22));
+    settingsBtn.setBounds   (S (944), S (7), S (44), S (22));
+
+    pageOscBtn.setBounds    (S (200), S (43), S (66), S (24));
+    pageLfoBtn.setBounds    (S (272), S (43), S (66), S (24));
+    pageFxBtn.setBounds     (S (344), S (43), S (82), S (24));
+    pageMsegBtn.setBounds   (S (432), S (43), S (76), S (24));
+    pageMatrixBtn.setBounds (S (514), S (43), S (78), S (24));
+    pageArpBtn.setBounds    (S (598), S (43), S (66), S (24));
+
+    oscLedBtn[0].setBounds (S (20),  S (90), S (14), S (18));
+    oscVaBtn.setBounds     (S (35),  S (89), S (38), S (20));
+    oscLedBtn[1].setBounds (S (78),  S (90), S (14), S (18));
+    oscWtBtn.setBounds     (S (93),  S (89), S (38), S (20));
+    oscLedBtn[2].setBounds (S (136), S (90), S (14), S (18));
+    oscFmBtn.setBounds     (S (151), S (89), S (38), S (20));
+    oscLedBtn[3].setBounds (S (194), S (90), S (14), S (18));
+    oscGraBtn.setBounds    (S (209), S (89), S (42), S (20));
+    oscNsBtn.setBounds     (S (258), S (89), S (58), S (20));
+
+    waveDisplay.setBounds (S (22), S (116), S (294), S (86));
+    oscVolLabel.setBounds (S (22), S (222), S (30),  S (16));
+    oscVolLabel.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
+    oscVolSlider.setBounds (S (54), S (222), S (262), S (16));
+
+    placeKnob (pulseWidth, 38,  kMidY, 78, 92, s);
+    placeKnob (syncFreq,   126, kMidY, 78, 92, s);
+    syncBtn.setBounds (S (222), S (272), S (66), S (22));
+
+    placeKnob (wtPos,     20,  kMidY, 68, 90, s);
+    placeKnob (wtInterp,  92,  kMidY, 68, 90, s);
+    placeKnob (wtWarpAmt, 164, kMidY, 68, 90, s);
+    wtWarpModeBtn.setBounds (S (242), S (250), S (68), S (17));
+    wtMorphBtn.setBounds    (S (242), S (273), S (68), S (17));
+    wtOneShotBtn.setBounds  (S (242), S (296), S (68), S (17));
+    wtHqBtn.setBounds       (S (242), S (319), S (68), S (17));
+
+    placeKnob (octave, 344, 102, 70, 74, s);
+    placeKnob (semi,   416, 102, 70, 74, s);
+    placeKnob (fine,   488, 102, 70, 74, s);
+    placeKnob (drift,  560, 102, 70, 74, s);
+    placeKnob (glide,  632, 102, 70, 74, s);
+
+    unisonModeBox.setBounds (S (416), S (207), S (118), S (22));
+    captureBtn.setBounds    (S (538), S (207), S (66),  S (22));
+    loadChordBtn.setBounds  (S (608), S (207), S (44),  S (22));
+    chordLabel.setBounds    (S (655), S (207), S (48),  S (22));
+    chordLabel.setFont (juce::Font (juce::FontOptions (11.5f * s)));
+    placeKnob (unisonVoices, 352, kMidY, kKnobW, kDialH, s);
+    placeKnob (unisonDetune, 440, kMidY, kKnobW, kDialH, s);
+    placeKnob (unisonSpread, 528, kMidY, kKnobW, kDialH, s);
+    placeKnob (harmTilt,     616, kMidY, kKnobW, kDialH, s);
+
+    filterBox.setBounds     (S (784), S (88),  S (126), S (22));
+    filterDisplay.setBounds (S (728), S (116), S (248), S (86));
+    placeKnob (cutoff, 730, kMidY, kKnobW, kDialH, s);
+    placeKnob (reso,   812, kMidY, kKnobW, kDialH, s);
+    placeKnob (envAmt, 894, kMidY, kKnobW, kDialH, s);
+
+    placeKnob (attack,  20,  kBottomY, 72, 92, s);
+    placeKnob (decay,   96,  kBottomY, 72, 92, s);
+    placeKnob (sustain, 172, kBottomY, 72, 92, s);
+    placeKnob (release, 248, kBottomY, 72, 92, s);
+
+    placeKnob (volume, 356, kBottomY, 76, 92, s);
+    softClipBtn.setBounds (S (452), S (438), S (94), S (20));
+    polyLabel.setFont (juce::Font (juce::FontOptions (10.5f * s, juce::Font::bold)));
+    polyLabel.setBounds   (S (452), S (472), S (94), S (16));
+    polyBox.setBounds     (S (452), S (490), S (94), S (22));
+
+    placeKnob (fAttack,  680, kBottomY, 72, 92, s);
+    placeKnob (fDecay,   756, kBottomY, 72, 92, s);
+    placeKnob (fSustain, 832, kBottomY, 72, 92, s);
+    placeKnob (fRelease, 908, kBottomY, 72, 92, s);
+
+    for (int i = 0; i < kNumLfos; ++i)
+        layoutLfo (lfoUI[i], i, s);
+
+    effectsPage.setBounds (0, S (kSubTop), S (1000), S (EffectsPage::kDesignH));
+    placeholderLabel.setBounds (0, S (kSubTop), getWidth(), S (EffectsPage::kDesignH));
+    keyboardBar.setBounds (0, S (556), getWidth(), getHeight() - S (556));
+
+    updateOscVisibility();
+}
