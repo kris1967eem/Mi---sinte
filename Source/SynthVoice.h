@@ -5,6 +5,7 @@
 #include <cmath>
 #include "DiffraktParams.h"
 #include "FilterResponseDisplay.h"
+#include "NoiseSamplerEngine.h"
 #include "Wavetable/WTOscillator.h"
 
 constexpr int kLfoTableSize = 2048;
@@ -25,52 +26,44 @@ inline constexpr int kLfoDestFirstRate = 8;
 
 struct GlobalLfoBank;
 
-// Un juego completo e independiente de parametros por cada oscilador (8 en total: 4 en A, 4 en B)
 struct OscUnitParams
 {
     std::atomic<float>* on       = nullptr;
     std::atomic<float>* vol      = nullptr;
     std::atomic<float>* reset    = nullptr;
 
-    // Tuning: OCT, SEMI, FINE, DRIFT, GLIDE
     std::atomic<float>* octave   = nullptr;
     std::atomic<float>* semi     = nullptr;
     std::atomic<float>* fine     = nullptr;
     std::atomic<float>* drift    = nullptr;
     std::atomic<float>* glide    = nullptr;
 
-    // Unison
     std::atomic<float>* unison     = nullptr;
     std::atomic<float>* unisonMode = nullptr;
     std::atomic<float>* detune     = nullptr;
     std::atomic<float>* stereo     = nullptr;
     std::atomic<float>* tilt       = nullptr;
 
-    // Filtro
     std::atomic<float>* filterType = nullptr;
     std::atomic<float>* cutoff     = nullptr;
     std::atomic<float>* resonance  = nullptr;
     std::atomic<float>* envAmount  = nullptr;
 
-    // Amp Env
     std::atomic<float>* attack  = nullptr;
     std::atomic<float>* decay   = nullptr;
     std::atomic<float>* sustain = nullptr;
     std::atomic<float>* release = nullptr;
 
-    // Filter Env
     std::atomic<float>* fAttack  = nullptr;
     std::atomic<float>* fDecay   = nullptr;
     std::atomic<float>* fSustain = nullptr;
     std::atomic<float>* fRelease = nullptr;
 
-    // Especificos VA
     std::atomic<float>* wave     = nullptr;
     std::atomic<float>* pw       = nullptr;
     std::atomic<float>* sync     = nullptr;
     std::atomic<float>* syncFreq = nullptr;
 
-    // Especificos WT
     std::atomic<float>* wtPos         = nullptr;
     std::atomic<float>* wtInterp      = nullptr;
     std::atomic<float>* wtMorphMode   = nullptr;
@@ -80,7 +73,6 @@ struct OscUnitParams
     std::atomic<float>* wtHighQuality = nullptr;
     std::shared_ptr<const wavetable::WavetableData> wavetableData = nullptr;
 
-    // Displays en vivo
     FilterDisplayState* dispFilter = nullptr;
     WtDisplayState*     dispWt     = nullptr;
 };
@@ -88,8 +80,8 @@ struct OscUnitParams
 struct VoiceParams
 {
     OscUnitParams units[diffrakt::kNumLayers][diffrakt::kNumOscKinds];
+    SamplerParams sampler;
 
-    // LFOs
     std::atomic<float>* lfoWave[kNumLfos]       {};
     std::atomic<float>* lfoRate[kNumLfos]       {};
     std::atomic<float>* lfoSync[kNumLfos]       {};
@@ -367,6 +359,8 @@ public:
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
             for (auto& osc : wtOscs[(size_t) layer])
                 osc.setWavetable (params.units[layer][diffrakt::OscWT].wavetableData);
+
+        samplerEngine.setData (params.sampler.data);
     }
 
     void setWavetable (int layer, std::shared_ptr<const wavetable::WavetableData> wt)
@@ -379,6 +373,12 @@ public:
             osc.setWavetable (wt);
     }
 
+    void setSamplerData (std::shared_ptr<const SamplerData> data)
+    {
+        params.sampler.data = data;
+        samplerEngine.setData (data);
+    }
+
     bool canPlaySound (juce::SynthesiserSound* s) override
     {
         return dynamic_cast<SynthSound*> (s) != nullptr;
@@ -389,6 +389,8 @@ public:
         juce::SynthesiserVoice::setCurrentPlaybackSampleRate (newRate);
         if (newRate > 0.0)
         {
+            samplerEngine.setSampleRate (newRate);
+
             for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
             {
                 for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
@@ -470,6 +472,12 @@ public:
             }
         }
 
+        const bool smpOn = (params.sampler.on != nullptr) && (params.sampler.on->load (std::memory_order_relaxed) > 0.5f);
+        if (smpOn)
+            samplerEngine.startNote (midiNote, velocity, params.sampler);
+        else
+            samplerEngine.reset();
+
         for (int l = 0; l < kNumLfos; ++l)
         {
             lfoPhase[l] = (params.lfoRetrig[l]->load() > 0.5f)
@@ -499,6 +507,7 @@ public:
                         rt.filterAdsr.noteOff();
                     }
                 }
+            samplerEngine.noteOff (true, params.sampler);
         }
         else
         {
@@ -510,6 +519,7 @@ public:
                     rt.filterAdsr.reset();
                     rt.activeInNote = false;
                 }
+            samplerEngine.reset();
             clearCurrentNote();
         }
     }
@@ -543,7 +553,8 @@ public:
             c.poly = params.lfoPoly[l]->load() > 0.5f;
         }
 
-        // Procesamos el bloque en trozos de hasta 16 muestras (tasa de control)
+        const bool isNewestNote = (noteId == params.noteCounter->load (std::memory_order_relaxed));
+
         for (int blockOff = 0; blockOff < numSamples; blockOff += kLfoControlRate)
         {
             const int chunk = juce::jmin (kLfoControlRate, numSamples - blockOff);
@@ -569,7 +580,6 @@ public:
                         continue;
                     }
 
-                    // Si el usuario enciende un oscilador mientras mantiene una nota pulsada, arranca suavemente
                     if (! rt.activeInNote)
                     {
                         if (! noteHeld)
@@ -600,10 +610,13 @@ public:
                     renderUnitChunk (up, rt, layer, osc, out, startSample + blockOff, chunk, sr);
                 }
             }
+
+            if (samplerEngine.isActive())
+                samplerEngine.renderChunk (params.sampler, out, startSample + blockOff, chunk,
+                                           isNewestNote && (blockOff + chunk >= numSamples));
         }
 
-        // Si ninguna de las 8 unidades tiene envolvente activa, liberamos la voz
-        bool anyAlive = false;
+        bool anyAlive = samplerEngine.isActive();
         for (int layer = 0; layer < diffrakt::kNumLayers && ! anyAlive; ++layer)
             for (int osc = 0; osc < diffrakt::kNumOscKinds && ! anyAlive; ++osc)
                 if (units[(size_t) layer][(size_t) osc].adsr.isActive())
@@ -850,7 +863,6 @@ private:
         const double envAmt     = (double) up.envAmount->load();
         const double resoBase   = (double) up.resonance->load();
 
-        // Actualizar parametros especificos del motor
         const int waveType = (osc == diffrakt::OscVA && up.wave != nullptr) ? (int) up.wave->load() : 0;
         const bool syncOn  = (osc == diffrakt::OscVA && up.sync != nullptr) && (up.sync->load() > 0.5f);
         if (osc == diffrakt::OscVA)
@@ -1080,6 +1092,7 @@ private:
 
     std::array<std::array<OscUnitRuntime, diffrakt::kNumOscKinds>, diffrakt::kNumLayers> units;
     std::array<std::array<wavetable::WTOscillator, kMaxUnison>, diffrakt::kNumLayers> wtOscs;
+    SamplerVoiceEngine samplerEngine;
 
     LfoCfg lfo[kNumLfos];
     double lfoPhase[kNumLfos] {};
