@@ -4,7 +4,7 @@
 #include <cmath>
 #include <functional>
 
-// Rueda vertical de Pitch Bend o Mod Wheel estilo DIFFRAKT
+// Rueda vertical cilindrica 3D (PB / MW) fiel a la imagen DIFFRAKT
 class PitchModWheel final : public juce::Component
 {
 public:
@@ -32,29 +32,46 @@ public:
         const float w = (float) getWidth();
         const float h = (float) getHeight();
 
-        // LED superior indicador de actividad
+        // LED verde brillante arriba
         const bool active = isPitch ? (std::abs (value01 - 0.5f) > 0.02f) : (value01 > 0.02f);
-        g.setColour (active ? juce::Colour (0xff5ef07a) : juce::Colour (0xff2b4735));
-        g.fillRoundedRectangle (w * 0.25f, 1.0f, w * 0.5f, 3.5f, 1.5f);
+        const auto ledRect = juce::Rectangle<float> (w * 0.18f, 2.0f, w * 0.64f, 4.0f);
+        if (active)
+        {
+            g.setColour (juce::Colour (0xff60f785).withAlpha (0.35f));
+            g.fillRoundedRectangle (ledRect.expanded (2.0f, 1.5f), 2.5f);
+        }
+        g.setColour (active ? juce::Colour (0xff6af88e) : juce::Colour (0xff3c9e57));
+        g.fillRoundedRectangle (ledRect, 2.0f);
 
-        const auto slot = juce::Rectangle<float> (2.0f, 7.0f, w - 4.0f, h - 19.0f);
-        g.setColour (juce::Colour (0xff0e1017));
-        g.fillRoundedRectangle (slot, 3.0f);
-        g.setColour (juce::Colour (0xff2d3344));
-        g.drawRoundedRectangle (slot, 3.0f, 1.0f);
+        // Hueco de la rueda
+        const auto slot = juce::Rectangle<float> (3.0f, 9.0f, w - 6.0f, h - 22.0f);
+        g.setColour (juce::Colour (0xff07090f));
+        g.fillRoundedRectangle (slot, 4.0f);
+        g.setColour (juce::Colour (0xff232d40));
+        g.drawRoundedRectangle (slot, 4.0f, 1.0f);
 
-        // Marcador movil dentro de la rueda
-        const float thumbH = 7.0f;
-        const float ty = slot.getBottom() - thumbH - value01 * (slot.getHeight() - thumbH);
-        const auto thumb = juce::Rectangle<float> (slot.getX() + 1.5f, ty, slot.getWidth() - 3.0f, thumbH);
-        g.setColour (juce::Colour (0xff49536b));
-        g.fillRoundedRectangle (thumb, 2.0f);
-        g.setColour (active ? juce::Colour (0xff6ef78e) : juce::Colours::white.withAlpha (0.45f));
-        g.drawHorizontalLine (juce::roundToInt (thumb.getCentreY()), thumb.getX() + 2.0f, thumb.getRight() - 2.0f);
+        // Cuerpo cilindrico metalico 3D de la rueda
+        const auto body = slot.reduced (2.0f, 2.0f);
+        const float ridgeY = body.getBottom() - value01 * body.getHeight();
+        juce::ColourGradient cyl (juce::Colour (0xff111520), body.getX(), body.getY(),
+                                  juce::Colour (0xff10141f), body.getX(), body.getBottom(), false);
+        cyl.addColour (juce::jlimit (0.05, 0.95, (double) ((ridgeY - body.getY()) / body.getHeight())),
+                       juce::Colour (0xff636d85));
+        g.setGradientFill (cyl);
+        g.fillRoundedRectangle (body, 3.0f);
 
-        g.setColour (juce::Colours::white.withAlpha (0.55f));
-        g.setFont (juce::Font (juce::FontOptions (8.5f, juce::Font::bold)));
-        g.drawText (label, 0, getHeight() - 11, getWidth(), 11, juce::Justification::centred);
+        // Hendidura central luminosa del cilindro
+        const auto notch = juce::Rectangle<float> (body.getX() + 1.0f,
+                                                   juce::jlimit (body.getY() + 2.0f, body.getBottom() - 6.0f, ridgeY - 2.5f),
+                                                   body.getWidth() - 2.0f, 5.0f);
+        g.setColour (juce::Colour (0xff0a0d14));
+        g.fillRoundedRectangle (notch, 1.5f);
+        g.setColour (juce::Colours::white.withAlpha (active ? 0.55f : 0.25f));
+        g.drawHorizontalLine (juce::roundToInt (notch.getY()), notch.getX() + 1.0f, notch.getRight() - 1.0f);
+
+        g.setColour (juce::Colours::white.withAlpha (0.60f));
+        g.setFont (juce::Font (juce::FontOptions (9.0f, juce::Font::bold)));
+        g.drawText (label, 0, getHeight() - 12, getWidth(), 12, juce::Justification::centred);
     }
 
     void mouseDown (const juce::MouseEvent& e) override { updateFromMouse (e); }
@@ -73,8 +90,8 @@ public:
 private:
     void updateFromMouse (const juce::MouseEvent& e)
     {
-        const float top = 7.0f;
-        const float bottom = (float) getHeight() - 12.0f;
+        const float top = 9.0f;
+        const float bottom = (float) getHeight() - 13.0f;
         const float norm = 1.0f - ((float) e.y - top) / juce::jmax (1.0f, bottom - top);
         value01 = juce::jlimit (0.0f, 1.0f, norm);
         if (onValueChanged)
@@ -87,7 +104,8 @@ private:
     float value01 = 0.0f;
 };
 
-// Teclado de 5 octavas (C1..C6 = notas 24..84) estilo DIFFRAKT
+// Teclado DIFFRAKT: capsulas redondeadas abajo + pads circulares negros arriba,
+// iluminados con color neon mientras se pulsan y oscuros naturales al soltar.
 class DiffraktKeyboard final : public juce::Component,
                                private juce::MidiKeyboardState::Listener,
                                private juce::Timer
@@ -108,22 +126,37 @@ public:
     void paint (juce::Graphics& g) override
     {
         const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
-        g.setColour (juce::Colour (0xff0e1017));
-        g.fillRoundedRectangle (bounds, 5.0f);
+        g.setColour (juce::Colour (0xff0a0c12));
+        g.fillRoundedRectangle (bounds, 6.0f);
+        g.setColour (juce::Colour (0xff1f283b));
+        g.drawRoundedRectangle (bounds, 6.0f, 1.0f);
 
-        const float innerX = bounds.getX() + 3.0f;
-        const float innerY = bounds.getY() + 3.0f;
-        const float innerW = bounds.getWidth() - 6.0f;
-        const float innerH = bounds.getHeight() - 6.0f;
+        const float padX = 5.0f;
+        const float padY = 5.0f;
+        const float innerX = bounds.getX() + padX;
+        const float innerY = bounds.getY() + padY;
+        const float innerW = bounds.getWidth() - padX * 2.0f;
+        const float innerH = bounds.getHeight() - padY * 2.0f;
         const float whiteW = innerW / (float) kNumWhiteKeys;
+
+        // Fila superior para los pads circulares (teclas negras) y fila inferior para capsulas (teclas blancas)
+        const float blackDiam = juce::jmin (whiteW * 0.80f, innerH * 0.34f);
+        const float blackY = innerY + 1.0f;
+        const float whiteY = blackY + blackDiam + 5.0f;
+        const float whiteH = innerY + innerH - whiteY;
 
         auto keyGlow = [] (int note) -> juce::Colour
         {
-            const float hue = std::fmod ((float) (note - kMinNote) * 0.038f, 1.0f);
-            return juce::Colour::fromHSV (hue, 0.72f, 0.96f, 1.0f);
+            // Arco iris por octava igual que la foto DIFFRAKT (rosa -> coral -> amarillo -> verde -> cian -> azul -> violeta)
+            static const juce::uint32 palette[12] = {
+                0xffff6b9d, 0xffff828a, 0xffffa16e, 0xffffc971,
+                0xfff7f07a, 0xff9ef79c, 0xff7bf5c8, 0xff70ebff,
+                0xff72c6ff, 0xff859bff, 0xffb388ff, 0xffe484ff
+            };
+            return juce::Colour (palette[note % 12]);
         };
 
-        // Teclas blancas
+        // 1. Teclas blancas: capsulas verticales redondeadas
         int wIdx = 0;
         for (int note = kMinNote; note <= kMaxNote; ++note)
         {
@@ -131,37 +164,38 @@ public:
                 continue;
 
             const float kx = innerX + (float) wIdx * whiteW;
-            const auto kr = juce::Rectangle<float> (kx + 0.8f, innerY, whiteW - 1.6f, innerH);
+            const auto kr = juce::Rectangle<float> (kx + 1.5f, whiteY, whiteW - 3.0f, whiteH);
+            const float rad = juce::jmin (kr.getWidth() * 0.42f, 7.0f);
             const bool down = state.isNoteOn (1, note) || isAnyChannelOn (note);
 
             if (down)
             {
                 const auto col = keyGlow (note);
-                g.setColour (col.withAlpha (0.85f));
-                g.fillRoundedRectangle (kr, 3.0f);
-                g.setColour (col.brighter (0.4f));
-                g.drawRoundedRectangle (kr, 3.0f, 1.0f);
+                g.setColour (col.withAlpha (0.28f));
+                g.fillRoundedRectangle (kr.expanded (2.5f), rad + 2.5f);
+
+                juce::ColourGradient lit (juce::Colours::white.interpolatedWith (col, 0.35f), kr.getX(), kr.getY(),
+                                          col, kr.getX(), kr.getBottom(), false);
+                g.setGradientFill (lit);
+                g.fillRoundedRectangle (kr, rad);
+
+                g.setColour (juce::Colours::white.withAlpha (0.65f));
+                g.drawRoundedRectangle (kr, rad, 1.0f);
             }
             else
             {
-                g.setColour (juce::Colour (0xff262a37));
-                g.fillRoundedRectangle (kr, 3.0f);
-                g.setColour (juce::Colour (0xff363c4f));
-                g.drawRoundedRectangle (kr, 3.0f, 0.8f);
-            }
-
-            if ((note % 12) == 0)
-            {
-                g.setColour (juce::Colours::white.withAlpha (down ? 0.85f : 0.25f));
-                g.setFont (juce::Font (juce::FontOptions (8.0f)));
-                g.drawText ("C" + juce::String (note / 12 - 1), kr.reduced (1.0f, 2.0f).toNearestInt(),
-                            juce::Justification::centredBottom);
+                juce::ColourGradient dark (juce::Colour (0xff343a4d), kr.getX(), kr.getY(),
+                                           juce::Colour (0xff202432), kr.getX(), kr.getBottom(), false);
+                g.setGradientFill (dark);
+                g.fillRoundedRectangle (kr, rad);
+                g.setColour (juce::Colour (0xff434c63).withAlpha (0.6f));
+                g.drawRoundedRectangle (kr, rad, 0.8f);
             }
 
             ++wIdx;
         }
 
-        // Teclas negras
+        // 2. Teclas negras: pads circulares / ovalados en la fila superior
         wIdx = 0;
         for (int note = kMinNote; note <= kMaxNote; ++note)
         {
@@ -171,24 +205,29 @@ public:
                 continue;
             }
 
-            const float bw = whiteW * 0.66f;
-            const float bh = innerH * 0.58f;
-            const float bx = innerX + (float) wIdx * whiteW - bw * 0.5f;
-            const auto kr = juce::Rectangle<float> (bx, innerY, bw, bh);
+            const float cx = innerX + (float) wIdx * whiteW;
+            const auto br = juce::Rectangle<float> (cx - blackDiam * 0.5f, blackY, blackDiam, blackDiam);
             const bool down = state.isNoteOn (1, note) || isAnyChannelOn (note);
 
             if (down)
             {
                 const auto col = keyGlow (note);
-                g.setColour (col);
-                g.fillRoundedRectangle (kr, 2.5f);
+                g.setColour (col.withAlpha (0.35f));
+                g.fillEllipse (br.expanded (3.0f));
+
+                juce::ColourGradient lit (juce::Colours::white.interpolatedWith (col, 0.25f), br.getX(), br.getY(),
+                                          col, br.getX(), br.getBottom(), false);
+                g.setGradientFill (lit);
+                g.fillEllipse (br);
             }
             else
             {
-                g.setColour (juce::Colour (0xff12141c));
-                g.fillRoundedRectangle (kr, 2.5f);
-                g.setColour (juce::Colour (0xff2a2f40));
-                g.drawRoundedRectangle (kr, 2.5f, 0.8f);
+                juce::ColourGradient dark (juce::Colour (0xff2b3142), br.getX(), br.getY(),
+                                           juce::Colour (0xff171a24), br.getX(), br.getBottom(), false);
+                g.setGradientFill (dark);
+                g.fillEllipse (br);
+                g.setColour (juce::Colour (0xff3c4459).withAlpha (0.7f));
+                g.drawEllipse (br, 0.8f);
             }
         }
     }
@@ -225,15 +264,19 @@ private:
 
     int hitTestNote (juce::Point<float> pt) const
     {
-        const auto bounds = getLocalBounds().toFloat().reduced (4.0f);
-        if (! bounds.contains (pt))
+        const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
+        const float innerX = bounds.getX() + 5.0f;
+        const float innerY = bounds.getY() + 5.0f;
+        const float innerW = bounds.getWidth() - 10.0f;
+        const float innerH = bounds.getHeight() - 10.0f;
+        if (! juce::Rectangle<float> (innerX, innerY, innerW, innerH).contains (pt))
             return -1;
 
-        const float whiteW = bounds.getWidth() / (float) kNumWhiteKeys;
-        const float relX = pt.x - bounds.getX();
-        const float relY = pt.y - bounds.getY();
+        const float whiteW = innerW / (float) kNumWhiteKeys;
+        const float blackDiam = juce::jmin (whiteW * 0.80f, innerH * 0.34f);
+        const float blackY = innerY + 1.0f;
 
-        if (relY < bounds.getHeight() * 0.58f)
+        if (pt.y <= blackY + blackDiam + 3.0f)
         {
             int wIdx = 0;
             for (int note = kMinNote; note <= kMaxNote; ++note)
@@ -243,14 +286,13 @@ private:
                     ++wIdx;
                     continue;
                 }
-                const float bw = whiteW * 0.66f;
-                const float bx = (float) wIdx * whiteW - bw * 0.5f;
-                if (relX >= bx && relX <= bx + bw)
+                const float cx = innerX + (float) wIdx * whiteW;
+                if (std::abs (pt.x - cx) <= blackDiam * 0.56f)
                     return note;
             }
         }
 
-        const int targetWhite = juce::jlimit (0, kNumWhiteKeys - 1, (int) std::floor (relX / whiteW));
+        const int targetWhite = juce::jlimit (0, kNumWhiteKeys - 1, (int) std::floor ((pt.x - innerX) / whiteW));
         int wIdx = 0;
         for (int note = kMinNote; note <= kMaxNote; ++note)
         {
