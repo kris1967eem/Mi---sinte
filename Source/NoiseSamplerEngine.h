@@ -7,91 +7,244 @@
 #include <cstdint>
 #include <memory>
 #include <vector>
+#include "FilterResponseDisplay.h"
+
+// Envolvente y Filtro SVF ligeros compartidos por Noise y Sampler
+namespace ns_dsp
+{
+    class Env
+    {
+    public:
+        void setSampleRate (double newRate)
+        {
+            if (newRate > 0.0)
+            {
+                sampleRate = newRate;
+                recalc();
+            }
+        }
+
+        void setParameters (float a, float d, float s, float r)
+        {
+            const float sLim = std::clamp (s, 0.0f, 1.0f);
+            if (attack == a && decay == d && sustain == sLim && release == r)
+                return;
+            attack = a; decay = d; sustain = sLim; release = r;
+            recalc();
+        }
+
+        void noteOn()  { state = State::attack; }
+        void noteOff() { if (state != State::idle) state = State::release; }
+        void reset()   { state = State::idle; level = 0.0f; }
+        bool isActive() const noexcept { return state != State::idle; }
+
+        float getNextSample() noexcept
+        {
+            switch (state)
+            {
+                case State::idle:
+                    return 0.0f;
+                case State::attack:
+                    level += attackInc;
+                    if (level >= 1.0f) { level = 1.0f; state = State::decay; }
+                    break;
+                case State::decay:
+                    level = sustain + (level - sustain) * decayCoef;
+                    if (std::abs (level - sustain) <= kSilence) { level = sustain; state = State::sustain; }
+                    break;
+                case State::sustain:
+                    level += (sustain - level) * sustainSmooth;
+                    break;
+                case State::release:
+                    level *= releaseCoef;
+                    if (level <= kSilence) { level = 0.0f; state = State::idle; }
+                    break;
+            }
+            return level;
+        }
+
+    private:
+        enum class State { idle, attack, decay, sustain, release };
+        static constexpr float kSilence = 0.0001f;
+
+        void recalc()
+        {
+            const double lnSil = std::log ((double) kSilence);
+            attackInc     = (float) (1.0 / ((double) std::max (attack, 0.0005f) * sampleRate));
+            decayCoef     = (float) std::exp (lnSil / ((double) std::max (decay, 0.0005f) * sampleRate));
+            releaseCoef   = (float) std::exp (lnSil / ((double) std::max (release, 0.0005f) * sampleRate));
+            sustainSmooth = (float) (1.0 - std::exp (-1.0 / (0.005 * sampleRate)));
+        }
+
+        State state = State::idle;
+        double sampleRate = 44100.0;
+        float level = 0.0f;
+        float attack = 0.01f, decay = 0.3f, sustain = 0.7f, release = 0.3f;
+        float attackInc = 0.01f, decayCoef = 0.99f, releaseCoef = 0.99f, sustainSmooth = 0.01f;
+    };
+
+    struct SvfFilter
+    {
+        void reset() noexcept { sL1 = sL2 = sR1 = sR2 = 0.0; }
+
+        void setCoeffs (double fc, double reso01, double sr) noexcept
+        {
+            const double r = std::clamp (reso01, 0.0, 1.0);
+            k = 1.0 / (0.5 * std::pow (40.0, r));
+            const double fLim = std::clamp (fc, 20.0, 0.45 * sr);
+            g = std::tan (3.14159265358979323846 * fLim / sr);
+            h = 1.0 / (1.0 + g * (g + k));
+        }
+
+        double processChannel (double x, int type, double& st1, double& st2) const noexcept
+        {
+            const double hp = (x - (k + g) * st1 - st2) * h;
+            const double bp = g * hp + st1;
+            const double lp = g * bp + st2;
+            st1 = g * hp + bp;
+            st2 = g * bp + lp;
+
+            switch (type)
+            {
+                case 0:  return lp;
+                case 1:  return hp;
+                case 2:  return k * bp;
+                default: return hp + lp;
+            }
+        }
+
+        double sL1 = 0.0, sL2 = 0.0, sR1 = 0.0, sR2 = 0.0;
+        double g = 0.0, h = 1.0, k = 1.0;
+    };
+}
 
 // ============================================================================
-//  NoiseEngine: 6 tipos de ruido (White, Pink, Brown, Blue, Vinyl, Thor S&H)
-//  con filtros LP / HP, Width estereo y Rate. 0% CPU cuando esta apagado.
+//  NoiseParams + NoiseEngine (White, Pink, Brown, Blue, Vinyl, Thor S&H)
+//  con su propio Filtro, Filter Env y Amp Env. 0% CPU cuando esta en OFF.
 // ============================================================================
+struct NoiseParams
+{
+    std::atomic<float>* on     = nullptr;
+    std::atomic<float>* vol    = nullptr;
+    std::atomic<float>* type   = nullptr;
+    std::atomic<float>* lp     = nullptr;
+    std::atomic<float>* hp     = nullptr;
+    std::atomic<float>* width  = nullptr;
+    std::atomic<float>* rate   = nullptr;
+
+    std::atomic<float>* ftype     = nullptr;
+    std::atomic<float>* cutoff    = nullptr;
+    std::atomic<float>* resonance = nullptr;
+    std::atomic<float>* envamt    = nullptr;
+
+    std::atomic<float>* attack  = nullptr;
+    std::atomic<float>* decay   = nullptr;
+    std::atomic<float>* sustain = nullptr;
+    std::atomic<float>* release = nullptr;
+
+    std::atomic<float>* fattack  = nullptr;
+    std::atomic<float>* fdecay   = nullptr;
+    std::atomic<float>* fsustain = nullptr;
+    std::atomic<float>* frelease = nullptr;
+
+    FilterDisplayState* dispFilter = nullptr;
+};
+
 class NoiseEngine
 {
 public:
-    enum NoiseType
-    {
-        White = 0,
-        Pink,
-        Brown,
-        Blue,
-        Vinyl,
-        SampleAndHold
-    };
+    enum NoiseType { White = 0, Pink, Brown, Blue, Vinyl, SampleAndHold };
 
     void prepare (double sr)
     {
         if (sr > 0.0)
             sampleRate = sr;
 
-        gateAttackInc  = (float) (1.0 / (0.004 * sampleRate));
-        gateReleaseCoef = (float) std::exp (std::log (0.0001) / (0.060 * sampleRate));
+        ampEnv.setSampleRate (sampleRate);
+        filtEnv.setSampleRate (sampleRate);
         reset();
     }
 
     void reset()
     {
-        gateLevel = 0.0f;
-        gateOn = false;
+        ampEnv.reset();
+        filtEnv.reset();
+        svf.reset();
         heldNotes = 0;
 
         for (auto& c : ch)
             c = ChannelState();
         shPhase = 0.0;
         shValL = shValR = 0.0f;
-        vinylTimerL = vinylTimerR = 0;
     }
 
-    void processMidi (const juce::MidiBuffer& midi) noexcept
+    void processMidi (const juce::MidiBuffer& midi, bool isOn) noexcept
     {
         for (const auto meta : midi)
         {
             const auto msg = meta.getMessage();
             if (msg.isNoteOn())
             {
+                if (heldNotes == 0 && isOn)
+                {
+                    ampEnv.noteOn();
+                    filtEnv.noteOn();
+                }
                 ++heldNotes;
-                gateOn = true;
             }
             else if (msg.isNoteOff())
             {
                 heldNotes = std::max (0, heldNotes - 1);
                 if (heldNotes == 0)
-                    gateOn = false;
+                {
+                    ampEnv.noteOff();
+                    filtEnv.noteOff();
+                }
             }
             else if (msg.isAllNotesOff() || msg.isAllSoundOff())
             {
                 heldNotes = 0;
-                gateOn = false;
+                ampEnv.noteOff();
+                filtEnv.noteOff();
             }
         }
     }
 
-    void process (juce::AudioBuffer<float>& buffer, bool enabled, int type,
-                  float lpHz, float hpHz, float width01, float rateHz, float vol) noexcept
+    void process (juce::AudioBuffer<float>& buffer, const NoiseParams& p) noexcept
     {
-        if (! enabled || vol <= 0.0001f)
+        const bool enabled = (p.on != nullptr) && (p.on->load (std::memory_order_relaxed) > 0.5f);
+        if (! enabled)
         {
-            gateLevel = 0.0f;
+            ampEnv.reset();
+            filtEnv.reset();
+            svf.reset();
             return;
         }
 
-        if (! gateOn && gateLevel <= 0.0001f)
+        ampEnv.setParameters (p.attack->load(), p.decay->load(), p.sustain->load(), p.release->load());
+        filtEnv.setParameters (p.fattack->load(), p.fdecay->load(), p.fsustain->load(), p.frelease->load());
+
+        if (! ampEnv.isActive())
             return;
 
+        const float vol = p.vol->load (std::memory_order_relaxed);
         const int n = buffer.getNumSamples();
         const int numCh = buffer.getNumChannels();
         if (n <= 0 || numCh < 1)
             return;
 
-        updateFilterCoeffs (lpHz, hpHz);
+        const int type       = (int) p.type->load();
+        const float lpHz     = p.lp->load();
+        const float hpHz     = p.hp->load();
+        const float width    = std::clamp (p.width->load(), 0.0f, 1.0f) * 1.4f;
+        const float rateHz   = p.rate->load();
+        const int ftype      = (int) p.ftype->load();
+        const double cutBase = (double) p.cutoff->load();
+        const double reso    = (double) p.resonance->load();
+        const double envAmt  = (double) p.envamt->load();
 
-        const float width = std::clamp (width01, 0.0f, 1.0f) * 1.4f;
+        updateToneFilters (lpHz, hpHz);
+
         const double shInc = (double) std::clamp (rateHz, 20.0f, 20000.0f) / sampleRate;
         const float vinylProb = std::clamp ((rateHz - 20.0f) / 19980.0f, 0.01f, 1.0f) * 0.0035f;
 
@@ -100,15 +253,22 @@ public:
 
         for (int i = 0; i < n; ++i)
         {
-            if (gateOn)
-                gateLevel = std::min (1.0f, gateLevel + gateAttackInc);
-            else
+            const float env  = ampEnv.getNextSample();
+            const float fenv = filtEnv.getNextSample();
+            if (! ampEnv.isActive())
+                break;
+
+            if ((i & 15) == 0)
             {
-                gateLevel *= gateReleaseCoef;
-                if (gateLevel <= 0.0001f)
+                const double mod = std::pow (2.0, envAmt * 7.0 * (double) fenv);
+                const double fc = std::clamp (cutBase * mod, 20.0, 0.45 * sampleRate);
+                svf.setCoeffs (fc, reso, sampleRate);
+
+                if (i == 0 && p.dispFilter != nullptr)
                 {
-                    gateLevel = 0.0f;
-                    break;
+                    p.dispFilter->cutoff.store ((float) fc, std::memory_order_relaxed);
+                    p.dispFilter->reso.store ((float) reso, std::memory_order_relaxed);
+                    p.dispFilter->writes.fetch_add (1, std::memory_order_relaxed);
                 }
             }
 
@@ -122,42 +282,35 @@ public:
                     l = wL * 0.55f;
                     r = wR * 0.55f;
                     break;
-
                 case Pink:
                     l = nextPink (ch[0], wL) * 0.45f;
                     r = nextPink (ch[1], wR) * 0.45f;
                     break;
-
                 case Brown:
                     ch[0].brown = (ch[0].brown + 0.035f * wL) / 1.035f;
                     ch[1].brown = (ch[1].brown + 0.035f * wR) / 1.035f;
                     l = ch[0].brown * 2.8f;
                     r = ch[1].brown * 2.8f;
                     break;
-
                 case Blue:
                     l = (wL - ch[0].prevWhite) * 0.42f;
                     r = (wR - ch[1].prevWhite) * 0.42f;
                     ch[0].prevWhite = wL;
                     ch[1].prevWhite = wR;
                     break;
-
                 case Vinyl:
                 {
                     const float baseL = nextPink (ch[0], wL) * 0.12f;
                     const float baseR = nextPink (ch[1], wR) * 0.12f;
                     float popL = 0.0f, popR = 0.0f;
-                    if ((nextWhite (rngL) * 0.5f + 0.5f) < vinylProb)
-                        popL = nextWhite (rngL) * 0.85f;
-                    if ((nextWhite (rngR) * 0.5f + 0.5f) < vinylProb)
-                        popR = nextWhite (rngR) * 0.85f;
+                    if ((nextWhite (rngL) * 0.5f + 0.5f) < vinylProb) popL = nextWhite (rngL) * 0.85f;
+                    if ((nextWhite (rngR) * 0.5f + 0.5f) < vinylProb) popR = nextWhite (rngR) * 0.85f;
                     ch[0].crackle = ch[0].crackle * 0.82f + popL;
                     ch[1].crackle = ch[1].crackle * 0.82f + popR;
                     l = baseL + ch[0].crackle;
                     r = baseR + ch[1].crackle;
                     break;
                 }
-
                 case SampleAndHold:
                 default:
                     shPhase += shInc;
@@ -172,20 +325,18 @@ public:
                     break;
             }
 
-            // Anchura estereo M/S
             const float mid  = 0.5f * (l + r);
             const float side = 0.5f * (l - r) * width;
-            l = mid + side;
-            r = mid - side;
+            l = processToneFilters (ch[0], mid + side);
+            r = processToneFilters (ch[1], mid - side);
 
-            // Filtros LP y HP por canal
-            l = processFilters (ch[0], l);
-            r = processFilters (ch[1], r);
+            const float outLVal = (float) svf.processChannel ((double) l, ftype, svf.sL1, svf.sL2);
+            const float outRVal = (float) svf.processChannel ((double) r, ftype, svf.sR1, svf.sR2);
 
-            const float g = gateLevel * vol * 0.35f;
-            outL[i] += l * g;
+            const float g = env * vol * 0.42f;
+            outL[i] += outLVal * g;
             if (outR != nullptr)
-                outR[i] += r * g;
+                outR[i] += outRVal * g;
         }
     }
 
@@ -194,8 +345,7 @@ private:
     {
         float b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
         float brown = 0.0f, prevWhite = 0.0f, crackle = 0.0f;
-        float lp1 = 0.0f, lp2 = 0.0f;
-        float hp1 = 0.0f, hp2 = 0.0f;
+        float lp1 = 0.0f, lp2 = 0.0f, hp1 = 0.0f, hp2 = 0.0f;
     };
 
     static float nextWhite (std::uint32_t& state) noexcept
@@ -219,7 +369,7 @@ private:
         return pink * 0.18f;
     }
 
-    void updateFilterCoeffs (float lpHz, float hpHz) noexcept
+    void updateToneFilters (float lpHz, float hpHz) noexcept
     {
         const double fcLp = std::clamp ((double) lpHz, 60.0, 0.48 * sampleRate);
         const double gLp = std::tan (3.14159265358979 * fcLp / sampleRate);
@@ -230,45 +380,36 @@ private:
         hpG = (float) (gHp / (1.0 + gHp));
     }
 
-    float processFilters (ChannelState& s, float x) const noexcept
+    float processToneFilters (ChannelState& s, float x) const noexcept
     {
-        // LP 12 dB
         float v = (x - s.lp1) * lpG;
-        float y = v + s.lp1;
-        s.lp1 = y + v;
+        float y = v + s.lp1; s.lp1 = y + v;
         v = (y - s.lp2) * lpG;
-        y = v + s.lp2;
-        s.lp2 = y + v;
+        y = v + s.lp2; s.lp2 = y + v;
 
-        // HP 12 dB
         float vh = (y - s.hp1) * hpG;
-        float lp = vh + s.hp1;
-        s.hp1 = lp + vh;
+        float lp = vh + s.hp1; s.hp1 = lp + vh;
         float h1 = y - lp;
 
         vh = (h1 - s.hp2) * hpG;
-        lp = vh + s.hp2;
-        s.hp2 = lp + vh;
+        lp = vh + s.hp2; s.hp2 = lp + vh;
         return h1 - lp;
     }
 
     double sampleRate = 44100.0;
     ChannelState ch[2];
+    ns_dsp::Env ampEnv, filtEnv;
+    ns_dsp::SvfFilter svf;
     std::uint32_t rngL = 0x12345678u;
     std::uint32_t rngR = 0x9abcdef1u;
     double shPhase = 0.0;
     float shValL = 0.0f, shValR = 0.0f;
-    int vinylTimerL = 0, vinylTimerR = 0;
-
     float lpG = 0.9f, hpG = 0.01f;
-    float gateLevel = 0.0f;
-    float gateAttackInc = 0.01f, gateReleaseCoef = 0.999f;
-    bool gateOn = false;
     int heldNotes = 0;
 };
 
 // ============================================================================
-//  SamplerData + SamplerLoader + SamplerVoiceEngine
+//  SamplerData + SamplerLoader + SamplerVoiceEngine (ADSR + Filtro + Filter Env)
 // ============================================================================
 struct SamplerData
 {
@@ -299,7 +440,6 @@ public:
         if (reader == nullptr || reader->lengthInSamples < 8 || reader->numChannels < 1)
             return nullptr;
 
-        // Limite seguro de hasta ~60 s a 48 kHz para cuidar la RAM
         constexpr juce::int64 kMaxSamples = 48000 * 60;
         const int len = (int) juce::jmin (reader->lengthInSamples, kMaxSamples);
         const int ch  = (int) juce::jmin<unsigned int> (reader->numChannels, 2);
@@ -318,7 +458,6 @@ public:
         if (ch > 1)
             data->ch1.assign (buf.getReadPointer (1), buf.getReadPointer (1) + len);
 
-        // Precalcular picos para dibujar el WaveDisplay sin gasto de CPU
         for (int b = 0; b < SamplerData::kPeakBuckets; ++b)
         {
             const int iStart = (b * len) / SamplerData::kPeakBuckets;
@@ -353,11 +492,28 @@ struct SamplerParams
     std::atomic<float>* start     = nullptr;
     std::atomic<float>* loopStart = nullptr;
     std::atomic<float>* loopEnd   = nullptr;
-    std::atomic<float>* dirMode   = nullptr; // 0 = FWD, 1 = BWD, 2 = PING-PONG
+    std::atomic<float>* dirMode   = nullptr;
     std::atomic<float>* loopOn    = nullptr;
     std::atomic<float>* oneShot   = nullptr;
+
+    std::atomic<float>* ftype     = nullptr;
+    std::atomic<float>* cutoff    = nullptr;
+    std::atomic<float>* resonance = nullptr;
+    std::atomic<float>* envamt    = nullptr;
+
+    std::atomic<float>* attack  = nullptr;
+    std::atomic<float>* decay   = nullptr;
+    std::atomic<float>* sustain = nullptr;
+    std::atomic<float>* release = nullptr;
+
+    std::atomic<float>* fattack  = nullptr;
+    std::atomic<float>* fdecay   = nullptr;
+    std::atomic<float>* fsustain = nullptr;
+    std::atomic<float>* frelease = nullptr;
+
     std::shared_ptr<const SamplerData> data = nullptr;
     std::atomic<float>* dispPlayhead01 = nullptr;
+    FilterDisplayState* dispFilter     = nullptr;
 };
 
 class SamplerVoiceEngine
@@ -368,8 +524,8 @@ public:
         if (sr > 0.0)
         {
             hostSr = sr;
-            attackInc   = (float) (1.0 / (0.003 * hostSr));
-            releaseCoef = (float) std::exp (std::log (0.0001) / (0.025 * hostSr));
+            ampEnv.setSampleRate (sr);
+            filtEnv.setSampleRate (sr);
         }
     }
 
@@ -379,27 +535,31 @@ public:
     {
         if (data == nullptr || data->numSamples < 8)
         {
-            active = false;
+            reset();
             return;
         }
 
         baseNote = midiNote;
         velGain = velocity * 0.45f;
         active = true;
-        releasing = false;
-        envLevel = 0.0f;
+        svf.reset();
 
-        const double start01 = (p.start != nullptr) ? (double) p.start->load() : 0.0;
+        ampEnv.setParameters (p.attack->load(), p.decay->load(), p.sustain->load(), p.release->load());
+        filtEnv.setParameters (p.fattack->load(), p.fdecay->load(), p.fsustain->load(), p.frelease->load());
+        ampEnv.noteOn();
+        filtEnv.noteOn();
+
+        const double start01  = (p.start != nullptr)     ? (double) p.start->load() : 0.0;
         const double lStart01 = (p.loopStart != nullptr) ? (double) p.loopStart->load() : 0.0;
-        const double lEnd01   = (p.loopEnd != nullptr)   ? (double) p.loopEnd->load()   : 1.0;
-        const int dir         = (p.dirMode != nullptr)   ? (int) p.dirMode->load()      : 0;
+        const double lEnd01   = (p.loopEnd != nullptr)   ? (double) p.loopEnd->load() : 1.0;
+        const int dir         = (p.dirMode != nullptr)   ? (int) p.dirMode->load() : 0;
         const bool isLoop     = (p.loopOn != nullptr)    && (p.loopOn->load() > 0.5f);
 
         const double maxIdx = (double) (data->numSamples - 1);
         const double sIdx = std::clamp (start01, 0.0, 0.98) * maxIdx;
         const double eIdx = isLoop ? (std::clamp (std::max (lEnd01, lStart01 + 0.01), 0.01, 1.0) * maxIdx) : maxIdx;
 
-        if (dir == 1) // BWD
+        if (dir == 1)
         {
             pos = eIdx;
             movingForward = false;
@@ -418,29 +578,35 @@ public:
 
         const bool oneShot = (p.oneShot != nullptr) && (p.oneShot->load() > 0.5f);
         if (oneShot && allowTailOff)
-            return; // En modo 1-Shot continua hasta el final del sample
+            return;
 
         if (allowTailOff)
-            releasing = true;
+        {
+            ampEnv.noteOff();
+            filtEnv.noteOff();
+        }
         else
+        {
             reset();
+        }
     }
 
     void reset()
     {
         active = false;
-        releasing = false;
-        envLevel = 0.0f;
+        ampEnv.reset();
+        filtEnv.reset();
+        svf.reset();
     }
 
-    bool isActive() const noexcept { return active; }
+    bool isActive() const noexcept { return active && ampEnv.isActive(); }
 
     void renderChunk (const SamplerParams& p, juce::AudioBuffer<float>& out,
-                      int startPos, int chunk, bool publishPlayhead) noexcept
+                      int startPos, int chunk, bool publishDisplays) noexcept
     {
-        if (! active || data == nullptr || data->numSamples < 8)
+        if (! isActive() || data == nullptr || data->numSamples < 8)
         {
-            active = false;
+            reset();
             return;
         }
 
@@ -451,13 +617,21 @@ public:
             return;
         }
 
-        const float vol      = (p.vol != nullptr) ? p.vol->load (std::memory_order_relaxed) : 0.8f;
-        const double oct     = (p.oct != nullptr) ? (double) p.oct->load() : 0.0;
-        const double semi    = (p.semi != nullptr) ? (double) p.semi->load() : 0.0;
-        const double fine    = (p.fine != nullptr) ? (double) p.fine->load() : 0.0;
-        const int dir        = (p.dirMode != nullptr) ? (int) p.dirMode->load() : 0;
-        const bool loopOn    = (p.loopOn != nullptr) && (p.loopOn->load() > 0.5f);
-        const bool oneShot   = (p.oneShot != nullptr) && (p.oneShot->load() > 0.5f);
+        ampEnv.setParameters (p.attack->load(), p.decay->load(), p.sustain->load(), p.release->load());
+        filtEnv.setParameters (p.fattack->load(), p.fdecay->load(), p.fsustain->load(), p.frelease->load());
+
+        const float vol      = p.vol->load (std::memory_order_relaxed);
+        const double oct     = (double) p.oct->load();
+        const double semi    = (double) p.semi->load();
+        const double fine    = (double) p.fine->load();
+        const int dir        = (int) p.dirMode->load();
+        const bool loopOn    = p.loopOn->load() > 0.5f;
+        const bool oneShot   = p.oneShot->load() > 0.5f;
+
+        const int ftype      = (int) p.ftype->load();
+        const double cutBase = (double) p.cutoff->load();
+        const double reso    = (double) p.resonance->load();
+        const double envAmt  = (double) p.envamt->load();
 
         const double maxIdx = (double) (data->numSamples - 1);
         const double sIdx   = std::clamp ((double) p.start->load(), 0.0, 0.98) * maxIdx;
@@ -476,18 +650,26 @@ public:
 
         for (int i = 0; i < chunk; ++i)
         {
-            if (releasing)
+            const float env  = ampEnv.getNextSample();
+            const float fenv = filtEnv.getNextSample();
+            if (! ampEnv.isActive())
             {
-                envLevel *= releaseCoef;
-                if (envLevel <= 0.0001f)
-                {
-                    reset();
-                    break;
-                }
+                reset();
+                break;
             }
-            else if (envLevel < 1.0f)
+
+            if (i == 0)
             {
-                envLevel = std::min (1.0f, envLevel + attackInc);
+                const double mod = std::pow (2.0, envAmt * 7.0 * (double) fenv);
+                const double fc = std::clamp (cutBase * mod, 20.0, 0.45 * hostSr);
+                svf.setCoeffs (fc, reso, hostSr);
+
+                if (publishDisplays && p.dispFilter != nullptr)
+                {
+                    p.dispFilter->cutoff.store ((float) fc, std::memory_order_relaxed);
+                    p.dispFilter->reso.store ((float) reso, std::memory_order_relaxed);
+                    p.dispFilter->writes.fetch_add (1, std::memory_order_relaxed);
+                }
             }
 
             const int i0 = std::clamp ((int) pos, 0, data->numSamples - 1);
@@ -497,13 +679,15 @@ public:
             const float sL = src0[i0] + (src0[i1] - src0[i0]) * fr;
             const float sR = src1[i0] + (src1[i1] - src1[i0]) * fr;
 
-            const float g = envLevel * velGain * vol;
-            outL[startPos + i] += sL * g;
-            if (outR != nullptr)
-                outR[startPos + i] += sR * g;
+            const float fL = (float) svf.processChannel ((double) sL, ftype, svf.sL1, svf.sL2);
+            const float fR = (float) svf.processChannel ((double) sR, ftype, svf.sR1, svf.sR2);
 
-            // Avanzar cabezal segun modo (FWD, BWD, PING-PONG, LOOP, 1-SHOT)
-            if (dir == 1) // BWD
+            const float g = env * velGain * vol;
+            outL[startPos + i] += fL * g;
+            if (outR != nullptr)
+                outR[startPos + i] += fR * g;
+
+            if (dir == 1)
             {
                 pos -= inc;
                 if (loopOn && ! oneShot)
@@ -517,7 +701,7 @@ public:
                     break;
                 }
             }
-            else if (dir == 2) // PING-PONG
+            else if (dir == 2)
             {
                 const double boundMin = (loopOn && ! oneShot) ? lStart : sIdx;
                 const double boundMax = (loopOn && ! oneShot) ? lEnd   : maxIdx;
@@ -549,7 +733,7 @@ public:
                     }
                 }
             }
-            else // FWD
+            else
             {
                 pos += inc;
                 if (loopOn && ! oneShot)
@@ -565,7 +749,7 @@ public:
             }
         }
 
-        if (publishPlayhead && p.dispPlayhead01 != nullptr)
+        if (publishDisplays && p.dispPlayhead01 != nullptr)
             p.dispPlayhead01->store (active ? (float) (pos / maxIdx) : -1.0f, std::memory_order_relaxed);
     }
 
@@ -575,10 +759,8 @@ private:
     double pos = 0.0;
     int baseNote = 60;
     float velGain = 0.0f;
-    float envLevel = 0.0f;
-    float attackInc = 0.01f;
-    float releaseCoef = 0.99f;
+    ns_dsp::Env ampEnv, filtEnv;
+    ns_dsp::SvfFilter svf;
     bool active = false;
-    bool releasing = false;
     bool movingForward = true;
 };
