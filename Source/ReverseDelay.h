@@ -49,7 +49,8 @@ public:
         const float feedback = std::clamp (p.feedback, 0.0f, DelayDsp::kMaxFeedback);
         const float smooth   = std::clamp (p.reverseSmoothness, 0.0f, 1.0f);
         const float mix      = std::clamp (p.reverseMix, 0.0f, 1.0f);
-        const float step     = p.reverseOctaveUp ? 2.0f : 1.0f;
+        const float pitchSt  = std::round (std::clamp (p.reversePitchSemitones, -12.0f, 12.0f));
+        const float step     = std::exp2 (pitchSt / 12.0f);
 
         const float ms[2] = { DelayTimeCalculator::clampMs (p.timeMsL), DelayTimeCalculator::clampMs (p.timeMsR) };
 
@@ -110,7 +111,6 @@ public:
                 Channel& ch = channels[c];
                 const double t = (double) std::max (ch.timeSm.getNextValue(), 32.0f);
 
-                // Grabamos la entrada limpia en el buffer de lectura inversa
                 ch.buffer.write (in[c]);
 
                 ch.cycle += 1.0 / t;
@@ -133,7 +133,6 @@ public:
                         h.active = false;
                 }
 
-                // El feedback repite el audio ya invertido hacia delante, asi todas las colas siguen en Reverse
                 const float fbEcho = ch.fbReader.process (ch.fbBuffer, (float) t);
                 const float reverseTotal = reverseDry + fbEcho * fb;
                 ch.fbBuffer.write (DelayDsp::softLimit (reverseTotal));
