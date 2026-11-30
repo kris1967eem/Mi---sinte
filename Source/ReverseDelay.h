@@ -3,22 +3,6 @@
 #include "DelayDspExtras.h"
 #include "IDelayAlgorithm.h"
 
-// ============================================================================
-//  ReverseDelay
-//  Delay inverso con DOBLE cabezal de lectura por canal.
-//
-//  Cada 'Delay Time' (T) arranca un segmento nuevo: un cabezal que lee HACIA ATRAS desde lo ultimo
-//  grabado (la inversa de los ultimos T de audio). Los segmentos duran T + X y se solapan X con el
-//  siguiente; los dos cabezales se alternan. En los cruces se aplica una ventana Hann (medio coseno
-//  de subida y de bajada), asi que la suma de ambos cabezales es exactamente 1.
-//    - Crossfade Smoothness: X entre ~2 ms (0) y T/2 (1).
-//    - Forward/Reverse Mix: 0 = solo delay normal, 1 = solo inverso (mezcla lineal: ganancia <= 1).
-//    - Octave Up: los cabezales leen a 2x (una octava arriba). Cambia con suavizado de 30 ms.
-//  El tiempo del camino directo usa el lector dual-tap (sin Doppler). El tiempo del inverso se suaviza
-//  (solo cambia el ritmo de los segmentos, nunca el tono).
-//  Memoria: con Octave Up y T = 5 s la lectura llega a 4.5 x T de antiguedad, por eso el buffer
-//  reserva 23 s por canal.
-// ============================================================================
 class ReverseDelay final : public IDelayAlgorithm
 {
 public:
@@ -27,10 +11,13 @@ public:
         sampleRate = newSampleRate;
 
         const int capacity = (int) std::ceil (sampleRate * 23.0);
+        const int fbCapacity = (int) std::ceil (sampleRate * 6.0);
         for (auto& ch : channels)
         {
             ch.buffer.prepare (capacity);
+            ch.fbBuffer.prepare (fbCapacity);
             ch.forward.prepare (sampleRate, 25.0f);
+            ch.fbReader.prepare (sampleRate, 25.0f);
             ch.timeSm.reset (sampleRate, 0.05);
         }
 
@@ -47,10 +34,11 @@ public:
         for (auto& ch : channels)
         {
             ch.buffer.reset();
+            ch.fbBuffer.reset();
             ch.heads[0] = Head();
             ch.heads[1] = Head();
             ch.nextHead = 0;
-            ch.cycle = 1.0;     // arranca un segmento en la primera muestra
+            ch.cycle = 1.0;
         }
 
         snapPending = true;
@@ -73,6 +61,7 @@ public:
             {
                 channels[c].timeSm.setCurrentAndTargetValue (channels[c].targetDelay);
                 channels[c].forward.reset (channels[c].buffer, channels[c].targetDelay);
+                channels[c].fbReader.reset (channels[c].fbBuffer, channels[c].targetDelay);
             }
             else
             {
@@ -121,7 +110,9 @@ public:
                 Channel& ch = channels[c];
                 const double t = (double) std::max (ch.timeSm.getNextValue(), 32.0f);
 
-                // Reloj de segmentos: un segmento nuevo cada T muestras
+                // Grabamos la entrada limpia en el buffer de lectura inversa
+                ch.buffer.write (in[c]);
+
                 ch.cycle += 1.0 / t;
                 if (ch.cycle >= 1.0)
                 {
@@ -129,27 +120,26 @@ public:
                     startHead (ch, t, smooth);
                 }
 
-                // Camino inverso: suma de los dos cabezales con su ventana
-                float reverse = 0.0f;
+                float reverseDry = 0.0f;
                 for (auto& h : ch.heads)
                 {
                     if (! h.active)
                         continue;
 
-                    reverse += ch.buffer.readAbsolute (h.position) * windowGain (h);
+                    reverseDry += ch.buffer.readAbsolute (h.position) * windowGain (h);
                     h.position -= step;
                     h.elapsed += 1.0;
                     if (h.elapsed >= h.length)
                         h.active = false;
                 }
 
-                // Camino directo
+                // El feedback repite el audio ya invertido hacia delante, asi todas las colas siguen en Reverse
+                const float fbEcho = ch.fbReader.process (ch.fbBuffer, (float) t);
+                const float reverseTotal = reverseDry + fbEcho * fb;
+                ch.fbBuffer.write (DelayDsp::softLimit (reverseTotal));
+
                 const float forward = ch.forward.process (ch.buffer, ch.targetDelay);
-
-                const float out = forward + (reverse - forward) * mix;
-                wet[c][i] = out;
-
-                ch.buffer.write (in[c] + DelayDsp::softLimit (out) * fb);
+                wet[c][i] = forward + (reverseTotal - forward) * mix;
             }
         }
     }
@@ -162,16 +152,18 @@ private:
     struct Head
     {
         bool active = false;
-        double position = 0.0;   // indice absoluto de lectura
-        double elapsed = 0.0;    // muestras transcurridas desde el inicio del segmento
-        double length = 0.0;     // duracion total del segmento: T + X
-        double fade = 1.0;       // X: duracion de cada flanco
+        double position = 0.0;
+        double elapsed = 0.0;
+        double length = 0.0;
+        double fade = 1.0;
     };
 
     struct Channel
     {
         CircularDelayBuffer buffer;
+        CircularDelayBuffer fbBuffer;
         DualTapThiranReader forward;
+        DualTapThiranReader fbReader;
         Smoothed timeSm;
         Head heads[2];
         int nextHead = 0;
@@ -194,7 +186,6 @@ private:
         h.fade = x;
     }
 
-    // Ventana Hann en los flancos (medio coseno de subida y de bajada), 1 en el centro
     static float windowGain (const Head& h) noexcept
     {
         if (h.elapsed < h.fade)
