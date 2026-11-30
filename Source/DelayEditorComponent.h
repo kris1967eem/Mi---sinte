@@ -7,10 +7,6 @@
 
 #include "DelayParameters.h"
 
-// ============================================================================
-//  DelayEditorComponent
-//  Interfaz del modulo Delay, pensada para la pestana EFFECTS del plugin.
-// ============================================================================
 namespace DelayUI
 {
     inline const juce::Colour kAmber  { 0xffe9b44c };
@@ -19,7 +15,6 @@ namespace DelayUI
     inline const juce::Colour kGreen  { 0xff8be04e };
     inline const juce::Colour kPink   { 0xffe0679f };
 
-    // Formato del texto de cada knob
     enum class Fmt { Ms, SignedMs, Hz, Percent, BipolarPercent, Semitones, PerSecond };
 
     inline juce::String formatValue (Fmt f, double v)
@@ -148,16 +143,16 @@ namespace DelayUI
         float scale() const noexcept { return (float) getWidth() / (float) kDesignW; }
     };
 
-    // ---- 1. Simple: Stereo Offset, Width, High-Cut, Low-Cut ------------------
+    // ---- 1. Simple ----
     class SimpleDelayPanel final : public DelayPanel
     {
     public:
         explicit SimpleDelayPanel (juce::AudioProcessorValueTreeState& apvts)
         {
-            offset .setup (*this, apvts, "OFFSET",        DelayParams::kSimpleOffset, kAmber, Fmt::SignedMs);
-            width  .setup (*this, apvts, "WIDTH",         DelayParams::kSimpleWidth,  kAmber, Fmt::Percent);
-            highCut.setup (*this, apvts, "HIGH-CUT",      DelayParams::kSimpleHiCut,  kOrange, Fmt::Hz);
-            lowCut .setup (*this, apvts, "LOW-CUT",       DelayParams::kSimpleLoCut,  kOrange, Fmt::Hz);
+            offset .setup (*this, apvts, "OFFSET",   DelayParams::kSimpleOffset, kAmber, Fmt::SignedMs);
+            width  .setup (*this, apvts, "WIDTH",    DelayParams::kSimpleWidth,  kAmber, Fmt::Percent);
+            highCut.setup (*this, apvts, "HIGH-CUT", DelayParams::kSimpleHiCut,  kOrange, Fmt::Hz);
+            lowCut .setup (*this, apvts, "LOW-CUT",  DelayParams::kSimpleLoCut,  kOrange, Fmt::Hz);
         }
 
         void resized() override
@@ -173,7 +168,7 @@ namespace DelayUI
         DelayKnob offset, width, highCut, lowCut;
     };
 
-    // ---- 2. Ping-Pong: Cross-Feedback, Pan Spread, Input Mono Sum ------------
+    // ---- 2. Ping-Pong ----
     class PingPongDelayPanel final : public DelayPanel
     {
     public:
@@ -203,7 +198,7 @@ namespace DelayUI
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> monoSumA;
     };
 
-    // ---- 3. Tape: Drive, Wow & Flutter, Tape Age -----------------------------
+    // ---- 3. Tape ----
     class TapeDelayPanel final : public DelayPanel
     {
     public:
@@ -226,7 +221,7 @@ namespace DelayUI
         DelayKnob drive, wow, age;
     };
 
-    // ---- 4. Filter: Cutoff, Resonance, Filter Mode (LP/BP/HP), LFO Mod Depth -
+    // ---- 4. Filter ----
     class FilterDelayPanel final : public DelayPanel
     {
     public:
@@ -268,37 +263,30 @@ namespace DelayUI
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> modeBoxA;
     };
 
-    // ---- 5. Reverse: Crossfade Smoothness, Forward/Reverse Mix, Octave Up ----
+    // ---- 5. Reverse: Crossfade Smoothness, Fwd/Rev Mix, Pitch (-12..+12 st) -
     class ReverseDelayPanel final : public DelayPanel
     {
     public:
         explicit ReverseDelayPanel (juce::AudioProcessorValueTreeState& apvts)
         {
-            smooth.setup (*this, apvts, "SMOOTHNESS",  DelayParams::kReverseSmooth, kGreen, Fmt::Percent);
-            mix   .setup (*this, apvts, "FWD / REV",   DelayParams::kReverseMix,    kGreen, Fmt::BipolarPercent);
-
-            setupToggleButton (*this, octaveUp, "OCTAVE UP");
-            octaveUpA = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
-                apvts, DelayParams::kReverseOctave, octaveUp);
+            smooth.setup (*this, apvts, "SMOOTHNESS", DelayParams::kReverseSmooth, kGreen, Fmt::Percent);
+            mix   .setup (*this, apvts, "FWD / REV",  DelayParams::kReverseMix,    kGreen, Fmt::BipolarPercent);
+            pitch .setup (*this, apvts, "PITCH",      DelayParams::kReversePitch,  kGreen, Fmt::Semitones);
         }
 
         void resized() override
         {
             const float s = scale();
-            auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
-
             smooth.place (15,  0, 100, kDialH, s);
             mix   .place (125, 0, kKnobW, kDialH, s);
-            octaveUp.setBounds (S (232), S (52), S (96), S (26));
+            pitch .place (215, 0, kKnobW, kDialH, s);
         }
 
     private:
-        DelayKnob smooth, mix;
-        juce::TextButton octaveUp;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> octaveUpA;
+        DelayKnob smooth, mix, pitch;
     };
 
-    // ---- 6. Granular: Grain Size, Density, Pitch Shift, Spray ----------------
+    // ---- 6. Granular ----
     class GranularDelayPanel final : public DelayPanel
     {
     public:
@@ -324,7 +312,6 @@ namespace DelayUI
     };
 }
 
-// ============================================================================
 class DelayEditorComponent final : public juce::Component, private juce::Timer
 {
 public:
