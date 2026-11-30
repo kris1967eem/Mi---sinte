@@ -5,8 +5,8 @@
 
 namespace diffrakt
 {
-    inline constexpr int kNumLayers = 2;       // 0 = Capa A, 1 = Capa B
-    inline constexpr int kNumOscKinds = 4;     // 0 = VA, 1 = WT, 2 = FM, 3 = GRA
+    inline constexpr int kNumLayers = 2;
+    inline constexpr int kNumOscKinds = 4;
 
     enum OscKind
     {
@@ -46,18 +46,18 @@ namespace diffrakt
 
     inline juce::Colour layerAccent (int layer)
     {
-        return (layer == 0) ? juce::Colour (0xff3fd0d4) : juce::Colour (0xff9b7dff);
+        return (layer == 0) ? juce::Colour (0xff98f238) : juce::Colour (0xff9b7dff);
     }
 
     inline juce::Colour oscAccent (int osc)
     {
         switch (osc)
         {
-            case OscVA:  return juce::Colour (0xffe9843a);
-            case OscWT:  return juce::Colour (0xff3fd0d4);
+            case OscVA:  return juce::Colour (0xfff5842a);
+            case OscWT:  return juce::Colour (0xff36d8e6);
             case OscFM:  return juce::Colour (0xff8be04e);
-            case OscGRA: return juce::Colour (0xffe0679f);
-            default:     return juce::Colour (0xff3fd0d4);
+            case OscGRA: return juce::Colour (0xffe85ca8);
+            default:     return juce::Colour (0xff36d8e6);
         }
     }
 }
@@ -69,38 +69,38 @@ struct WtDisplayState
     std::atomic<int>   activeVoices { 0 };
 };
 
-// Estetica oscura y luminosa estilo DIFFRAKT
+// LookAndFeel fiel a la estetica DIFFRAKT (cristal oscuro, bordes azulados, orbes luminosos)
 class DiffraktLookAndFeel final : public juce::LookAndFeel_V4
 {
 public:
     DiffraktLookAndFeel()
     {
-        setColour (juce::PopupMenu::backgroundColourId, juce::Colour (0xff171922));
-        setColour (juce::PopupMenu::textColourId, juce::Colours::white.withAlpha (0.88f));
-        setColour (juce::PopupMenu::highlightedBackgroundColourId, juce::Colour (0xff2a4a70));
-        setColour (juce::ComboBox::backgroundColourId, juce::Colour (0xff1a1d27));
-        setColour (juce::ComboBox::outlineColourId, juce::Colour (0xff343a4d));
-        setColour (juce::ComboBox::textColourId, juce::Colours::white.withAlpha (0.88f));
-        setColour (juce::ComboBox::arrowColourId, juce::Colour (0xff78a8dc));
+        setColour (juce::PopupMenu::backgroundColourId, juce::Colour (0xff121723));
+        setColour (juce::PopupMenu::textColourId, juce::Colours::white.withAlpha (0.90f));
+        setColour (juce::PopupMenu::highlightedBackgroundColourId, juce::Colour (0xff1d66b8));
+        setColour (juce::ComboBox::backgroundColourId, juce::Colour (0xff121622));
+        setColour (juce::ComboBox::outlineColourId, juce::Colour (0xff2b476e));
+        setColour (juce::ComboBox::textColourId, juce::Colours::white.withAlpha (0.90f));
+        setColour (juce::ComboBox::arrowColourId, juce::Colour (0xff6ec6ff));
     }
 
     void drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
                            float sliderPos, float rotaryStartAngle, float rotaryEndAngle,
                            juce::Slider& slider) override
     {
-        const float r = juce::jmin ((float) width, (float) height) * 0.42f;
+        const float r = juce::jmin ((float) width, (float) height) * 0.41f;
         if (r <= 2.0f)
             return;
 
         const float cx = (float) x + (float) width * 0.5f;
         const float cy = (float) y + (float) height * 0.5f;
         const float angle = rotaryStartAngle + sliderPos * (rotaryEndAngle - rotaryStartAngle);
-        const float thick = juce::jmax (2.5f, r * 0.19f);
+        const float thick = juce::jmax (3.4f, r * 0.24f);
 
-        const auto fillCol = slider.findColour (juce::Slider::rotarySliderFillColourId);
+        const auto fillCol  = slider.findColour (juce::Slider::rotarySliderFillColourId);
         const auto trackCol = slider.findColour (juce::Slider::rotarySliderOutlineColourId);
-        const auto thumbCol = slider.findColour (juce::Slider::thumbColourId);
 
+        // Pista oscura gruesa
         juce::Path bgArc;
         bgArc.addCentredArc (cx, cy, r, r, 0.0f, rotaryStartAngle, rotaryEndAngle, true);
         g.setColour (trackCol);
@@ -110,50 +110,101 @@ public:
         {
             juce::Path valArc;
             valArc.addCentredArc (cx, cy, r, r, 0.0f, rotaryStartAngle, angle, true);
-            g.setColour (fillCol.withAlpha (0.22f));
-            g.strokePath (valArc, juce::PathStrokeType (thick * 1.9f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+            // Halo neon suave
+            g.setColour (fillCol.withAlpha (0.16f));
+            g.strokePath (valArc, juce::PathStrokeType (thick * 2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.setColour (fillCol.withAlpha (0.35f));
+            g.strokePath (valArc, juce::PathStrokeType (thick * 1.45f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             g.setColour (fillCol);
             g.strokePath (valArc, juce::PathStrokeType (thick, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
 
-        // Centro sutil oscuro y punto indicador brillante
-        const float innerR = r * 0.62f;
-        g.setColour (juce::Colour (0xff14161f));
+        // Centro biselado oscuro
+        const float innerR = r * 0.58f;
+        juce::ColourGradient centerGrad (juce::Colour (0xff1a2030), cx, cy - innerR,
+                                         juce::Colour (0xff0b0e16), cx, cy + innerR, false);
+        g.setGradientFill (centerGrad);
         g.fillEllipse (cx - innerR, cy - innerR, innerR * 2.0f, innerR * 2.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.08f));
+        g.drawEllipse (cx - innerR, cy - innerR, innerR * 2.0f, innerR * 2.0f, 0.9f);
 
-        const float dotR = juce::jmax (2.4f, thick * 0.72f);
+        // Orbe brillante en la punta del arco
+        const float dotR = juce::jmax (3.0f, thick * 0.78f);
         const float dx = cx + r * std::cos (angle - juce::MathConstants<float>::halfPi);
         const float dy = cy + r * std::sin (angle - juce::MathConstants<float>::halfPi);
-        g.setColour (thumbCol);
+        g.setColour (fillCol.withAlpha (0.38f));
+        g.fillEllipse (dx - dotR * 1.6f, dy - dotR * 1.6f, dotR * 3.2f, dotR * 3.2f);
+        g.setColour (fillCol.brighter (0.55f));
         g.fillEllipse (dx - dotR, dy - dotR, dotR * 2.0f, dotR * 2.0f);
+    }
+
+    void drawLinearSlider (juce::Graphics& g, int x, int y, int width, int height,
+                           float sliderPos, float, float,
+                           juce::Slider::SliderStyle style, juce::Slider& slider) override
+    {
+        if (style != juce::Slider::LinearHorizontal)
+        {
+            LookAndFeel_V4::drawLinearSlider (g, x, y, width, height, sliderPos, 0.0f, 0.0f, style, slider);
+            return;
+        }
+
+        const float cy = (float) y + (float) height * 0.5f;
+        const float trackH = juce::jmax (5.0f, (float) height * 0.36f);
+        const float pad = trackH * 0.8f;
+        const float tx = (float) x + pad;
+        const float tw = juce::jmax (8.0f, (float) width - pad * 2.0f);
+        const auto trackRect = juce::Rectangle<float> (tx, cy - trackH * 0.5f, tw, trackH);
+
+        const auto fillCol = slider.findColour (juce::Slider::trackColourId);
+
+        // Ranura oscura hundida
+        g.setColour (juce::Colour (0xff070910));
+        g.fillRoundedRectangle (trackRect, trackH * 0.5f);
+        g.setColour (juce::Colour (0xff23314a));
+        g.drawRoundedRectangle (trackRect, trackH * 0.5f, 0.9f);
+
+        // Orbe luminoso estilo DIFFRAKT
+        const float px = juce::jlimit (trackRect.getX(), trackRect.getRight(), sliderPos);
+        const float orbR = juce::jmax (4.8f, trackH * 0.88f);
+
+        g.setColour (fillCol.withAlpha (0.28f));
+        g.fillEllipse (px - orbR * 1.8f, cy - orbR * 1.8f, orbR * 3.6f, orbR * 3.6f);
+        g.setColour (fillCol);
+        g.fillEllipse (px - orbR, cy - orbR, orbR * 2.0f, orbR * 2.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.88f));
+        g.fillEllipse (px - orbR * 0.45f, cy - orbR * 0.45f, orbR * 0.9f, orbR * 0.9f);
     }
 
     void drawComboBox (juce::Graphics& g, int width, int height, bool,
                        int, int, int, int, juce::ComboBox& box) override
     {
         const auto bounds = juce::Rectangle<float> (0.0f, 0.0f, (float) width, (float) height).reduced (0.5f);
-        const float corner = 4.5f;
+        const float corner = 5.0f;
 
-        g.setColour (box.findColour (juce::ComboBox::backgroundColourId));
+        juce::ColourGradient bg (juce::Colour (0xff191f2e), 0.0f, 0.0f,
+                                 juce::Colour (0xff0f131d), 0.0f, (float) height, false);
+        g.setGradientFill (bg);
         g.fillRoundedRectangle (bounds, corner);
-        g.setColour (box.findColour (juce::ComboBox::outlineColourId));
+
+        g.setColour (juce::Colour (0xff2d4e78));
         g.drawRoundedRectangle (bounds, corner, 1.0f);
 
         const float ax = (float) width - 13.0f;
         const float ay = (float) height * 0.5f;
         juce::Path arrow;
         arrow.addTriangle (ax - 3.5f, ay - 2.0f, ax + 3.5f, ay - 2.0f, ax, ay + 2.8f);
-        g.setColour (box.findColour (juce::ComboBox::arrowColourId));
+        g.setColour (juce::Colours::white.withAlpha (0.78f));
         g.fillPath (arrow);
     }
 };
 
-// Boton LED redondo pequeno (gris apagado / naranja encendido)
+// Boton LED redondo con halo luminoso
 class RoundLedButton final : public juce::Button
 {
 public:
     explicit RoundLedButton (const juce::String& labelText = {},
-                             juce::Colour onCol = juce::Colour (0xffe9843a))
+                             juce::Colour onCol = juce::Colour (0xfff5842a))
         : juce::Button (labelText), activeColour (onCol)
     {
         setClickingTogglesState (true);
@@ -171,21 +222,26 @@ public:
 
         const bool on = getToggleState();
         const juce::Colour ledCol = on ? activeColour
-                                       : (isOver ? juce::Colour (0xff727888) : juce::Colour (0xff4e5362));
+                                       : (isOver ? juce::Colour (0xff6f788c) : juce::Colour (0xff495061));
 
         if (on)
         {
-            g.setColour (ledCol.withAlpha (0.30f));
-            g.fillEllipse (cx - d * 0.78f, cy - d * 0.78f, d * 1.56f, d * 1.56f);
+            g.setColour (ledCol.withAlpha (0.35f));
+            g.fillEllipse (cx - d * 0.85f, cy - d * 0.85f, d * 1.7f, d * 1.7f);
         }
 
         g.setColour (ledCol);
         g.fillEllipse (cx - d * 0.5f, cy - d * 0.5f, d, d);
+        if (on)
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.55f));
+            g.fillEllipse (cx - d * 0.22f, cy - d * 0.25f, d * 0.44f, d * 0.44f);
+        }
 
         if (hasText)
         {
             g.setColour (on ? juce::Colours::white.withAlpha (0.95f)
-                            : juce::Colours::white.withAlpha (isOver ? 0.85f : 0.60f));
+                            : juce::Colours::white.withAlpha (isOver ? 0.85f : 0.62f));
             g.setFont (juce::Font (juce::FontOptions (juce::jmax (9.0f, h * 0.56f), juce::Font::bold)));
             const int tx = juce::roundToInt (cx + d * 0.5f + 4.0f);
             g.drawText (getButtonText(), tx, 0, getWidth() - tx, getHeight(),
@@ -197,12 +253,12 @@ private:
     juce::Colour activeColour;
 };
 
-// Boton plano estilo pildora luminosa DIFFRAKT
+// Pildora luminosa estilo DIFFRAKT con halo exterior cuando esta activa
 class FlatPillButton final : public juce::Button
 {
 public:
     explicit FlatPillButton (const juce::String& text = {},
-                             juce::Colour activeCol = juce::Colour (0xff2b7de9),
+                             juce::Colour activeCol = juce::Colour (0xff1e7bf0),
                              juce::Colour activeTxt = juce::Colours::white)
         : juce::Button (text), onColour (activeCol), onTextColour (activeTxt)
     {
@@ -218,25 +274,31 @@ public:
 
     void paintButton (juce::Graphics& g, bool isOver, bool) override
     {
-        const auto r = getLocalBounds().toFloat().reduced (0.5f);
-        const float corner = juce::jmin (6.0f, r.getHeight() * 0.45f);
+        const auto r = getLocalBounds().toFloat().reduced (1.5f);
+        const float corner = juce::jmin (8.0f, r.getHeight() * 0.46f);
         const bool on = getToggleState();
 
         if (on)
         {
-            g.setColour (onColour.withAlpha (0.24f));
-            g.fillRoundedRectangle (r.expanded (1.0f), corner + 1.0f);
+            g.setColour (onColour.withAlpha (0.18f));
+            g.fillRoundedRectangle (r.expanded (2.5f), corner + 2.5f);
+            g.setColour (onColour.withAlpha (0.32f));
+            g.fillRoundedRectangle (r.expanded (1.2f), corner + 1.2f);
         }
 
-        g.setColour (on ? onColour
-                        : (isOver ? juce::Colour (0xff292d3c) : juce::Colour (0xff1d202b)));
+        juce::ColourGradient bg (
+            on ? onColour.brighter (0.18f) : (isOver ? juce::Colour (0xff23293a) : juce::Colour (0xff171b27)),
+            0.0f, r.getY(),
+            on ? onColour.darker (0.18f) : (isOver ? juce::Colour (0xff191e2c) : juce::Colour (0xff10131c)),
+            0.0f, r.getBottom(), false);
+        g.setGradientFill (bg);
         g.fillRoundedRectangle (r, corner);
 
-        g.setColour (on ? onColour.brighter (0.35f) : juce::Colour (0xff313649));
+        g.setColour (on ? onColour.brighter (0.55f) : juce::Colour (0xff2f4263));
         g.drawRoundedRectangle (r, corner, 1.0f);
 
-        g.setColour (on ? onTextColour : juce::Colours::white.withAlpha (isOver ? 0.90f : 0.65f));
-        g.setFont (juce::Font (juce::FontOptions (juce::jmax (9.0f, r.getHeight() * 0.52f), juce::Font::bold)));
+        g.setColour (on ? onTextColour : juce::Colours::white.withAlpha (isOver ? 0.92f : 0.68f));
+        g.setFont (juce::Font (juce::FontOptions (juce::jmax (9.0f, r.getHeight() * 0.50f), juce::Font::bold)));
         g.drawText (getButtonText(), getLocalBounds(), juce::Justification::centred);
     }
 
