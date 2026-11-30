@@ -58,7 +58,7 @@ private:
     void layoutLfo (LfoUI& u, int index, float s);
 
     void selectLayer (int layer);
-    void selectOscKind (int oscKind); // 0..3 = VA/WT/FM/GRA, 4 = N/S
+    void selectOscKind (int oscKind);
     void rebindActiveUnit();
     void showPage (int page);
     void applyEnabledStates();
@@ -72,19 +72,19 @@ private:
     MiSinteProcessor& proc;
     DiffraktLookAndFeel lookAndFeel;
     int currentPage = 0;
-    int activeLayer = 0;     // 0 = A, 1 = B
-    int activeOscTab = 0;    // 0 = VA, 1 = WT, 2 = FM, 3 = GRA, 4 = N/S
+    int activeLayer = 0;
+    int activeOscTab = 0;
     std::vector<juce::Component*> pages[7];
     std::unique_ptr<juce::FileChooser> chooser;
 
-    // --- Cabecera DIFFRAKT ---
-    FlatPillButton layerABtn { "A", juce::Colour (0xff8be04e), juce::Colour (0xff0e1808) };
+    // --- Cabecera DIFFRAKT (VOICES A/B, 2x2 SAVE/INIT/UNDO/REDO, Preset, Settings) ---
+    FlatPillButton layerABtn { "A", juce::Colour (0xff89eb36), juce::Colour (0xff0e1a06) };
     FlatPillButton layerBBtn { "B", juce::Colour (0xff9b7dff), juce::Colour (0xff120c20) };
     FlatPillButton saveBtn   { "SAVE" }, initBtn { "INIT" }, undoBtn { "UNDO" }, redoBtn { "REDO" };
     FlatPillButton prevPresetBtn { "<" }, nextPresetBtn { ">" };
     FlatPillButton settingsBtn { "SET" };
 
-    // --- Pestanas principales ---
+    // --- Pestanas principales + Slider global OUTPUT ---
     FlatPillButton pageOscBtn    { "OSC" };
     FlatPillButton pageLfoBtn    { "LFOs" };
     FlatPillButton pageFxBtn     { "EFFECTS" };
@@ -92,30 +92,33 @@ private:
     FlatPillButton pageMatrixBtn { "MATRIX" };
     FlatPillButton pageArpBtn    { "ARPs" };
 
+    juce::Slider outputVolSlider;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> outputVolAttach;
+
     // --- Selector de generadores + LEDs ON/OFF ---
     RoundLedButton oscLedBtn[diffrakt::kNumOscKinds] {
-        RoundLedButton ("", juce::Colour (0xffe9843a)),
-        RoundLedButton ("", juce::Colour (0xffe9843a)),
-        RoundLedButton ("", juce::Colour (0xffe9843a)),
-        RoundLedButton ("", juce::Colour (0xffe9843a))
+        RoundLedButton ("", juce::Colour (0xfff5842a)),
+        RoundLedButton ("", juce::Colour (0xfff5842a)),
+        RoundLedButton ("", juce::Colour (0xfff5842a)),
+        RoundLedButton ("", juce::Colour (0xfff5842a))
     };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> oscOnAttach[diffrakt::kNumOscKinds];
 
-    FlatPillButton oscVaBtn  { "VA",  juce::Colour (0xffe9843a), juce::Colour (0xff1a1208) };
-    FlatPillButton oscWtBtn  { "WT",  juce::Colour (0xff3fd0d4), juce::Colour (0xff0c181a) };
+    FlatPillButton oscVaBtn  { "VA",  juce::Colour (0xfff5842a), juce::Colour (0xff1a1006) };
+    FlatPillButton oscWtBtn  { "WT",  juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
     FlatPillButton oscFmBtn  { "FM",  juce::Colour (0xff8be04e), juce::Colour (0xff0d1808) };
-    FlatPillButton oscGraBtn { "GRA", juce::Colour (0xffe0679f), juce::Colour (0xff1c0c14) };
+    FlatPillButton oscGraBtn { "GRA", juce::Colour (0xffe85ca8), juce::Colour (0xff1c0c14) };
     FlatPillButton oscNsBtn  { "N/S", juce::Colour (0xffe9b44c), juce::Colour (0xff1a1408) };
 
-    // --- Pagina OSC: visor, volumen y controles especificos ---
+    // --- Pagina OSC ---
     WaveformDisplay waveDisplay;
     FilterResponseDisplay filterDisplay;
     juce::Slider oscVolSlider;
     juce::Label oscVolLabel;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> oscVolAttach;
 
-    FlatPillButton syncBtn  { "SYNC",  juce::Colour (0xffe9843a), juce::Colour (0xff1a1208) };
-    FlatPillButton resetBtn { "RESET", juce::Colour (0xffe9843a), juce::Colour (0xff1a1208) };
+    FlatPillButton syncBtn  { "SYNC",  juce::Colour (0xfff5842a), juce::Colour (0xff1a1006) };
+    FlatPillButton resetBtn { "RESET", juce::Colour (0xfff5842a), juce::Colour (0xff1a1006) };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> syncA, resetA;
     Knob pulseWidth, syncFreq;
 
@@ -124,9 +127,9 @@ private:
 
     // Controles Wavetable
     Knob wtPos, wtInterp, wtWarpAmt;
-    FlatPillButton wtWarpModeBtn { "OFF",  juce::Colour (0xff3fd0d4), juce::Colour (0xff10181a) };
-    FlatPillButton wtMorphBtn    { "SPEC", juce::Colour (0xff3fd0d4), juce::Colour (0xff10181a) };
-    FlatPillButton wtHqBtn       { "HQ",   juce::Colour (0xff3fd0d4), juce::Colour (0xff10181a) };
+    FlatPillButton wtWarpModeBtn { "OFF",  juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
+    FlatPillButton wtMorphBtn    { "SPEC", juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
+    FlatPillButton wtHqBtn       { "HQ",   juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
     RoundLedButton wtOneShotBtn  { "1-SHOT" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> wtOneShotAttach, wtHqAttach;
     juce::RangedAudioParameter* wtMorphParam = nullptr;
@@ -145,9 +148,8 @@ private:
     Knob cutoff, reso, envAmt, fAttack, fDecay, fSustain, fRelease;
     Knob attack, decay, sustain, release;
 
-    // Bloque central inferior: Output & Polifonia
-    Knob volume;
-    RoundLedButton softClipBtn { "LIMITER" };
+    // Bloque central inferior: Voices & Master
+    RoundLedButton softClipBtn { "LIMITER", juce::Colour (0xff89eb36) };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> softClipAttach;
     juce::ComboBox polyBox;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> polyAttach;
