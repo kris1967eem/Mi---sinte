@@ -6,6 +6,7 @@
 
 #include "DelayModule.h"
 #include "EffectModule.h"
+#include "ReverbModule.h"
 
 // ============================================================================
 //  EffectChain
@@ -27,6 +28,7 @@ public:
     explicit EffectChain (juce::AudioProcessorValueTreeState& apvts)
     {
         modules[(size_t) EffectId::Delay] = std::make_unique<DelayModule> (apvts);
+        modules[(size_t) EffectId::Reverb] = std::make_unique<ReverbModule> (apvts);
         orderPacked.store (EffectOrderUtil::pack (EffectOrderUtil::getDefault()));
     }
 

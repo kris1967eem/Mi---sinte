@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include "DelayParameters.h"
+#include "ReverbParameters.h"
 #include "EffectModule.h"
 
 namespace EffectParams
@@ -25,19 +26,32 @@ namespace EffectParams
         return ids;
     }
 
+    inline juce::StringArray getReverbIds()
+    {
+        juce::StringArray ids;
+        for (auto* id : { ReverbParams::kOn, ReverbParams::kAlgo, ReverbParams::kPreDelay, ReverbParams::kDecay,
+                          ReverbParams::kDamping, ReverbParams::kDiffusion, ReverbParams::kWidth, ReverbParams::kMix,
+                          ReverbParams::kOutput, ReverbParams::kGateThreshold, ReverbParams::kGateHold,
+                          ReverbParams::kGateRelease, ReverbParams::kShimSize, ReverbParams::kShimPitch,
+                          ReverbParams::kShimCutoff, ReverbParams::kShimReso, ReverbParams::kCloudsSize,
+                          ReverbParams::kCloudsSpace, ReverbParams::kCloudsEarly, ReverbParams::kCloudsLush })
+            ids.add (id);
+        return ids;
+    }
+
     inline juce::StringArray getParameterIds (EffectId effect)
     {
         switch (effect)
         {
             case EffectId::Delay:       return getDelayIds();
+            case EffectId::Reverb:      return getReverbIds();
             case EffectId::Distortion:
             case EffectId::Equalizer:
             case EffectId::Chorus:
             case EffectId::Phaser:
             case EffectId::Flanger:
             case EffectId::RingMod:
-            case EffectId::Reverb:
-            case EffectId::Compressor:  break;
+            case EffectId::Compressor:  break;   // aun no implementados: sin parametros
         }
 
         return {};

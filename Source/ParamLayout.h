@@ -2,6 +2,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "DiffraktParams.h"
 #include "DelayParameters.h"
+#include "ReverbParameters.h"
 #include "SynthVoice.h"
 
 namespace diffrakt_layout
@@ -153,6 +154,9 @@ namespace diffrakt_layout
 
         // 6. Delay
         DelayParams::addDelayParameters (layout);
+
+        // 7. Reverb
+        ReverbParams::addReverbParameters (layout);
 
         return layout;
     }

@@ -10,6 +10,7 @@
 #include "EffectChain.h"
 #include "EffectChainPresets.h"
 #include "EffectModule.h"
+#include "ReverbEditorComponent.h"
 
 // ============================================================================
 //  EffectsPage
@@ -20,7 +21,7 @@
 //      Cada ficha muestra nombre, indicador ON y, si esta implementada, su interruptor y su
 //      control principal. Las no implementadas se ven en gris y sin controles: la senal pasa por ellas
 //      sin cambios y quedan reservadas en la cadena.
-//    - Debajo, el editor completo del modulo seleccionado (hoy el Delay).
+//    - Debajo, el editor completo del modulo seleccionado (hoy el Delay y la Reverb).
 //  Espacio de diseno: 1000 x 478 px (se escala segun el ancho real).
 // ============================================================================
 namespace EffectsUI
@@ -189,7 +190,7 @@ public:
     static constexpr int kDesignH = 478;
 
     EffectsPage (juce::AudioProcessorValueTreeState& apvts, EffectChain& chainToUse)
-        : chain (chainToUse), presets (apvts, chainToUse), delayEditor (apvts)
+        : chain (chainToUse), presets (apvts, chainToUse), delayEditor (apvts), reverbEditor (apvts)
     {
         for (int i = 0; i < kNumEffects; ++i)
         {
@@ -206,6 +207,7 @@ public:
 
         // Controles principales de las fichas implementadas
         tiles[(size_t) EffectId::Delay]->setupControls (apvts, DelayParams::kOn, DelayParams::kMix, "MIX");
+        tiles[(size_t) EffectId::Reverb]->setupControls (apvts, ReverbParams::kOn, ReverbParams::kMix, "MIX");
 
         // ---- Barra de presets de cadena ----
         presetBox.onChange = [this] { presetChosen(); };
@@ -224,6 +226,7 @@ public:
         refreshPresetList();
 
         addAndMakeVisible (delayEditor);
+        addChildComponent (reverbEditor);
 
         notImplementedLabel.setJustificationType (juce::Justification::centred);
         notImplementedLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.55f));
@@ -282,6 +285,7 @@ public:
         layoutTiles();
 
         delayEditor.setBounds (0, S (kDetailY), S ((float) DelayEditorComponent::kDesignW), S ((float) DelayEditorComponent::kDesignH));
+        reverbEditor.setBounds (0, S (kDetailY), S ((float) ReverbEditorComponent::kDesignW), S ((float) ReverbEditorComponent::kDesignH));
         notImplementedLabel.setFont (juce::Font (juce::FontOptions (15.0f * s)));
         notImplementedLabel.setBounds (S (kMarginX), S (kDetailY + 20.0f), S (kDesignW - 2.0f * kMarginX), S (60.0f));
     }
@@ -341,8 +345,8 @@ private:
         for (auto& t : tiles)
             t->setSelected (t->getId() == id);
 
-        const bool isDelay = (id == EffectId::Delay);
-        delayEditor.setVisible (isDelay);
+        delayEditor.setVisible (id == EffectId::Delay);
+        reverbEditor.setVisible (id == EffectId::Reverb);
 
         const bool unimplemented = ! chain.isImplemented (id);
         notImplementedLabel.setVisible (unimplemented);
@@ -658,6 +662,7 @@ private:
     EffectChainPresets presets;
     std::array<std::unique_ptr<EffectTile>, (size_t) kNumEffects> tiles;
     DelayEditorComponent delayEditor;
+    ReverbEditorComponent reverbEditor;
     juce::Label notImplementedLabel, statusLabel;
 
     juce::ComboBox presetBox;
