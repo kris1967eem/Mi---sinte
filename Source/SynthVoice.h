@@ -745,7 +745,7 @@ private:
                 case kDestWtWarp:   wtWarpMod += v * c.amt; break;
                 default:
                     if (c.dest >= kDestLfoRate && c.dest < kDestLfoRate + kNumLfos)
-                        rateNew[c.dest - kDestLfoRate] += v * c.amt * 3.0;
+                        rateNew[c.dest - kLfoDestFirstRate] += v * c.amt * 3.0;
                     break;
             }
         }
