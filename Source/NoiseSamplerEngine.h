@@ -7,9 +7,9 @@
 #include <cstdint>
 #include <memory>
 #include <vector>
+#include "CreativeFilter.h"
 #include "FilterResponseDisplay.h"
 
-// Envolvente y Filtro SVF ligeros compartidos por Noise y Sampler
 namespace ns_dsp
 {
     class Env
@@ -82,46 +82,8 @@ namespace ns_dsp
         float attack = 0.01f, decay = 0.3f, sustain = 0.7f, release = 0.3f;
         float attackInc = 0.01f, decayCoef = 0.99f, releaseCoef = 0.99f, sustainSmooth = 0.01f;
     };
-
-    struct SvfFilter
-    {
-        void reset() noexcept { sL1 = sL2 = sR1 = sR2 = 0.0; }
-
-        void setCoeffs (double fc, double reso01, double sr) noexcept
-        {
-            const double r = std::clamp (reso01, 0.0, 1.0);
-            k = 1.0 / (0.5 * std::pow (40.0, r));
-            const double fLim = std::clamp (fc, 20.0, 0.45 * sr);
-            g = std::tan (3.14159265358979323846 * fLim / sr);
-            h = 1.0 / (1.0 + g * (g + k));
-        }
-
-        double processChannel (double x, int type, double& st1, double& st2) const noexcept
-        {
-            const double hp = (x - (k + g) * st1 - st2) * h;
-            const double bp = g * hp + st1;
-            const double lp = g * bp + st2;
-            st1 = g * hp + bp;
-            st2 = g * bp + lp;
-
-            switch (type)
-            {
-                case 0:  return lp;
-                case 1:  return hp;
-                case 2:  return k * bp;
-                default: return hp + lp;
-            }
-        }
-
-        double sL1 = 0.0, sL2 = 0.0, sR1 = 0.0, sR2 = 0.0;
-        double g = 0.0, h = 1.0, k = 1.0;
-    };
 }
 
-// ============================================================================
-//  NoiseParams + NoiseEngine (White, Pink, Brown, Blue, Vinyl, Thor S&H)
-//  con su propio Filtro, Filter Env y Amp Env. 0% CPU cuando esta en OFF.
-// ============================================================================
 struct NoiseParams
 {
     std::atomic<float>* on     = nullptr;
@@ -162,6 +124,7 @@ public:
 
         ampEnv.setSampleRate (sampleRate);
         filtEnv.setSampleRate (sampleRate);
+        filter.prepare (sampleRate);
         reset();
     }
 
@@ -169,7 +132,7 @@ public:
     {
         ampEnv.reset();
         filtEnv.reset();
-        svf.reset();
+        filter.reset();
         heldNotes = 0;
 
         for (auto& c : ch)
@@ -217,7 +180,7 @@ public:
         {
             ampEnv.reset();
             filtEnv.reset();
-            svf.reset();
+            filter.reset();
             return;
         }
 
@@ -262,7 +225,7 @@ public:
             {
                 const double mod = std::pow (2.0, envAmt * 7.0 * (double) fenv);
                 const double fc = std::clamp (cutBase * mod, 20.0, 0.45 * sampleRate);
-                svf.setCoeffs (fc, reso, sampleRate);
+                filter.setParams (ftype, fc, reso);
 
                 if (i == 0 && p.dispFilter != nullptr)
                 {
@@ -330,8 +293,8 @@ public:
             l = processToneFilters (ch[0], mid + side);
             r = processToneFilters (ch[1], mid - side);
 
-            const float outLVal = (float) svf.processChannel ((double) l, ftype, svf.sL1, svf.sL2);
-            const float outRVal = (float) svf.processChannel ((double) r, ftype, svf.sR1, svf.sR2);
+            float outLVal = 0.0f, outRVal = 0.0f;
+            filter.processStereo ((double) l, (double) r, outLVal, outRVal);
 
             const float g = env * vol * 0.42f;
             outL[i] += outLVal * g;
@@ -399,7 +362,7 @@ private:
     double sampleRate = 44100.0;
     ChannelState ch[2];
     ns_dsp::Env ampEnv, filtEnv;
-    ns_dsp::SvfFilter svf;
+    CreativeFilter filter;
     std::uint32_t rngL = 0x12345678u;
     std::uint32_t rngR = 0x9abcdef1u;
     double shPhase = 0.0;
@@ -408,9 +371,6 @@ private:
     int heldNotes = 0;
 };
 
-// ============================================================================
-//  SamplerData + SamplerLoader + SamplerVoiceEngine (ADSR + Filtro + Filter Env)
-// ============================================================================
 struct SamplerData
 {
     static constexpr int kPeakBuckets = 256;
@@ -526,6 +486,7 @@ public:
             hostSr = sr;
             ampEnv.setSampleRate (sr);
             filtEnv.setSampleRate (sr);
+            filter.prepare (sr);
         }
     }
 
@@ -542,7 +503,7 @@ public:
         baseNote = midiNote;
         velGain = velocity * 0.45f;
         active = true;
-        svf.reset();
+        filter.reset();
 
         ampEnv.setParameters (p.attack->load(), p.decay->load(), p.sustain->load(), p.release->load());
         filtEnv.setParameters (p.fattack->load(), p.fdecay->load(), p.fsustain->load(), p.frelease->load());
@@ -596,7 +557,7 @@ public:
         active = false;
         ampEnv.reset();
         filtEnv.reset();
-        svf.reset();
+        filter.reset();
     }
 
     bool isActive() const noexcept { return active && ampEnv.isActive(); }
@@ -662,7 +623,7 @@ public:
             {
                 const double mod = std::pow (2.0, envAmt * 7.0 * (double) fenv);
                 const double fc = std::clamp (cutBase * mod, 20.0, 0.45 * hostSr);
-                svf.setCoeffs (fc, reso, hostSr);
+                filter.setParams (ftype, fc, reso);
 
                 if (publishDisplays && p.dispFilter != nullptr)
                 {
@@ -679,8 +640,8 @@ public:
             const float sL = src0[i0] + (src0[i1] - src0[i0]) * fr;
             const float sR = src1[i0] + (src1[i1] - src1[i0]) * fr;
 
-            const float fL = (float) svf.processChannel ((double) sL, ftype, svf.sL1, svf.sL2);
-            const float fR = (float) svf.processChannel ((double) sR, ftype, svf.sR1, svf.sR2);
+            float fL = 0.0f, fR = 0.0f;
+            filter.processStereo ((double) sL, (double) sR, fL, fR);
 
             const float g = env * velGain * vol;
             outL[startPos + i] += fL * g;
@@ -760,7 +721,7 @@ private:
     int baseNote = 60;
     float velGain = 0.0f;
     ns_dsp::Env ampEnv, filtEnv;
-    ns_dsp::SvfFilter svf;
+    CreativeFilter filter;
     bool active = false;
     bool movingForward = true;
 };
