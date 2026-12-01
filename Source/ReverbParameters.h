@@ -5,11 +5,6 @@
 #include <algorithm>
 #include <cmath>
 
-// ============================================================================
-//  ReverbParameters
-//  IDs del APVTS, rangos, algoritmos y la estructura de parametros ya resueltos de la Reverb.
-//  Solo cabecera.
-// ============================================================================
 enum class ReverbAlgo : int
 {
     Room = 0,
@@ -27,16 +22,15 @@ inline constexpr int kNumReverbAlgos = 10;
 
 namespace ReverbParams
 {
-    // ---- IDs del APVTS (estables: no renombrar sin avisar) ----
     inline constexpr const char* kOn        = "reverb_on";
     inline constexpr const char* kAlgo      = "reverb_algo";
     inline constexpr const char* kPreDelay  = "reverb_predelay";
-    inline constexpr const char* kDecay     = "reverb_decay";       // 0..1, se traduce a segundos segun el algoritmo
+    inline constexpr const char* kDecay     = "reverb_decay";
     inline constexpr const char* kDamping   = "reverb_damping";
     inline constexpr const char* kDiffusion = "reverb_diffusion";
     inline constexpr const char* kWidth     = "reverb_width";
     inline constexpr const char* kMix       = "reverb_mix";
-    inline constexpr const char* kOutput    = "reverb_output";      // dB sobre la senal humeda
+    inline constexpr const char* kOutput    = "reverb_output";
 
     inline constexpr const char* kGateThreshold = "reverb_gate_thresh";
     inline constexpr const char* kGateHold      = "reverb_gate_hold";
@@ -57,7 +51,6 @@ namespace ReverbParams
         return { "Room", "Hall", "Chamber", "Plate", "Spring", "Ambience", "Cathedral", "Gate", "Shimmer", "Clouds" };
     }
 
-    // Rango del tiempo de decaimiento (RT60, segundos) que recorre el knob DECAY en cada algoritmo
     struct DecayRange { float lo, hi; };
 
     inline DecayRange getDecayRange (ReverbAlgo a) noexcept
@@ -65,20 +58,19 @@ namespace ReverbParams
         switch (a)
         {
             case ReverbAlgo::Room:      return { 0.15f, 5.0f };
-            case ReverbAlgo::Hall:      return { 0.4f, 20.0f };
-            case ReverbAlgo::Chamber:   return { 0.2f, 8.0f };
-            case ReverbAlgo::Plate:     return { 0.2f, 15.0f };
+            case ReverbAlgo::Hall:      return { 0.5f, 35.0f };
+            case ReverbAlgo::Chamber:   return { 0.25f, 12.0f };
+            case ReverbAlgo::Plate:     return { 0.3f, 25.0f };
             case ReverbAlgo::Spring:    return { 0.3f, 8.0f };
             case ReverbAlgo::Ambience:  return { 0.1f, 1.5f };
-            case ReverbAlgo::Cathedral: return { 1.0f, 40.0f };
+            case ReverbAlgo::Cathedral: return { 1.0f, 60.0f };
             case ReverbAlgo::Gate:      return { 0.3f, 4.0f };
-            case ReverbAlgo::Shimmer:   return { 0.5f, 60.0f };
+            case ReverbAlgo::Shimmer:   return { 0.8f, 80.0f };
             case ReverbAlgo::Clouds:    return { 1.0f, 120.0f };
         }
         return { 0.2f, 10.0f };
     }
 
-    // RT60 (segundos) para un valor normalizado del knob (escala logaritmica)
     inline float getDecaySeconds (ReverbAlgo a, float norm) noexcept
     {
         const auto r = getDecayRange (a);
@@ -118,9 +110,10 @@ namespace ReverbParams
         addFloat (kGateRelease,   "Reverb Gate Release",   range (5.0f, 1000.0f, 120.0f), 120.0f, " ms");
 
         addFloat (kShimSize,   "Shimmer Size",   range (0.0f, 1.0f), 0.6f, "");
-        addFloat (kShimPitch,  "Shimmer Pitch",  range (-12.0f, 12.0f), 12.0f, " st");
-        addFloat (kShimCutoff, "Shimmer Cutoff", range (200.0f, 20000.0f, 2000.0f), 5000.0f, " Hz");
-        addFloat (kShimReso,   "Shimmer Reso",   range (0.0f, 1.0f), 0.25f, "");
+        // Paso fijo de 1.0 semitono para que nunca desafine entre valores intermedios
+        addFloat (kShimPitch,  "Shimmer Pitch",  juce::NormalisableRange<float> (-12.0f, 12.0f, 1.0f), 12.0f, " st");
+        addFloat (kShimCutoff, "Shimmer Cutoff", range (200.0f, 20000.0f, 2000.0f), 8000.0f, " Hz");
+        addFloat (kShimReso,   "Shimmer Reso",   range (0.0f, 1.0f), 0.20f, "");
 
         addFloat (kCloudsSize,  "Clouds Size",  range (0.0f, 1.0f), 0.7f, "");
         addFloat (kCloudsSpace, "Clouds Space", range (0.0f, 1.0f), 0.6f, "");
@@ -129,16 +122,15 @@ namespace ReverbParams
     }
 }
 
-// Parametros de la Reverb ya resueltos para un bloque (los rellena el motor)
 struct ReverbSettings
 {
     ReverbAlgo algo = ReverbAlgo::Hall;
 
     float preDelayMs = 20.0f;
-    float decayNorm  = 0.5f;      // 0..1
-    float damping    = 0.5f;      // 0..1
-    float diffusion  = 0.7f;      // 0..1
-    float width      = 1.0f;      // 0..1.5
+    float decayNorm  = 0.5f;
+    float damping    = 0.5f;
+    float diffusion  = 0.7f;
+    float width      = 1.0f;
     float mix        = 0.3f;
     float outputDb   = 0.0f;
 
@@ -147,15 +139,14 @@ struct ReverbSettings
     float gateReleaseMs   = 120.0f;
 
     float shimSize   = 0.6f;
-    float shimPitch  = 12.0f;     // semitonos
-    float shimCutoff = 5000.0f;
-    float shimReso   = 0.25f;
+    float shimPitch  = 12.0f;
+    float shimCutoff = 8000.0f;
+    float shimReso   = 0.20f;
 
     float cloudsSize  = 0.7f;
     float cloudsSpace = 0.6f;
     float cloudsEarly = 0.4f;
     float cloudsLush  = 0.6f;
 
-    // RT60 efectivo (segundos) del algoritmo actual
     float getDecaySeconds() const noexcept { return ReverbParams::getDecaySeconds (algo, decayNorm); }
 };
