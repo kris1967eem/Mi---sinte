@@ -16,6 +16,17 @@ namespace diffrakt
         OscGRA = 3
     };
 
+    inline juce::StringArray getFilterModeNames()
+    {
+        return {
+            "LP 12", "HP 12", "BP 12", "Notch",
+            "LP 24", "HP 24", "Acid",
+            "Comb +", "Comb -", "Formant", "Phaser",
+            "All-Pass", "Flanger", "DJ Filter", "Dual Notch",
+            "Modal", "Lo-Fi S&H"
+        };
+    }
+
     inline juce::String unitPrefix (int layer, int osc)
     {
         const char* lStr = (layer == 0) ? "a_" : "b_";
@@ -69,7 +80,6 @@ struct WtDisplayState
     std::atomic<int>   activeVoices { 0 };
 };
 
-// LookAndFeel fiel a la estetica DIFFRAKT (cristal oscuro, bordes azulados, orbes luminosos)
 class DiffraktLookAndFeel final : public juce::LookAndFeel_V4
 {
 public:
@@ -100,7 +110,6 @@ public:
         const auto fillCol  = slider.findColour (juce::Slider::rotarySliderFillColourId);
         const auto trackCol = slider.findColour (juce::Slider::rotarySliderOutlineColourId);
 
-        // Pista oscura gruesa
         juce::Path bgArc;
         bgArc.addCentredArc (cx, cy, r, r, 0.0f, rotaryStartAngle, rotaryEndAngle, true);
         g.setColour (trackCol);
@@ -111,7 +120,6 @@ public:
             juce::Path valArc;
             valArc.addCentredArc (cx, cy, r, r, 0.0f, rotaryStartAngle, angle, true);
 
-            // Halo neon suave
             g.setColour (fillCol.withAlpha (0.16f));
             g.strokePath (valArc, juce::PathStrokeType (thick * 2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             g.setColour (fillCol.withAlpha (0.35f));
@@ -120,7 +128,6 @@ public:
             g.strokePath (valArc, juce::PathStrokeType (thick, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
 
-        // Centro biselado oscuro
         const float innerR = r * 0.58f;
         juce::ColourGradient centerGrad (juce::Colour (0xff1a2030), cx, cy - innerR,
                                          juce::Colour (0xff0b0e16), cx, cy + innerR, false);
@@ -129,7 +136,6 @@ public:
         g.setColour (juce::Colours::white.withAlpha (0.08f));
         g.drawEllipse (cx - innerR, cy - innerR, innerR * 2.0f, innerR * 2.0f, 0.9f);
 
-        // Orbe brillante en la punta del arco
         const float dotR = juce::jmax (3.0f, thick * 0.78f);
         const float dx = cx + r * std::cos (angle - juce::MathConstants<float>::halfPi);
         const float dy = cy + r * std::sin (angle - juce::MathConstants<float>::halfPi);
@@ -158,13 +164,11 @@ public:
 
         const auto fillCol = slider.findColour (juce::Slider::trackColourId);
 
-        // Ranura oscura hundida
         g.setColour (juce::Colour (0xff070910));
         g.fillRoundedRectangle (trackRect, trackH * 0.5f);
         g.setColour (juce::Colour (0xff23314a));
         g.drawRoundedRectangle (trackRect, trackH * 0.5f, 0.9f);
 
-        // Orbe luminoso estilo DIFFRAKT
         const float px = juce::jlimit (trackRect.getX(), trackRect.getRight(), sliderPos);
         const float orbR = juce::jmax (4.8f, trackH * 0.88f);
 
@@ -177,7 +181,7 @@ public:
     }
 
     void drawComboBox (juce::Graphics& g, int width, int height, bool,
-                       int, int, int, int, juce::ComboBox& box) override
+                       int, int, int, int, juce::ComboBox&) override
     {
         const auto bounds = juce::Rectangle<float> (0.0f, 0.0f, (float) width, (float) height).reduced (0.5f);
         const float corner = 5.0f;
@@ -199,7 +203,6 @@ public:
     }
 };
 
-// Boton LED redondo con halo luminoso
 class RoundLedButton final : public juce::Button
 {
 public:
@@ -253,7 +256,6 @@ private:
     juce::Colour activeColour;
 };
 
-// Pildora luminosa estilo DIFFRAKT con halo exterior cuando esta activa
 class FlatPillButton final : public juce::Button
 {
 public:
