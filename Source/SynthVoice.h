@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include "CreativeFilter.h"
 #include "DiffraktParams.h"
 #include "FilterResponseDisplay.h"
 #include "NoiseSamplerEngine.h"
@@ -398,6 +399,7 @@ public:
                     auto& rt = units[(size_t) layer][(size_t) osc];
                     rt.adsr.setSampleRate (newRate);
                     rt.filterAdsr.setSampleRate (newRate);
+                    rt.filter.prepare (newRate);
                 }
 
                 for (auto& wt : wtOscs[(size_t) layer])
@@ -432,7 +434,7 @@ public:
                 const bool isOn = isImplemented && (up.on != nullptr) && (up.on->load (std::memory_order_relaxed) > 0.5f);
 
                 rt.activeInNote = isOn;
-                rt.sL1 = rt.sL2 = rt.sR1 = rt.sR2 = 0.0;
+                rt.filter.reset();
 
                 if (! isOn)
                 {
@@ -517,6 +519,7 @@ public:
                     auto& rt = units[(size_t) layer][(size_t) osc];
                     rt.adsr.reset();
                     rt.filterAdsr.reset();
+                    rt.filter.reset();
                     rt.activeInNote = false;
                 }
             samplerEngine.reset();
@@ -574,7 +577,7 @@ public:
                     if (! isOn)
                     {
                         rt.activeInNote = false;
-                        rt.sL1 = rt.sL2 = rt.sR1 = rt.sR2 = 0.0;
+                        rt.filter.reset();
                         rt.adsr.reset();
                         rt.filterAdsr.reset();
                         continue;
@@ -587,7 +590,7 @@ public:
 
                         rt.activeInNote = true;
                         rt.glideNote = targetNote;
-                        rt.sL1 = rt.sL2 = rt.sR1 = rt.sR2 = 0.0;
+                        rt.filter.reset();
                         for (int u = 0; u < kMaxUnison; ++u)
                         {
                             rt.phase[u] = 0.0;
@@ -661,6 +664,7 @@ private:
     {
         Envelope adsr;
         Envelope filterAdsr;
+        CreativeFilter filter;
 
         double phase[kMaxUnison] {};
         double masterPhase[kMaxUnison] {};
@@ -672,8 +676,6 @@ private:
         float driftTarget[kMaxUnison] {};
         int driftTimer[kMaxUnison] {};
 
-        double sL1 = 0.0, sL2 = 0.0, sR1 = 0.0, sR2 = 0.0;
-        double g = 0.0, h = 1.0, k = 1.0;
         double pwNow = 0.5;
         double syncRatio = 1.0;
         double tuneOffset = 0.0;
@@ -905,7 +907,6 @@ private:
         }
 
         const double resoEff = juce::jlimit (0.0, 1.0, resoBase + lfoReso);
-        rt.k = 1.0 / (0.5 * std::pow (40.0, resoEff));
 
         float* outL = out.getWritePointer (0);
         float* outR = (out.getNumChannels() > 1) ? out.getWritePointer (1) : nullptr;
@@ -922,8 +923,7 @@ private:
             {
                 const double mod = std::pow (2.0, envAmt * 7.0 * (double) fenv + lfoCut);
                 const double fc = juce::jlimit (20.0, 0.45 * sr, cutoffBase * mod);
-                rt.g = std::tan (juce::MathConstants<double>::pi * fc / sr);
-                rt.h = 1.0 / (1.0 + rt.g * (rt.g + rt.k));
+                rt.filter.setParams (filterType, fc, resoEff);
 
                 if (up.dispFilter != nullptr && noteId == params.noteCounter->load (std::memory_order_relaxed))
                 {
@@ -1001,30 +1001,13 @@ private:
                 }
             }
 
+            float sampleL = 0.0f, sampleR = 0.0f;
+            rt.filter.processStereo (sumL * unitVol, sumR * unitVol, sampleL, sampleR);
+
             const float amp = env * level * lfoVol;
-            const float sampleL = (float) processFilter (sumL * unitVol, filterType, rt.sL1, rt.sL2, rt) * amp;
-            const float sampleR = (float) processFilter (sumR * unitVol, filterType, rt.sR1, rt.sR2, rt) * amp;
-
-            outL[startPos + i] += sampleL;
+            outL[startPos + i] += sampleL * amp;
             if (outR != nullptr)
-                outR[startPos + i] += sampleR;
-        }
-    }
-
-    static double processFilter (double x, int type, double& st1, double& st2, const OscUnitRuntime& rt)
-    {
-        const double hp = (x - (rt.k + rt.g) * st1 - st2) * rt.h;
-        const double bp = rt.g * hp + st1;
-        const double lp = rt.g * bp + st2;
-        st1 = rt.g * hp + bp;
-        st2 = rt.g * bp + lp;
-
-        switch (type)
-        {
-            case 0:  return lp;
-            case 1:  return hp;
-            case 2:  return rt.k * bp;
-            default: return hp + lp;
+                outR[startPos + i] += sampleR * amp;
         }
     }
 
