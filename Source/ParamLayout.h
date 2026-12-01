@@ -13,6 +13,7 @@ namespace diffrakt_layout
         AudioProcessorValueTreeState::ParameterLayout layout;
 
         auto timeRange = [] (float maxSeconds) { return NormalisableRange<float> (0.001f, maxSeconds, 0.0f, 0.3f); };
+        const auto filterModes = diffrakt::getFilterModeNames();
 
         // 1. Globales
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "volume", 1 },    "Output Volume", NormalisableRange<float> (0.0f, 1.0f), 0.7f));
@@ -46,7 +47,7 @@ namespace diffrakt_layout
                 layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "ustereo", 1 }, label + "Spread", NormalisableRange<float> (0.0f, 1.0f), 0.7f));
                 layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "uharm", 1 },   label + "Tilt", NormalisableRange<float> (0.0f, 1.0f), 0.5f));
 
-                layout.add (std::make_unique<AudioParameterChoice> (ParameterID { p + "ftype", 1 },     label + "Filter", StringArray { "LP", "HP", "BP", "Notch" }, 0));
+                layout.add (std::make_unique<AudioParameterChoice> (ParameterID { p + "ftype", 1 },     label + "Filter", filterModes, 0));
                 layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "cutoff", 1 },    label + "Cutoff", NormalisableRange<float> (20.0f, 20000.0f, 0.0f, 0.3f), 20000.0f));
                 layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "resonance", 1 }, label + "Reso", NormalisableRange<float> (0.0f, 1.0f), 0.1f));
                 layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "envamt", 1 },    label + "Env Amt", NormalisableRange<float> (-1.0f, 1.0f), 0.0f));
@@ -89,7 +90,7 @@ namespace diffrakt_layout
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_hp", 1 },        "Noise HP", NormalisableRange<float> (20.0f, 5000.0f, 0.0f, 0.3f), 20.0f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_width", 1 },     "Noise Width", NormalisableRange<float> (0.0f, 1.0f), 1.0f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_rate", 1 },      "Noise S&H Rate", NormalisableRange<float> (20.0f, 20000.0f, 0.0f, 0.25f), 2000.0f));
-        layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "noise_ftype", 1 },     "Noise Filter", StringArray { "LP", "HP", "BP", "Notch" }, 0));
+        layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "noise_ftype", 1 },     "Noise Filter", filterModes, 0));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_cutoff", 1 },    "Noise Cutoff", NormalisableRange<float> (20.0f, 20000.0f, 0.0f, 0.3f), 20000.0f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_resonance", 1 }, "Noise Reso", NormalisableRange<float> (0.0f, 1.0f), 0.1f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_envamt", 1 },    "Noise Env Amt", NormalisableRange<float> (-1.0f, 1.0f), 0.0f));
@@ -114,7 +115,7 @@ namespace diffrakt_layout
         layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "smp_dir", 1 },       "Sampler Mode", StringArray { "Forward", "Backward", "Ping-Pong" }, 0));
         layout.add (std::make_unique<AudioParameterBool>   (ParameterID { "smp_loop", 1 },      "Sampler Loop", false));
         layout.add (std::make_unique<AudioParameterBool>   (ParameterID { "smp_oneshot", 1 },   "Sampler One Shot", false));
-        layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "smp_ftype", 1 },     "Sampler Filter", StringArray { "LP", "HP", "BP", "Notch" }, 0));
+        layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "smp_ftype", 1 },     "Sampler Filter", filterModes, 0));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_cutoff", 1 },    "Sampler Cutoff", NormalisableRange<float> (20.0f, 20000.0f, 0.0f, 0.3f), 20000.0f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_resonance", 1 }, "Sampler Reso", NormalisableRange<float> (0.0f, 1.0f), 0.1f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_envamt", 1 },    "Sampler Env Amt", NormalisableRange<float> (-1.0f, 1.0f), 0.0f));
