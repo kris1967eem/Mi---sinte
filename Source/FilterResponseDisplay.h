@@ -167,10 +167,11 @@ private:
             case CreativeFilter::CombMinus:
             {
                 const double D = std::clamp (fs / std::max (fc, 20.0), 2.0, 4090.0);
-                const double fb = (type == CreativeFilter::CombPlus ? 1.0 : -1.0) * (0.12 + 0.85 * reso);
+                const double fb = 0.10 + 0.78 * reso;
+                const double polarity = (type == CreativeFilter::CombMinus) ? -1.0 : 1.0;
                 const double w = 2.0 * pi * f / fs;
                 const std::complex<double> zD (std::cos (-w * D), std::sin (-w * D));
-                const std::complex<double> H = 0.55 * (1.0 / (1.0 - fb * zD));
+                const std::complex<double> H = 0.5 * (1.0 + polarity * zD) / (1.0 - fb * zD);
                 return 20.0 * std::log10 (juce::jmax (std::abs (H), 1.0e-6));
             }
 
@@ -209,12 +210,8 @@ private:
 
             case CreativeFilter::AllPass:
             {
-                // Muestra la rotacion de fase dispersiva alrededor de fc (magnitud real = 0 dB)
-                const double kAp = 1.0 / (0.6 + reso * 6.0);
-                const auto h1 = svfH (4, f, fc, kAp, fs);
-                const auto h2 = svfH (4, f, std::min (fc * 1.25, 0.45 * fs), kAp, fs);
-                const double phaseRad = std::arg (h1 * h2);
-                return 10.0 * std::sin (phaseRad);
+                // An ideal all-pass changes phase, not magnitude: show its true 0 dB response.
+                return 0.0;
             }
 
             case CreativeFilter::Flanger:
@@ -222,10 +219,10 @@ private:
                 const double norm = std::clamp (std::log (fc / 20.0) / 6.907755278982137, 0.0, 1.0);
                 const double ms = 12.0 * std::pow (0.15 / 12.0, norm);
                 const double D = std::clamp (ms * 0.001 * fs, 2.0, 4090.0);
-                const double fb = 0.15 + 0.80 * reso;
+                const double fb = 0.10 + 0.78 * reso;
                 const double w = 2.0 * pi * f / fs;
                 const std::complex<double> zD (std::cos (-w * D), std::sin (-w * D));
-                const auto H = 0.58 * (1.0 + zD) / (1.0 - fb * zD);
+                const auto H = 0.5 * (1.0 + zD) / (1.0 - fb * zD);
                 return 20.0 * std::log10 (juce::jmax (std::abs (H), 1.0e-6));
             }
 
@@ -265,8 +262,10 @@ private:
             }
 
             case CreativeFilter::LoFiSH:
+                return 20.0 * std::log10 (juce::jmax (std::abs (svfH (0, f, std::min (fc, 0.45 * std::min (fc * 2.4, fs)), k, fs)), 1.0e-6));
+
             default:
-                return 20.0 * std::log10 (juce::jmax (std::abs (svfH (0, f, fc, k, fs)), 1.0e-6));
+                return 0.0;
         }
     }
 
