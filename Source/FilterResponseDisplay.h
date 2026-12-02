@@ -264,7 +264,7 @@ private:
                 return 20.0 * std::log10 (juce::jmax (std::abs (H), 1.0e-6));
             }
 
-            case LoFiSH:
+            case CreativeFilter::LoFiSH:
             default:
                 return 20.0 * std::log10 (juce::jmax (std::abs (svfH (0, f, fc, k, fs)), 1.0e-6));
         }
