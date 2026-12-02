@@ -16,7 +16,8 @@
 //  Debajo, un panel contextual segun el algoritmo (creados una sola vez; solo cambia setVisible):
 //    Gate     -> THRESHOLD, HOLD, RELEASE
 //    Shimmer  -> SIZE, PITCH, CUTOFF, RESO
-//    Clouds   -> SIZE, SPACE, EARLY, LUSH   (en Clouds DIFFUSION se oculta: lo hace LUSH)
+//    Clouds   -> seccion GRAIN (SIZE, DISTANCE, PITCH, POSITION, STRETCH, SCATTER, TAIL, FREEZE) y seccion FILTER
+//                (tipo, CUTOFF, RESO, DRIVE). En Clouds se oculta DAMPING (el tono lo da el filtro).
 //    resto    -> usan solo los controles generales
 //  Los valores de los knobs se muestran de 0 a 100 (bipolares de -100 a 100; semitonos y dB en enteros).
 //  Todo va enlazado al APVTS (automatizable). Espacio de diseno de 1000 x 330. Solo cabecera.
@@ -42,7 +43,7 @@ namespace ReverbUI
             case ReverbAlgo::Cathedral: return "Huge space: widely spaced reflections and a very long, dark tail.";
             case ReverbAlgo::Gate:      return "Dense room tail cut by a gate (Threshold, Hold, Release).";
             case ReverbAlgo::Shimmer:   return "Pitch shifter inside the reverb feedback loop, with a resonant filter.";
-            case ReverbAlgo::Clouds:    return "Dense, modulated, extremely long tails for ambient textures.";
+            case ReverbAlgo::Clouds:    return "Granular reverb: a cloud of grains from a live buffer, filtered, feeding a huge tail.";
         }
         return "";
     }
@@ -118,29 +119,82 @@ namespace ReverbUI
         FxUI::Knob size, pitch, cutoff, reso;
     };
 
+    // Reverb granular: dos secciones en una sola fila (GRAIN y FILTER), con knobs de 76 px en vez de 80
     class CloudsPanel final : public Panel
     {
     public:
+        static constexpr int kDesignH = 150;      // mas alto que los demas: lleva los titulos de seccion dentro
+        static constexpr int kW = 76;             // ancho de los knobs de esta pagina
+        static constexpr int kStep = 80;
+        static constexpr int kGrainX = 20;
+        static constexpr int kFilterX = 700;
+
         explicit CloudsPanel (juce::AudioProcessorValueTreeState& apvts)
         {
             using namespace FxUI;
-            size .setup (*this, apvts, "SIZE",  ReverbParams::kCloudsSize,  kCyan, Display::Unipolar);
-            space.setup (*this, apvts, "SPACE", ReverbParams::kCloudsSpace, kCyan, Display::Unipolar);
-            early.setup (*this, apvts, "EARLY", ReverbParams::kCloudsEarly, kCyan, Display::Unipolar);
-            lush .setup (*this, apvts, "LUSH",  ReverbParams::kCloudsLush,  kCyan, Display::Unipolar);
+            size    .setup (*this, apvts, "SIZE",     ReverbParams::kGrainSize,    kCyan, Display::Unipolar);
+            distance.setup (*this, apvts, "DISTANCE", ReverbParams::kGrainDist,    kCyan, Display::Unipolar);
+            pitch   .setup (*this, apvts, "PITCH",    ReverbParams::kGrainPitch,   kCyan, Display::Integer);
+            position.setup (*this, apvts, "POSITION", ReverbParams::kGrainPos,     kCyan, Display::Unipolar);
+            stretch .setup (*this, apvts, "STRETCH",  ReverbParams::kGrainStretch, kCyan, Display::Unipolar);
+            scatter .setup (*this, apvts, "SCATTER",  ReverbParams::kGrainScatter, kCyan, Display::Unipolar);
+            tail    .setup (*this, apvts, "TAIL",     ReverbParams::kGrainTail,    kCyan, Display::Unipolar);
+
+            cutoff.setup (*this, apvts, "CUTOFF", ReverbParams::kGFiltCutoff, kCyan, Display::Unipolar);
+            reso  .setup (*this, apvts, "RESO",   ReverbParams::kGFiltReso,   kCyan, Display::Unipolar);
+            drive .setup (*this, apvts, "DRIVE",  ReverbParams::kGFiltSat,    kCyan, Display::Unipolar);
+
+            freezeBtn.setButtonText ("FREEZE");
+            freezeBtn.setClickingTogglesState (true);
+            freezeBtn.setColour (juce::TextButton::buttonOnColourId, kCyan);
+            freezeBtn.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff08181a));
+            addAndMakeVisible (freezeBtn);
+            freezeA = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, ReverbParams::kGrainFreeze, freezeBtn);
+
+            if (auto* choice = dynamic_cast<juce::AudioParameterChoice*> (apvts.getParameter (ReverbParams::kGFiltType)))
+                typeBox.addItemList (choice->choices, 1);
+            addAndMakeVisible (typeBox);
+            typeA = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, ReverbParams::kGFiltType, typeBox);
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            const float s = scale();
+            auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
+
+            g.setColour (juce::Colours::white.withAlpha (0.65f));
+            g.setFont (juce::Font (juce::FontOptions (12.5f * s, juce::Font::bold)));
+            g.drawText ("GRAIN", S (kGrainX), S (4), S (120), S (18), juce::Justification::left);
+            g.drawText ("FILTER", S (kFilterX), S (4), S (60), S (18), juce::Justification::left);
+
+            g.setColour (juce::Colours::white.withAlpha (0.10f));
+            g.drawVerticalLine (S (kFilterX - 16), (float) S (8), (float) S (kDesignH - 8));
         }
 
         void resized() override
         {
             const float s = scale();
-            size .place (20,  0, kKnobW, kDialH, s);
-            space.place (110, 0, kKnobW, kDialH, s);
-            early.place (200, 0, kKnobW, kDialH, s);
-            lush .place (290, 0, kKnobW, kDialH, s);
+            auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
+
+            const int y = 26;                 // la etiqueta de los knobs cae a la misma altura que en las demas paginas
+            FxUI::Knob* grain[] = { &size, &distance, &pitch, &position, &stretch, &scatter, &tail };
+            for (int i = 0; i < 7; ++i)
+                grain[i]->place (kGrainX + i * kStep, y, kW, kDialH, s);
+
+            freezeBtn.setBounds (S (kGrainX + 7 * kStep + 16), S (y + 50), S (68), S (36));
+
+            typeBox.setBounds (S (kFilterX + 60), S (3), S (150), S (22));
+            cutoff.place (kFilterX,                y, kW, kDialH, s);
+            reso  .place (kFilterX + kStep,        y, kW, kDialH, s);
+            drive .place (kFilterX + 2 * kStep,    y, kW, kDialH, s);
         }
 
     private:
-        FxUI::Knob size, space, early, lush;
+        FxUI::Knob size, distance, pitch, position, stretch, scatter, tail, cutoff, reso, drive;
+        juce::TextButton freezeBtn;
+        juce::ComboBox typeBox;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> freezeA;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> typeA;
     };
 }
 
@@ -209,9 +263,12 @@ public:
         g.setColour (juce::Colours::white.withAlpha (0.10f));
         g.drawHorizontalLine (S (176), 0.0f, (float) getWidth());
 
-        const juce::String name = juce::String (ReverbParams::getAlgoNames()[cachedAlgo < 0 ? 0 : cachedAlgo]).toUpperCase();
-        g.setColour (title);
-        g.drawText (name + " SETTINGS", S (20), S (182), S (300), S (18), juce::Justification::left);
+        if (cachedAlgo != (int) ReverbAlgo::Clouds)     // Clouds dibuja GRAIN y FILTER dentro de su panel
+        {
+            const juce::String name = juce::String (ReverbParams::getAlgoNames()[cachedAlgo < 0 ? 0 : cachedAlgo]).toUpperCase();
+            g.setColour (title);
+            g.drawText (name + " SETTINGS", S (20), S (182), S (300), S (18), juce::Justification::left);
+        }
     }
 
     void resized() override
@@ -225,19 +282,15 @@ public:
         descriptionLabel.setFont (juce::Font (juce::FontOptions (11.5f * s)));
         descriptionLabel.setBounds (S (346), S (6), S (634), S (24));
 
-        preDelay .place (20,  44, 80, 96, s);
-        decay    .place (110, 44, 80, 96, s);
-        damping  .place (200, 44, 80, 96, s);
-        diffusion.place (290, 44, 80, 96, s);
-        width    .place (380, 44, 80, 96, s);
-        mix      .place (520, 44, 80, 96, s);
-        output   .place (610, 44, 80, 96, s);
+        layoutGeneral (s);
 
         generalLabel.setFont (juce::Font (juce::FontOptions (13.0f * s)));
         generalLabel.setBounds (S (20), S (230), S (600), S (24));
 
         for (auto* p : panels)
             p->setBounds (0, S (204), S (kDesignW), S (ReverbUI::Panel::kDesignH));
+
+        cloudsPanel.setBounds (0, S (178), S (kDesignW), S (ReverbUI::CloudsPanel::kDesignH));
     }
 
     void visibilityChanged() override
@@ -255,6 +308,27 @@ public:
     }
 
 private:
+    void layoutGeneral (float s)
+    {
+        const bool clouds = cachedAlgo == (int) ReverbAlgo::Clouds;
+
+        preDelay.place (20,  44, 80, 96, s);
+        decay   .place (110, 44, 80, 96, s);
+        if (clouds)
+        {
+            diffusion.place (200, 44, 80, 96, s);
+            width    .place (290, 44, 80, 96, s);
+        }
+        else
+        {
+            damping  .place (200, 44, 80, 96, s);
+            diffusion.place (290, 44, 80, 96, s);
+            width    .place (380, 44, 80, 96, s);
+        }
+        mix   .place (520, 44, 80, 96, s);
+        output.place (610, 44, 80, 96, s);
+    }
+
     void timerCallback() override
     {
         if (! isShowing())
@@ -272,7 +346,9 @@ private:
         cloudsPanel.setVisible (a == ReverbAlgo::Clouds);
         generalLabel.setVisible (a != ReverbAlgo::Gate && a != ReverbAlgo::Shimmer && a != ReverbAlgo::Clouds);
 
-        diffusion.setShown (a != ReverbAlgo::Clouds);    // en Clouds lo hace LUSH
+        // En Clouds no hay DAMPING (el tono lo da el filtro): los knobs generales se recolocan sin hueco
+        damping.setShown (a != ReverbAlgo::Clouds);
+        layoutGeneral ((float) getWidth() / (float) kDesignW);
         descriptionLabel.setText (ReverbUI::getDescription (a), juce::dontSendNotification);
         repaint();
     }

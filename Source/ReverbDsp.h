@@ -8,6 +8,10 @@
 
 #include "DelayDspExtras.h"
 
+// ============================================================================
+//  Bloques de DSP de la Reverb (solo cabecera, sin dependencias de JUCE).
+//  Todo se reserva en prepare(); nada de esto asigna memoria al procesar.
+// ============================================================================
 namespace ReverbDsp
 {
     inline constexpr float kPi = 3.14159265358979f;
@@ -35,6 +39,7 @@ namespace ReverbDsp
         return s;
     }
 
+    // Generador pseudoaleatorio barato (xorshift32), salida en [-1, 1)
     struct Rng
     {
         explicit Rng (std::uint32_t seed = 0x2545f491u) noexcept : state (seed == 0 ? 1u : seed) {}
@@ -50,6 +55,7 @@ namespace ReverbDsp
         std::uint32_t state;
     };
 
+    // Linea de retardo circular (potencia de 2). Se LEE antes de ESCRIBIR: read(D) = D muestras de retardo.
     struct Delay
     {
         std::vector<float> buf;
@@ -70,8 +76,10 @@ namespace ReverbDsp
         }
 
         inline void write (float x) noexcept { buf[w & mask] = x; ++w; }
+
         inline float read (int d) const noexcept { return buf[(w - (std::uint32_t) d) & mask]; }
 
+        // Retardo fraccionario (d >= 2) con interpolacion cubica de Hermite
         inline float readFrac (float d) const noexcept
         {
             const int i = (int) d;
@@ -84,6 +92,7 @@ namespace ReverbDsp
         }
     };
 
+    // Paso bajo de un polo
     struct Lp1
     {
         float s = 0.0f, a = 1.0f;
@@ -98,6 +107,7 @@ namespace ReverbDsp
         void reset() noexcept { s = 0.0f; }
     };
 
+    // Allpass de Schroeder: y = v - g w ; w = x + g v ; v = w retrasada
     struct Allpass
     {
         Delay d;
@@ -115,6 +125,7 @@ namespace ReverbDsp
             return v - g * w;
         }
 
+        // Version con retardo modulado (fraccionario, >= 2)
         inline float processMod (float x, float delay) noexcept
         {
             const float v = d.readFrac (delay);
@@ -124,6 +135,7 @@ namespace ReverbDsp
         }
     };
 
+    // Paso bajo resonante de 2 polos (TPT / ZDF)
     struct SvfLp
     {
         float s1 = 0.0f, s2 = 0.0f, g = 0.1f, r2 = 1.4f, h = 1.0f;
@@ -149,6 +161,7 @@ namespace ReverbDsp
         void reset() noexcept { s1 = s2 = 0.0f; }
     };
 
+    // Transformada de Hadamard rapida (sin normalizar): N log N sumas
     template <int N>
     inline void hadamard (float* x) noexcept
     {
@@ -173,6 +186,7 @@ namespace ReverbDsp
         }
     }
 
+    // Suavizado de un parametro a velocidad de bloque
     struct Slew
     {
         float v = 0.0f, target = 0.0f;
@@ -180,17 +194,18 @@ namespace ReverbDsp
         inline float step (float coef) noexcept { v += coef * (target - v); return v; }
     };
 
-    // Cambio de tono limpio sin clics en el cruce de ventana (offset seguro >= 2 muestras)
+    // Cambio de tono por dos lectores con ventana Hann (sin Doppler acumulado): para el lazo del Shimmer.
+    // Entra una senal mono; sale la misma transpuesta 'ratio' veces (2 = una octava arriba).
     struct PitchShifter
     {
         Delay line;
-        float window = 3200.0f;
-        float d0 = 0.0f, d1 = 1600.0f;
+        float window = 3600.0f;
+        float d0 = 0.0f, d1 = 1800.0f;
 
-        void prepare (double sampleRate)
+        void prepare (double sampleRate, double windowSeconds = 0.075)   // por defecto 75 ms
         {
-            window = (float) (0.068 * sampleRate);
-            line.prepare ((int) window + 24);
+            window = (float) (windowSeconds * sampleRate);
+            line.prepare ((int) window + 16);
             reset();
         }
 
@@ -205,10 +220,11 @@ namespace ReverbDsp
         {
             line.write (x);
 
+            // Peso sin^2(pi d / W): los dos lectores, desfasados medio ciclo, suman exactamente 1
             const float s0 = DelayDsp::fastSinTurns (0.5f * d0 / window);
             const float s1 = DelayDsp::fastSinTurns (0.5f * d1 / window);
-            const float y = s0 * s0 * line.readFrac (2.0f + d0)
-                          + s1 * s1 * line.readFrac (2.0f + d1);
+            const float y = s0 * s0 * line.readFrac (std::max (d0, 2.0f))
+                          + s1 * s1 * line.readFrac (std::max (d1, 2.0f));
 
             const float step = ratio - 1.0f;
             d0 -= step;
@@ -220,6 +236,7 @@ namespace ReverbDsp
         }
     };
 
+    // Q maxima de un filtro de 2 polos para que (ganancia del lazo x ganancia de pico) <= 1
     inline float stableQLimit (float peakGainAllowed) noexcept
     {
         const float p = std::max (peakGainAllowed, 1.0f);

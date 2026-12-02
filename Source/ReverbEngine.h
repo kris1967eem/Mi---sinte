@@ -53,8 +53,12 @@ public:
         pGateRelease = get (ReverbParams::kGateRelease);
         pShimSize = get (ReverbParams::kShimSize);   pShimPitch = get (ReverbParams::kShimPitch);
         pShimCutoff = get (ReverbParams::kShimCutoff); pShimReso = get (ReverbParams::kShimReso);
-        pCloudsSize = get (ReverbParams::kCloudsSize); pCloudsSpace = get (ReverbParams::kCloudsSpace);
-        pCloudsEarly = get (ReverbParams::kCloudsEarly); pCloudsLush = get (ReverbParams::kCloudsLush);
+        pGrainSize = get (ReverbParams::kGrainSize);     pGrainDist = get (ReverbParams::kGrainDist);
+        pGrainPitch = get (ReverbParams::kGrainPitch);   pGrainPos = get (ReverbParams::kGrainPos);
+        pGrainStretch = get (ReverbParams::kGrainStretch); pGrainScatter = get (ReverbParams::kGrainScatter);
+        pGrainTail = get (ReverbParams::kGrainTail);     pGrainFreeze = get (ReverbParams::kGrainFreeze);
+        pGFiltType = get (ReverbParams::kGFiltType);     pGFiltCutoff = get (ReverbParams::kGFiltCutoff);
+        pGFiltReso = get (ReverbParams::kGFiltReso);     pGFiltSat = get (ReverbParams::kGFiltSat);
 
         engines[kFdnA]   = std::make_unique<FdnReverb>();
         engines[kFdnB]   = std::make_unique<FdnReverb>();
@@ -181,10 +185,18 @@ private:
         s.shimPitch  = std::clamp (pShimPitch->load(), -12.0f, 12.0f);
         s.shimCutoff = std::clamp (pShimCutoff->load(), 200.0f, 20000.0f);
         s.shimReso   = std::clamp (pShimReso->load(), 0.0f, 1.0f);
-        s.cloudsSize  = std::clamp (pCloudsSize->load(), 0.0f, 1.0f);
-        s.cloudsSpace = std::clamp (pCloudsSpace->load(), 0.0f, 1.0f);
-        s.cloudsEarly = std::clamp (pCloudsEarly->load(), 0.0f, 1.0f);
-        s.cloudsLush  = std::clamp (pCloudsLush->load(), 0.0f, 1.0f);
+        s.grainSizeMs   = std::clamp (pGrainSize->load(), 10.0f, 1000.0f);
+        s.grainDistance = std::clamp (pGrainDist->load(), 0.0f, 1.0f);
+        s.grainPitch    = std::clamp (pGrainPitch->load(), -24.0f, 24.0f);
+        s.grainPosition = std::clamp (pGrainPos->load(), 0.0f, 1.0f);
+        s.grainStretch  = std::clamp (pGrainStretch->load(), 0.0f, 1.0f);
+        s.grainScatter  = std::clamp (pGrainScatter->load(), 0.0f, 1.0f);
+        s.grainTail     = std::clamp (pGrainTail->load(), 0.0f, 1.0f);
+        s.grainFreeze   = pGrainFreeze->load() > 0.5f;
+        s.gfType   = std::clamp ((int) pGFiltType->load(), 0, ReverbParams::kNumGrainFilters - 1);
+        s.gfCutoff = std::clamp (pGFiltCutoff->load(), 40.0f, 20000.0f);
+        s.gfReso   = std::clamp (pGFiltReso->load(), 0.0f, 1.0f);
+        s.gfSat    = std::clamp (pGFiltSat->load(), 0.0f, 1.0f);
         return s;
     }
 
@@ -324,10 +336,7 @@ private:
 
         outputSm.setTargetValue (dbToGain (settings.outputDb));
 
-        float effectiveWidth = settings.width;
-        if (activeAlgo == ReverbAlgo::Clouds)
-            effectiveWidth *= 0.7f + 0.6f * settings.cloudsSpace;
-        widthSm.setTargetValue (std::clamp (effectiveWidth, 0.0f, 1.5f));
+        widthSm.setTargetValue (std::clamp (settings.width, 0.0f, 1.5f));
 
         bool fadeFinished = false;
         float wetPeak = 0.0f;
@@ -431,7 +440,9 @@ private:
     std::atomic<float> *pWidth = nullptr, *pMix = nullptr, *pOutput = nullptr;
     std::atomic<float> *pGateThreshold = nullptr, *pGateHold = nullptr, *pGateRelease = nullptr;
     std::atomic<float> *pShimSize = nullptr, *pShimPitch = nullptr, *pShimCutoff = nullptr, *pShimReso = nullptr;
-    std::atomic<float> *pCloudsSize = nullptr, *pCloudsSpace = nullptr, *pCloudsEarly = nullptr, *pCloudsLush = nullptr;
+    std::atomic<float> *pGrainSize = nullptr, *pGrainDist = nullptr, *pGrainPitch = nullptr, *pGrainPos = nullptr;
+    std::atomic<float> *pGrainStretch = nullptr, *pGrainScatter = nullptr, *pGrainTail = nullptr, *pGrainFreeze = nullptr;
+    std::atomic<float> *pGFiltType = nullptr, *pGFiltCutoff = nullptr, *pGFiltReso = nullptr, *pGFiltSat = nullptr;
 
     std::array<std::unique_ptr<IReverbAlgorithm>, 4> engines;
     ReverbDsp::Delay preDelay[2];

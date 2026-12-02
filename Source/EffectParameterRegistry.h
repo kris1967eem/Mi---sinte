@@ -33,8 +33,11 @@ namespace EffectParams
                           ReverbParams::kDamping, ReverbParams::kDiffusion, ReverbParams::kWidth, ReverbParams::kMix,
                           ReverbParams::kOutput, ReverbParams::kGateThreshold, ReverbParams::kGateHold,
                           ReverbParams::kGateRelease, ReverbParams::kShimSize, ReverbParams::kShimPitch,
-                          ReverbParams::kShimCutoff, ReverbParams::kShimReso, ReverbParams::kCloudsSize,
-                          ReverbParams::kCloudsSpace, ReverbParams::kCloudsEarly, ReverbParams::kCloudsLush })
+                          ReverbParams::kShimCutoff, ReverbParams::kShimReso,
+                          ReverbParams::kGrainSize, ReverbParams::kGrainDist, ReverbParams::kGrainPitch,
+                          ReverbParams::kGrainPos, ReverbParams::kGrainStretch, ReverbParams::kGrainScatter,
+                          ReverbParams::kGrainTail, ReverbParams::kGrainFreeze, ReverbParams::kGFiltType,
+                          ReverbParams::kGFiltCutoff, ReverbParams::kGFiltReso, ReverbParams::kGFiltSat })
             ids.add (id);
         return ids;
     }
