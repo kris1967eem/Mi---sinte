@@ -182,7 +182,7 @@ private:
         s.gateHoldMs      = std::clamp (pGateHold->load(), 0.0f, 500.0f);
         s.gateReleaseMs   = std::clamp (pGateRelease->load(), 5.0f, 1000.0f);
         s.shimSize   = std::clamp (pShimSize->load(), 0.0f, 1.0f);
-        s.shimPitch  = std::clamp (pShimPitch->load(), -12.0f, 12.0f);
+        s.shimPitch  = std::clamp (pShimPitch->load(), -24.0f, 24.0f);
         s.shimCutoff = std::clamp (pShimCutoff->load(), 200.0f, 20000.0f);
         s.shimReso   = std::clamp (pShimReso->load(), 0.0f, 1.0f);
         s.grainSizeMs   = std::clamp (pGrainSize->load(), 10.0f, 1000.0f);
