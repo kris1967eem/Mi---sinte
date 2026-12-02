@@ -44,6 +44,7 @@ public:
         acidStR[0] = acidStR[1] = acidStR[2] = acidStR[3] = 0.0;
         shPhase = 0.0;
         shHoldL = shHoldR = 0.0;
+        flangerPhase = 0.0;
         combDampL = combDampR = 0.0;
 
         if (combDirty)
@@ -89,8 +90,9 @@ public:
             {
                 const double d = std::clamp (sampleRate / curFc, 2.0, (double) (kCombSize - 4));
                 combDelay = d;
-                const double mag = 0.12 + 0.85 * curReso;
-                combFb = (curMode == CombPlus) ? mag : -mag;
+                // Feedback remains positive and bounded; Comb +/- polarity is applied
+                // to the feed-forward tap in tickComb(), where it creates the actual comb response.
+                combFb = 0.10 + 0.78 * curReso;
                 break;
             }
 
@@ -133,8 +135,10 @@ public:
             {
                 const double norm = std::clamp (std::log (curFc / 20.0) / kLog1000, 0.0, 1.0);
                 const double ms = 12.0 * std::pow (0.15 / 12.0, norm);
-                combDelay = std::clamp (ms * 0.001 * sampleRate, 2.0, (double) (kCombSize - 4));
-                combFb = 0.15 + 0.80 * curReso;
+                flangerBaseDelay = std::clamp (ms * 0.001 * sampleRate, 2.0, (double) (kCombSize - 8));
+                flangerDepth = std::min (0.0030 * sampleRate, flangerBaseDelay * 0.45);
+                combDelay = flangerBaseDelay;
+                combFb = 0.10 + 0.78 * curReso;
                 break;
             }
 
@@ -176,8 +180,9 @@ public:
 
             case LoFiSH:
             {
-                setSvf (0, curFc, k);
                 const double srHold = std::clamp (curFc * 2.4, 45.0, sampleRate);
+                // Low-pass before sample-rate reduction to limit harsh fold-back aliasing.
+                setSvf (0, std::min (curFc, 0.45 * srHold), k);
                 shInc = srHold / sampleRate;
                 break;
             }
@@ -277,8 +282,17 @@ public:
             }
 
             case Flanger:
+            {
+                // A gentle internal sweep gives this mode real movement rather than
+                // the static comb coloration of a fixed delay.
+                flangerPhase += (2.0 * kPi * 0.18) / sampleRate;
+                if (flangerPhase >= 2.0 * kPi)
+                    flangerPhase -= 2.0 * kPi;
+                combDelay = std::clamp (flangerBaseDelay + std::sin (flangerPhase) * flangerDepth,
+                                        2.0, (double) (kCombSize - 4));
                 tickComb (inL, inR, outL, outR, true);
                 break;
+            }
 
             case DjFilter:
                 if (djNorm < 0.48)
@@ -325,15 +339,18 @@ public:
 
             case LoFiSH:
             {
+                // Anti-alias low-pass runs continuously before the sample-and-hold stage.
+                const double preL = tickSvf (0, inL, 0, false);
+                const double preR = tickSvf (0, inR, 0, true);
                 shPhase += shInc;
                 if (shPhase >= 1.0)
                 {
                     shPhase -= std::floor (shPhase);
-                    shHoldL = inL;
-                    shHoldR = inR;
+                    shHoldL = preL;
+                    shHoldR = preR;
                 }
-                outL = (float) tickSvf (0, shHoldL, 0, false);
-                outR = (float) tickSvf (0, shHoldR, 0, true);
+                outL = (float) shHoldL;
+                outR = (float) shHoldR;
                 break;
             }
 
@@ -438,13 +455,14 @@ private:
 
         if (isFlanger)
         {
-            outL = (float) (0.58 * (inL + dL));
-            outR = (float) (0.58 * (inR + dR));
+            outL = (float) (0.5 * (inL + dL));
+            outR = (float) (0.5 * (inR + dR));
         }
         else
         {
-            outL = (float) (0.55 * (inL + fbL));
-            outR = (float) (0.55 * (inR + fbR));
+            const double polarity = (curMode == CombMinus) ? -1.0 : 1.0;
+            outL = (float) (0.5 * (inL + polarity * dL));
+            outR = (float) (0.5 * (inR + polarity * dR));
         }
     }
 
@@ -458,6 +476,7 @@ private:
     double apStateL[6] {}, apStateR[6] {};
     double apG = 0.2, djNorm = 0.5;
     double shPhase = 0.0, shInc = 1.0, shHoldL = 0.0, shHoldR = 0.0;
+    double flangerPhase = 0.0, flangerBaseDelay = 100.0, flangerDepth = 20.0;
 
     std::vector<float> combBufL, combBufR;
     int combWrite = 0;
