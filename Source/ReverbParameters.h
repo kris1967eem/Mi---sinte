@@ -135,7 +135,7 @@ namespace ReverbParams
         addFloat (kGateRelease,   "Reverb Gate Release",   range (5.0f, 1000.0f, 120.0f), 120.0f, " ms");
 
         addFloat (kShimSize,   "Shimmer Size",   range (0.0f, 1.0f), 0.6f, "");
-        addFloat (kShimPitch,  "Shimmer Pitch",  range (-12.0f, 12.0f), 12.0f, " st");
+        addFloat (kShimPitch,  "Shimmer Pitch",  juce::NormalisableRange<float> (-24.0f, 24.0f, 1.0f), 12.0f, " st");
         addFloat (kShimCutoff, "Shimmer Cutoff", range (200.0f, 20000.0f, 2000.0f), 5000.0f, " Hz");
         addFloat (kShimReso,   "Shimmer Reso",   range (0.0f, 1.0f), 0.25f, "");
 
