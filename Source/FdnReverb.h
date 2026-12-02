@@ -161,13 +161,14 @@ public:
         {
             sizeScale = 0.35f + 0.65f * s.shimSize;
             shimmerOn = true;
-            shimRatio.target = std::exp2 (std::clamp (s.shimPitch, -12.0f, 12.0f) / 12.0f);
+            const float pitchSt = std::round (std::clamp (s.shimPitch, -24.0f, 24.0f));
+            shimRatioNow = std::exp2 (pitchSt / 12.0f);
             shimCutoff = std::clamp (s.shimCutoff, 200.0f, 20000.0f);
             // Ganancia del lazo: crece con el decaimiento. Con el tono transpuesto la energia sube de octava en cada
             // vuelta y sale de banda, asi que admite ganancias altas (probado estable hasta 1.4). Con tono casi cero
             // el lazo es una realimentacion normal, inestable por encima de 0.3: ahi se limita a 0.28.
             const float baseGain = kShimLoopBase + kShimLoopSpan * s.decayNorm;
-            const float shifted = std::min (1.0f, std::abs (s.shimPitch) / 0.3f);
+            const float shifted = std::min (1.0f, std::abs (pitchSt) / 0.3f);
             shimGain = 0.28f + (baseGain - 0.28f) * shifted;
             shimDirect = kShimDirect * shifted;      // con tono ~0 la voz directa desaparece (evita filtro de peine)
             extTrim = 1.0f - kShimExtTrim * shifted; // la voz directa suma energia: se baja la entrada para no subir el volumen general
@@ -231,7 +232,6 @@ public:
             erSlew.snap (erLevel);
             directSlew.snap (directSlew.target);
             sendSlew.snap (sendSlew.target);
-            shimRatio.snap (shimRatio.target);
             for (int i = 0; i < numLines; ++i)
                 curLen[i] = (float) baseLen[i] * sizeScale;
             snapPending = false;
@@ -341,7 +341,6 @@ private:
                     erTimeNow[ch][k] = std::max (2, (int) ((float) erTime[ch][k] * erScale));
             erScaleApplied = erScale;
         }
-        shimRatioNow = shimRatio.step (blockCoef);
 
         if (granularOn)
         {
@@ -529,7 +528,6 @@ private:
     ReverbDsp::PitchShifter shifter, inShifter;
     ReverbDsp::SvfLp shimFilter, shimFilterIn;
     ReverbDsp::Lp1 shimHp;
-    ReverbDsp::Slew shimRatio;
     bool shimmerOn = false;
     float shimRatioNow = 1.0f, shimCutoff = 5000.0f, shimQ = 0.7071f, shimGain = 0.5f, shimDirect = 0.0f, extTrim = 1.0f, prevMono = 0.0f;
 
