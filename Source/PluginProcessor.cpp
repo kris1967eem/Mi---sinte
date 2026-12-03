@@ -80,6 +80,10 @@ MiSinteProcessor::MiSinteProcessor()
                 u.wavetableData = layerWavetables[(size_t) layer];
                 u.dispWt        = &wtDisplays[(size_t) layer];
             }
+            else if (osc == diffrakt::OscFM)
+            {
+                u.fm.bind (apvts, p);
+            }
 
             u.dispFilter = &filterDisplays[(size_t) layer][(size_t) osc];
         }
