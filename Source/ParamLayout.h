@@ -3,6 +3,7 @@
 #include "DiffraktParams.h"
 #include "DelayParameters.h"
 #include "ReverbParameters.h"
+#include "FM/FMAlgorithm.h"
 #include "SynthVoice.h"
 
 namespace diffrakt_layout
@@ -78,6 +79,30 @@ namespace diffrakt_layout
                     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { p + "wtWarpMode", 1 },    label + "Warp Mode", StringArray { "Off", "Bend+", "Bend-", "Sync", "Squeeze" }, 0));
                     layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "wtWarpAmt", 1 },     label + "Warp", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
                     layout.add (std::make_unique<AudioParameterBool>   (ParameterID { p + "wtHighQuality", 1 }, label + "HQ", true));
+                }
+                else if (osc == diffrakt::OscFM)
+                {
+                    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { p + "fm_algo", 1 }, label + "FM Algo", fm_synth::getFMAlgorithmNames(), 0));
+                    layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "fm_fb", 1 },   label + "FM Feedback", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
+
+                    const auto fineRange = fm_synth::makeFineRange();
+                    for (int op = 0; op < fm_synth::kNumOperators; ++op)
+                    {
+                        const String opP = p + "op" + String (op + 1) + "_";
+                        const String opL = label + "OP" + String (op + 1) + " ";
+
+                        layout.add (std::make_unique<AudioParameterBool>  (ParameterID { opP + "on", 1 },      opL + "On", true));
+                        layout.add (std::make_unique<AudioParameterInt>   (ParameterID { opP + "coarse", 1 },  opL + "Coarse", 0, 32, 1));
+                        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { opP + "fine", 1 },    opL + "Fine", fineRange, 0.0f));
+                        layout.add (std::make_unique<AudioParameterBool>  (ParameterID { opP + "fix", 1 },     opL + "Fix", false));
+                        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { opP + "fixfreq", 1 }, opL + "Fix Freq", NormalisableRange<float> (1.0f, 20000.0f, 0.0f, 0.25f), 440.0f));
+                        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { opP + "level", 1 },   opL + "Level", NormalisableRange<float> (0.0f, 1.0f), op == 0 ? 1.0f : 0.0f));
+
+                        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { opP + "a", 1 }, opL + "Attack",  timeRange (10.0f), 0.005f));
+                        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { opP + "d", 1 }, opL + "Decay",   timeRange (10.0f), 0.400f));
+                        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { opP + "s", 1 }, opL + "Sustain", NormalisableRange<float> (0.0f, 1.0f), 1.0f));
+                        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { opP + "r", 1 }, opL + "Release", timeRange (15.0f), 0.300f));
+                    }
                 }
             }
         }
