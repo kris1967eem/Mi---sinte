@@ -35,6 +35,9 @@ target_sources(MiSinte PRIVATE
     Source/Dsp.h
     Source/EngineParams.h
     Source/ParamIDs.h
+    Source/FM/FMAlgorithm.h
+    Source/FM/FMOscillator.h
+    Source/FM/FMDisplayComponents.h
     Source/Wavetable/WTData.h
     Source/Wavetable/WTLoader.h
     Source/Wavetable/WTLoader.cpp
