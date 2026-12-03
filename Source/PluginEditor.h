@@ -5,6 +5,7 @@
 #include "WaveformDisplay.h"
 #include "SamplerWaveDisplay.h"
 #include "FilterResponseDisplay.h"
+#include "FM/FMDisplayComponents.h"
 #include "EffectsPage.h"
 
 class MiSinteEditor : public juce::AudioProcessorEditor, private juce::Timer
@@ -62,6 +63,8 @@ private:
     void selectLayer (int layer);
     void selectOscKind (int oscKind);
     void selectNsSubTab (int sub);
+    void selectFmSubTab (int sub);
+    void selectFmOperator (int opIdx);
     void rebindActiveUnit();
     void showPage (int page);
     void applyEnabledStates();
@@ -78,6 +81,8 @@ private:
     int activeLayer = 0;
     int activeOscTab = 0;
     int nsSubTab = 0;
+    int fmSubTab = 0;
+    int selectedFmOp = 0;
     std::vector<juce::Component*> pages[7];
     std::unique_ptr<juce::FileChooser> chooser;
 
@@ -136,6 +141,12 @@ private:
     // --- Controles de SAMPLER ---
     SamplerWaveDisplay samplerDisplay;
     Knob smpStart;
+
+    // --- Controles de FM ---
+    FlatPillButton fmSubOpsBtn  { "OPERATORS",  juce::Colour (0xff8be04e), juce::Colour (0xff0d1808) };
+    FlatPillButton fmSubTuneBtn { "TUNE & UNI", juce::Colour (0xff8be04e), juce::Colour (0xff0d1808) };
+    fm_ui::FMAlgoPanel      fmAlgoPanel;
+    fm_ui::FMOperatorsPanel fmOperatorsPanel;
 
     // --- Pagina OSC comun ---
     WaveformDisplay waveDisplay;
