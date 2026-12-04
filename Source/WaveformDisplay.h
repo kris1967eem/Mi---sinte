@@ -221,10 +221,11 @@ private:
         const float* selected0 = spectral ? wt.spectralFrame (f0, 0) : wt.frame (f0, 0);
         const float* selected1 = spectral ? wt.spectralFrame (f1, 0) : wt.frame (f1, 0);
 
-        // Panoramic centered perspective stack with DIFFRAKT cyan palette. The drawing area uses almost
-        // the full component width; a small edge margin protects antialiased strokes.
-        // Every row remains centered and rear rows narrow only slightly.
-        const float depthY = area.getHeight() * 0.285f;
+        // Panoramic centered perspective stack with DIFFRAKT cyan palette.
+        // Rear rows recede clearly in both width and amplitude while staying centered.
+        // Stronger depth: rear frames rise higher into the display, narrow more,
+        // and shrink vertically so the stack reads as a receding 3D surface.
+        const float depthY = area.getHeight() * 0.46f;
         const float waveHeight = area.getHeight() * 0.275f;
         const float frontBase = area.getY() + area.getHeight() * 0.70f;
         const float fullWidth = juce::jmax (1.0f, area.getWidth() - 4.0f);
@@ -234,7 +235,7 @@ private:
         for (int line = 0; line < 5; ++line)
         {
             const float t = (float) line / 4.0f;
-            const float scale = 1.0f - t * 0.10f;
+            const float scale = 1.0f - t * 0.27f;
             const float guideWidth = fullWidth * scale;
             const float guideX = area.getCentreX() - guideWidth * 0.5f;
             const float guideY = frontBase - t * depthY;
@@ -256,11 +257,11 @@ private:
 
             // Rear rows become slightly narrower, but remain centered rather
             // than drifting sideways and being clipped by the component edges.
-            const float perspectiveScale = 1.0f - depth * 0.10f;
+            const float perspectiveScale = 1.0f - depth * 0.27f;
             const float rowWidth = fullWidth * perspectiveScale;
             const float rowX = area.getCentreX() - rowWidth * 0.5f;
             const float baseline = frontBase - depth * depthY;
-            const float rowWaveHeight = waveHeight * (1.0f - depth * 0.10f);
+            const float rowWaveHeight = waveHeight * (1.0f - depth * 0.38f);
 
             const float* data = spectral ? wt.spectralFrame (frame, 0) : wt.frame (frame, 0);
             juce::Path wave;
@@ -302,20 +303,19 @@ private:
             }
             else
             {
-                // Back rows are quieter; foreground rows gain contrast and definition.
-                const float alpha = (0.15f + depth * 0.48f) * dim;
-                const int sourceFrames = juce::jlimit (1, wavetable::WavetableData::kFrames,
-                                                       wt.sourceNumFrames);
-                const float sourcePosition = depth * (float) (sourceFrames - 1);
-                const bool isOriginalFrame = sourceFrames >= wavetable::WavetableData::kFrames
-                                          || std::abs (sourcePosition - std::round (sourcePosition)) < 0.035f;
-                // Serum distinguishes original frames from generated/interpolated ones.
-                // DIFFRAKT uses cyan for source frames and neutral grey for interpolated frames.
-                const juce::Colour frameColour = isOriginalFrame
-                                               ? juce::Colour (0xff42c9e6)
-                                               : juce::Colour (0xff87949d);
-                g.setColour (frameColour.withAlpha (alpha * (isOriginalFrame ? 1.0f : 0.72f)));
-                g.strokePath (wave, juce::PathStrokeType (0.78f + depth * 0.20f,
+                // Frames already passed remain faintly visible. Frames still ahead
+                // are deliberately much darker, so the active frame is unmistakable.
+                const bool alreadyPlayed = depth < pos;
+                const float distance = std::abs (depth - pos);
+                const float distanceFade = 1.0f - std::clamp (distance * 1.15f, 0.0f, 0.78f);
+                const float alpha = alreadyPlayed
+                                  ? (0.18f + 0.17f * distanceFade) * dim
+                                  : (0.035f + 0.075f * distanceFade) * dim;
+                const juce::Colour frameColour = alreadyPlayed
+                                               ? juce::Colour (0xff249bb8)
+                                               : juce::Colour (0xff17647c);
+                g.setColour (frameColour.withAlpha (alpha));
+                g.strokePath (wave, juce::PathStrokeType (alreadyPlayed ? 0.90f : 0.68f,
                                                           juce::PathStrokeType::curved,
                                                           juce::PathStrokeType::rounded));
             }
