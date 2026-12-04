@@ -86,7 +86,7 @@ public:
         const bool isWt = (activeOsc == diffrakt::OscWT) && (wt != nullptr);
         const bool oscEnabled = (onRaw != nullptr) && (onRaw->load (std::memory_order_relaxed) > 0.5f);
 
-        const auto area = bounds.reduced (12.0f, 14.0f);
+        const auto area = bounds.reduced (4.0f, 14.0f);
         const float cy = area.getCentreY();
         const float amp = area.getHeight() * 0.48f;
 
@@ -110,11 +110,13 @@ public:
             const bool hasVoice = disp.activeVoices.load (std::memory_order_relaxed) > 0;
             const float pos01 = hasVoice ? std::clamp (disp.pos.load (std::memory_order_relaxed), 0.0f, 1.0f)
                                          : ((wtPosRaw != nullptr) ? std::clamp (wtPosRaw->load(), 0.0f, 1.0f) : 0.0f);
-            const float wAmt = hasVoice ? std::clamp (disp.warp.load (std::memory_order_relaxed), 0.0f, 1.0f)
-                                        : ((wtWarpAmtRaw != nullptr) ? wtWarpAmtRaw->load() : 0.0f);
+            const float wAmt  = hasVoice ? std::clamp (disp.warp.load (std::memory_order_relaxed), 0.0f, 1.0f)
+                                         : ((wtWarpAmtRaw != nullptr) ? wtWarpAmtRaw->load() : 0.0f);
+            const float interp = (wtInterpRaw != nullptr) ? std::clamp (wtInterpRaw->load(), 0.0f, 1.0f) : 1.0f;
             const bool spectral = (wtMorphRaw != nullptr) && (wtMorphRaw->load() > 0.5f);
             const int wMode = (wtWarpModeRaw != nullptr) ? (int) wtWarpModeRaw->load() : 0;
-            drawWavetable3D (g, area, *wt, pos01, wMode, wAmt, spectral, oscEnabled);
+
+            drawWavetable3D (g, area, *wt, pos01, interp, spectral, wMode, wAmt, oscEnabled);
         }
         else if (waveRaw != nullptr && pwRaw != nullptr && syncRaw != nullptr && freqRaw != nullptr)
         {
@@ -143,14 +145,16 @@ public:
             p.lineTo (area.getRight(), cy - shape (type, 0.0f, pw) * amp);
         }
 
-        const juce::PathStrokeType glow (4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
-        const juce::PathStrokeType line (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
-        const auto waveColour = isWt ? juce::Colour (0xff3fd0d4) : juce::Colours::white;
-        const float dim = oscEnabled ? 1.0f : 0.25f;
-        g.setColour (waveColour.withAlpha (0.18f * dim));
-        g.strokePath (p, glow);
-        g.setColour (waveColour.withAlpha (0.95f * dim));
-        g.strokePath (p, line);
+        if (! isWt)
+        {
+            const juce::PathStrokeType glow (4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+            const juce::PathStrokeType line (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+            const float dim = oscEnabled ? 1.0f : 0.25f;
+            g.setColour (juce::Colours::white.withAlpha (0.18f * dim));
+            g.strokePath (p, glow);
+            g.setColour (juce::Colours::white.withAlpha (0.95f * dim));
+            g.strokePath (p, line);
+        }
 
         if (! oscEnabled)
         {
@@ -176,6 +180,143 @@ public:
     }
 
 private:
+    // Serum-inspired wavetable stack. This is a display-only projection:
+    // it reads the existing 256 frames and never touches the audio engine.
+    static void drawWavetable3D (juce::Graphics& g,
+                                 juce::Rectangle<float> area,
+                                 const wavetable::WavetableData& wt,
+                                 float position,
+                                 float interpolation,
+                                 bool spectral,
+                                 int warpMode,
+                                 float warpAmount,
+                                 bool enabled)
+    {
+        constexpr int kRows = 88;       // Dense enough to read as a continuous wavetable surface.
+        constexpr int kColumns = 112;   // Horizontal detail per frame.
+        constexpr int N = wavetable::WavetableData::kSamples;
+
+        const float dim = enabled ? 1.0f : 0.30f;
+        const float pos = std::clamp (position, 0.0f, 1.0f);
+        const float framePosition = pos * static_cast<float> (wavetable::WavetableData::kFrames - 1);
+        const int f0 = juce::jlimit (0, wavetable::WavetableData::kFrames - 1, (int) framePosition);
+        const int f1 = juce::jmin (f0 + 1, wavetable::WavetableData::kFrames - 1);
+        const float rawFraction = framePosition - (float) f0;
+
+        float blend = 0.0f;
+        if (interpolation > 0.001f)
+        {
+            if (interpolation < 0.5f)
+            {
+                const float width = juce::jmax (0.02f, interpolation * 2.0f);
+                blend = std::clamp ((rawFraction - 0.5f) / width + 0.5f, 0.0f, 1.0f);
+            }
+            else
+            {
+                const float smooth = rawFraction * rawFraction * (3.0f - 2.0f * rawFraction);
+                blend = rawFraction + (smooth - rawFraction) * ((interpolation - 0.5f) * 2.0f);
+            }
+        }
+
+        const float* selected0 = spectral ? wt.spectralFrame (f0, 0) : wt.frame (f0, 0);
+        const float* selected1 = spectral ? wt.spectralFrame (f1, 0) : wt.frame (f1, 0);
+
+        // Panoramic centered perspective stack. The drawing area uses almost
+        // the full component width; a small edge margin protects antialiased strokes.
+        // Every row remains centered and rear rows narrow only slightly.
+        const float depthY = area.getHeight() * 0.285f;
+        const float waveHeight = area.getHeight() * 0.275f;
+        const float frontBase = area.getY() + area.getHeight() * 0.70f;
+        const float fullWidth = juce::jmax (1.0f, area.getWidth() - 4.0f);
+
+        // Subtle horizontal guides share the same centered perspective as the waves.
+        g.setColour (juce::Colour (0xff718091).withAlpha (0.12f));
+        for (int line = 0; line < 5; ++line)
+        {
+            const float t = (float) line / 4.0f;
+            const float scale = 1.0f - t * 0.10f;
+            const float guideWidth = fullWidth * scale;
+            const float guideX = area.getCentreX() - guideWidth * 0.5f;
+            const float guideY = frontBase - t * depthY;
+            juce::Path guide;
+            guide.startNewSubPath (guideX, guideY);
+            guide.lineTo (guideX + guideWidth, guideY);
+            g.strokePath (guide, juce::PathStrokeType (0.55f));
+        }
+
+        // Draw farthest frames first so nearer frames naturally sit in front.
+        const int selectedRow = juce::jlimit (0, kRows - 1,
+                                              (int) std::round (pos * (float) (kRows - 1)));
+        for (int row = kRows - 1; row >= 0; --row)
+        {
+            const float depth = (float) row / (float) (kRows - 1);
+            const int frame = juce::jlimit (0, wavetable::WavetableData::kFrames - 1,
+                                            (int) std::round (depth * (wavetable::WavetableData::kFrames - 1)));
+            const bool selected = (row == selectedRow);
+
+            // Rear rows become slightly narrower, but remain centered rather
+            // than drifting sideways and being clipped by the component edges.
+            const float perspectiveScale = 1.0f - depth * 0.10f;
+            const float rowWidth = fullWidth * perspectiveScale;
+            const float rowX = area.getCentreX() - rowWidth * 0.5f;
+            const float baseline = frontBase - depth * depthY;
+            const float rowWaveHeight = waveHeight * (1.0f - depth * 0.10f);
+
+            const float* data = spectral ? wt.spectralFrame (frame, 0) : wt.frame (frame, 0);
+            juce::Path wave;
+            for (int column = 0; column <= kColumns; ++column)
+            {
+                const float phase0 = (float) column / (float) kColumns;
+                const float phase = wavetable::WTOscillator::warpPhase (phase0, warpMode, warpAmount);
+                const float sampleIndex = phase * (float) N;
+                const int i0 = ((int) sampleIndex) & (N - 1);
+                const int i1 = (i0 + 1) & (N - 1);
+                const float fraction = sampleIndex - std::floor (sampleIndex);
+                float sample = data[i0] + (data[i1] - data[i0]) * fraction;
+
+                // Replace the selected row with the exact interpolated WT POS frame.
+                if (selected)
+                {
+                    const float a = selected0[i0] + (selected0[i1] - selected0[i0]) * fraction;
+                    const float b = selected1[i0] + (selected1[i1] - selected1[i0]) * fraction;
+                    sample = a + (b - a) * blend;
+                }
+
+                sample = std::clamp (sample, -1.15f, 1.15f);
+                const float x = rowX + (float) column / (float) kColumns * rowWidth;
+                const float y = baseline - sample * rowWaveHeight;
+                if (column == 0) wave.startNewSubPath (x, y);
+                else             wave.lineTo (x, y);
+            }
+
+            if (selected)
+            {
+                const juce::Colour amber (0xffffc45b);
+                g.setColour (amber.withAlpha (0.20f * dim));
+                g.strokePath (wave, juce::PathStrokeType (3.2f, juce::PathStrokeType::curved,
+                                                          juce::PathStrokeType::rounded));
+                g.setColour (amber.withAlpha (0.98f * dim));
+                g.strokePath (wave, juce::PathStrokeType (1.35f, juce::PathStrokeType::curved,
+                                                          juce::PathStrokeType::rounded));
+            }
+            else
+            {
+                // Back rows are quieter; foreground rows gain contrast and definition.
+                const float alpha = (0.16f + depth * 0.43f) * dim;
+                const juce::Colour green (0xff72d99a);
+                g.setColour (green.withAlpha (alpha));
+                g.strokePath (wave, juce::PathStrokeType (0.78f + depth * 0.20f,
+                                                          juce::PathStrokeType::curved,
+                                                          juce::PathStrokeType::rounded));
+            }
+        }
+
+        // A subtle WT POS indicator along the lower edge.
+        const float markerX = area.getX() + 4.0f + pos * fullWidth;
+        g.setColour (juce::Colour (0xffffc45b).withAlpha (0.72f * dim));
+        g.drawVerticalLine ((int) markerX, area.getBottom() - 5.0f, area.getBottom() - 1.0f);
+    }
+
     static float shape (int type, float ph, float pw)
     {
         switch (type)
@@ -185,108 +326,6 @@ private:
             case 2:  return 2.0f * ph - 1.0f;
             default: return ph < pw ? 1.0f : -1.0f;
         }
-    }
-
-    // Visualizador 3D: cada linea representa un frame de la wavetable.
-    // Solo lee los datos de audio; no modifica ni procesa el sonido.
-    void drawWavetable3D (juce::Graphics& g, juce::Rectangle<float> area,
-                          const wavetable::WavetableData& wt, float position,
-                          int warpMode, float warpAmount, bool spectral, bool enabled)
-    {
-        constexpr int kRows = 34;
-        constexpr int kPoints = 112;
-        constexpr int N = wavetable::WavetableData::kSamples;
-
-        const float depthX = juce::jmin (area.getWidth() * 0.075f, 22.0f);
-        const float depthY = juce::jmin (area.getHeight() * 0.19f, 18.0f);
-        const float left = area.getX() + 2.0f;
-        const float top = area.getY() + 2.0f;
-        const float width = juce::jmax (20.0f, area.getWidth() - depthX - 4.0f);
-        const float height = juce::jmax (18.0f, area.getHeight() - depthY - 5.0f);
-        const float amplitude = height * 0.30f;
-        const float phase = static_cast<float> (juce::Time::getMillisecondCounterHiRes() * 0.00055);
-        const float scan = std::fmod (phase, 1.0f);
-
-        // Plano de referencia y rejilla en perspectiva.
-        juce::Path floor;
-        floor.startNewSubPath (left, top + height * 0.52f);
-        floor.lineTo (left + width, top + height * 0.52f);
-        floor.lineTo (left + width + depthX, top + height * 0.52f + depthY);
-        floor.lineTo (left + depthX, top + height * 0.52f + depthY);
-        floor.closeSubPath();
-        g.setColour (juce::Colour (0xff263342).withAlpha (0.28f));
-        g.strokePath (floor, juce::PathStrokeType (0.7f));
-
-        for (int grid = 0; grid <= 4; ++grid)
-        {
-            const float x = left + width * (float) grid / 4.0f;
-            juce::Path line;
-            line.startNewSubPath (x, top + height * 0.52f);
-            line.lineTo (x + depthX, top + height * 0.52f + depthY);
-            g.setColour (juce::Colour (0xff607386).withAlpha (0.22f));
-            g.strokePath (line, juce::PathStrokeType (0.55f));
-        }
-
-        const float framePosition = std::clamp (position, 0.0f, 1.0f)
-                                    * (float) (wavetable::WavetableData::kFrames - 1);
-        const int selectedFrame = juce::jlimit (0, wavetable::WavetableData::kFrames - 1,
-                                                juce::roundToInt (framePosition));
-
-        // Las lineas posteriores se dibujan primero para crear profundidad.
-        for (int row = kRows - 1; row >= 0; --row)
-        {
-            const float z = (float) row / (float) (kRows - 1);
-            const int frame = juce::jlimit (0, wavetable::WavetableData::kFrames - 1,
-                                            juce::roundToInt (z * (float) (wavetable::WavetableData::kFrames - 1)));
-            const float* samples = spectral ? wt.spectralFrame (frame, 0) : wt.frame (frame, 0);
-            const float xOffset = depthX * z;
-            const float yOffset = depthY * z;
-            const float rowAlpha = (0.16f + 0.68f * (1.0f - z)) * (enabled ? 1.0f : 0.28f);
-            const bool selected = (frame == selectedFrame);
-
-            juce::Path wave;
-            for (int i = 0; i <= kPoints; ++i)
-            {
-                const float p0 = (float) i / (float) kPoints;
-                const float p = wavetable::WTOscillator::warpPhase (p0, warpMode, warpAmount);
-                const float sampleIndex = p * (float) N;
-                const int index0 = ((int) sampleIndex) & (N - 1);
-                const int index1 = (index0 + 1) & (N - 1);
-                const float fraction = sampleIndex - std::floor (sampleIndex);
-                const float value = samples[index0] + (samples[index1] - samples[index0]) * fraction;
-
-                // Leve ondulacion luminosa de la superficie, puramente visual.
-                const float x = left + width * p0 + xOffset;
-                const float y = top + height * 0.52f + yOffset - value * amplitude;
-                if (i == 0) wave.startNewSubPath (x, y);
-                else        wave.lineTo (x, y);
-            }
-
-            const float pulseDistance = std::abs (z - scan);
-            const float pulseAlpha = std::max (0.0f, 1.0f - pulseDistance * 8.0f);
-            const juce::Colour base (0xff35d5e4);
-            g.setColour (base.withAlpha (juce::jlimit (0.0f, 1.0f, rowAlpha * (selected ? 1.0f : 0.52f)
-                                                                       + pulseAlpha * 0.20f)));
-            g.strokePath (wave, juce::PathStrokeType (selected ? 1.8f : 0.85f,
-                                                       juce::PathStrokeType::curved,
-                                                       juce::PathStrokeType::rounded));
-        }
-
-        // Una linea vertical recorre la superficie para dar sensacion de movimiento.
-        const float scanX = left + width * scan;
-        juce::Path scanLine;
-        scanLine.startNewSubPath (scanX, top + height * 0.10f);
-        scanLine.lineTo (scanX + depthX, top + height * 0.10f + depthY);
-        g.setColour (juce::Colour (0xff8df7ff).withAlpha (enabled ? 0.55f : 0.16f));
-        g.strokePath (scanLine, juce::PathStrokeType (1.0f));
-
-        g.setColour (juce::Colour (0xff8b9aaa).withAlpha (0.72f));
-        g.setFont (juce::Font (juce::FontOptions (8.5f)));
-        g.drawText ("WT 3D", juce::Rectangle<int> ((int) left + 2, (int) top + 1, 44, 12),
-                    juce::Justification::topLeft, false);
-        g.drawText (juce::String (selectedFrame + 1) + " / " + juce::String (wavetable::WavetableData::kFrames),
-                    juce::Rectangle<int> ((int) (left + width - 58.0f), (int) top + 1, 58, 12),
-                    juce::Justification::topRight, false);
     }
 
     void showMenu()
@@ -357,10 +396,6 @@ private:
             lastWtPtr = wtPtr;
             repaint();
         }
-
-        // La superficie 3D tiene animacion propia aunque no cambien parametros.
-        if (activeOsc == diffrakt::OscWT)
-            repaint();
     }
 
     juce::AudioProcessorValueTreeState& apvts;
