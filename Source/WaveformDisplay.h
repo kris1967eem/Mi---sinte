@@ -221,7 +221,7 @@ private:
         const float* selected0 = spectral ? wt.spectralFrame (f0, 0) : wt.frame (f0, 0);
         const float* selected1 = spectral ? wt.spectralFrame (f1, 0) : wt.frame (f1, 0);
 
-        // Panoramic centered perspective stack. The drawing area uses almost
+        // Panoramic centered perspective stack with DIFFRAKT cyan palette. The drawing area uses almost
         // the full component width; a small edge margin protects antialiased strokes.
         // Every row remains centered and rear rows narrow only slightly.
         const float depthY = area.getHeight() * 0.285f;
@@ -291,29 +291,47 @@ private:
 
             if (selected)
             {
-                const juce::Colour amber (0xffffc45b);
-                g.setColour (amber.withAlpha (0.20f * dim));
-                g.strokePath (wave, juce::PathStrokeType (3.2f, juce::PathStrokeType::curved,
+                // Selected frame: bright cyan, with a restrained halo.
+                const juce::Colour selectedCyan (0xff8cefff);
+                g.setColour (selectedCyan.withAlpha (0.24f * dim));
+                g.strokePath (wave, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved,
                                                           juce::PathStrokeType::rounded));
-                g.setColour (amber.withAlpha (0.98f * dim));
+                g.setColour (selectedCyan.withAlpha (0.98f * dim));
                 g.strokePath (wave, juce::PathStrokeType (1.35f, juce::PathStrokeType::curved,
                                                           juce::PathStrokeType::rounded));
             }
             else
             {
                 // Back rows are quieter; foreground rows gain contrast and definition.
-                const float alpha = (0.16f + depth * 0.43f) * dim;
-                const juce::Colour green (0xff72d99a);
-                g.setColour (green.withAlpha (alpha));
+                const float alpha = (0.15f + depth * 0.48f) * dim;
+                const int sourceFrames = juce::jlimit (1, wavetable::WavetableData::kFrames,
+                                                       wt.sourceNumFrames);
+                const float sourcePosition = depth * (float) (sourceFrames - 1);
+                const bool isOriginalFrame = sourceFrames >= wavetable::WavetableData::kFrames
+                                          || std::abs (sourcePosition - std::round (sourcePosition)) < 0.035f;
+                // Serum distinguishes original frames from generated/interpolated ones.
+                // DIFFRAKT uses cyan for source frames and neutral grey for interpolated frames.
+                const juce::Colour frameColour = isOriginalFrame
+                                               ? juce::Colour (0xff42c9e6)
+                                               : juce::Colour (0xff87949d);
+                g.setColour (frameColour.withAlpha (alpha * (isOriginalFrame ? 1.0f : 0.72f)));
                 g.strokePath (wave, juce::PathStrokeType (0.78f + depth * 0.20f,
                                                           juce::PathStrokeType::curved,
                                                           juce::PathStrokeType::rounded));
             }
         }
 
-        // A subtle WT POS indicator along the lower edge.
+        // WT POS readout and position marker, following Serum's compact convention.
+        const int frameNumber = juce::jlimit (1, wavetable::WavetableData::kFrames,
+                                              (int) std::round (framePosition) + 1);
+        g.setColour (juce::Colour (0xffaebbc4).withAlpha (0.86f * dim));
+        g.setFont (juce::Font (juce::FontOptions (8.5f, juce::Font::bold)));
+        g.drawText (juce::String (frameNumber).paddedLeft ('0', 3),
+                    juce::Rectangle<int> ((int) area.getX() + 2, (int) area.getBottom() - 11, 28, 10),
+                    juce::Justification::centredLeft, false);
+
         const float markerX = area.getX() + 4.0f + pos * fullWidth;
-        g.setColour (juce::Colour (0xffffc45b).withAlpha (0.72f * dim));
+        g.setColour (juce::Colour (0xff8cefff).withAlpha (0.86f * dim));
         g.drawVerticalLine ((int) markerX, area.getBottom() - 5.0f, area.getBottom() - 1.0f);
     }
 
