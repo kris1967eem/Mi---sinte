@@ -88,6 +88,8 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
                       p.getSamplerPlayheadPtr(),
                       [this] { return proc.getSamplerData(); },
                       [this] (const juce::File& f) { loadSamplerFile (f); }),
+      fmAlgoPanel (p.apvts, [this] (int opIdx) { selectFmOperator (opIdx); }),
+      fmOperatorsPanel (p.apvts, [this] (int opIdx) { selectFmOperator (opIdx); }),
       waveDisplay (p.apvts,
                    [this] (int layer) -> const WtDisplayState& { return proc.getWtDisplay (layer); },
                    [this] (int layer) { return proc.getWavetable (layer); },
@@ -153,7 +155,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     outputVolAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
         proc.apvts, "volume", outputVolSlider);
 
-    // --- LEDs ON/OFF y selector de generadores ---
+    // --- Selector de generadores + LEDs ON/OFF ---
     for (int k = 0; k < diffrakt::kNumOscKinds; ++k)
         addToPage (0, oscLedBtn[k]);
 
@@ -198,6 +200,14 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
 
     addToPage (0, samplerDisplay);
     setupKnob (smpStart, "START", "smp_start", KnobFormat::Percent, kGreen);
+
+    // --- Motor FM ---
+    addToPage (0, fmAlgoPanel);
+    addToPage (0, fmOperatorsPanel);
+    addToPage (0, fmSubOpsBtn);
+    addToPage (0, fmSubTuneBtn);
+    fmSubOpsBtn.onClick  = [this] { selectFmSubTab (0); };
+    fmSubTuneBtn.onClick = [this] { selectFmSubTab (1); };
 
     // --- Oscilador VA / WT ---
     addToPage (0, waveDisplay);
@@ -379,12 +389,47 @@ void MiSinteEditor::selectNsSubTab (int sub)
     }
 }
 
+void MiSinteEditor::selectFmSubTab (int sub)
+{
+    const int s = juce::jlimit (0, 1, sub);
+    if (s != fmSubTab || activeOscTab != diffrakt::OscFM)
+    {
+        fmSubTab = s;
+        activeOscTab = diffrakt::OscFM;
+        updateOscVisibility();
+        updateChordControls();
+        repaint();
+    }
+}
+
+void MiSinteEditor::selectFmOperator (int opIdx)
+{
+    const int clamped = juce::jlimit (0, fm_synth::kNumOperators - 1, opIdx);
+    if (selectedFmOp != clamped)
+    {
+        selectedFmOp = clamped;
+        fmAlgoPanel.setSelectedOperator (selectedFmOp);
+        fmOperatorsPanel.setSelectedOperator (selectedFmOp);
+        if (activeOscTab == diffrakt::OscFM)
+        {
+            const auto p = diffrakt::unitPrefix (activeLayer, diffrakt::OscFM);
+            const juce::String opP = p + "op" + juce::String (selectedFmOp + 1) + "_";
+            rebindKnob (attack,  opP + "a");
+            rebindKnob (decay,   opP + "d");
+            rebindKnob (sustain, opP + "s");
+            rebindKnob (release, opP + "r");
+            repaint();
+        }
+    }
+}
+
 void MiSinteEditor::rebindActiveUnit()
 {
     const bool isNs      = (activeOscTab == 4);
     const bool isNoise   = isNs && (nsSubTab == 0);
     const bool isSampler = isNs && (nsSubTab == 1);
     const int unitOsc    = (! isNs && activeOscTab < diffrakt::kNumOscKinds) ? activeOscTab : diffrakt::OscVA;
+    const bool isFm      = (! isNs && unitOsc == diffrakt::OscFM);
 
     const juce::String p = isNoise ? "noise_" : (isSampler ? "smp_" : diffrakt::unitPrefix (activeLayer, unitOsc));
 
@@ -421,10 +466,21 @@ void MiSinteEditor::rebindActiveUnit()
     rebindKnob (reso,   p + "resonance");
     rebindKnob (envAmt, p + "envamt");
 
-    rebindKnob (attack,  p + "attack");
-    rebindKnob (decay,   p + "decay");
-    rebindKnob (sustain, p + "sustain");
-    rebindKnob (release, p + "release");
+    if (isFm)
+    {
+        const juce::String opP = p + "op" + juce::String (selectedFmOp + 1) + "_";
+        rebindKnob (attack,  opP + "a");
+        rebindKnob (decay,   opP + "d");
+        rebindKnob (sustain, opP + "s");
+        rebindKnob (release, opP + "r");
+    }
+    else
+    {
+        rebindKnob (attack,  p + "attack");
+        rebindKnob (decay,   p + "decay");
+        rebindKnob (sustain, p + "sustain");
+        rebindKnob (release, p + "release");
+    }
 
     rebindKnob (fAttack,  p + "fattack");
     rebindKnob (fDecay,   p + "fdecay");
@@ -481,6 +537,15 @@ void MiSinteEditor::rebindActiveUnit()
             wtOneShotAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, p + "wtOneShot", wtOneShotBtn);
             wtHqAttach      = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, p + "wtHighQuality", wtHqBtn);
         }
+        else if (unitOsc == diffrakt::OscFM)
+        {
+            fmAlgoPanel.setUnitPrefix (p);
+            fmOperatorsPanel.setUnitPrefix (p);
+            fmAlgoPanel.setSelectedOperator (selectedFmOp);
+            fmOperatorsPanel.setSelectedOperator (selectedFmOp);
+            fmSubOpsBtn.setToggleState  (fmSubTab == 0, juce::dontSendNotification);
+            fmSubTuneBtn.setToggleState (fmSubTab == 1, juce::dontSendNotification);
+        }
     }
 
     const auto vaP = diffrakt::unitPrefix (activeLayer, diffrakt::OscVA);
@@ -495,7 +560,7 @@ void MiSinteEditor::rebindActiveUnit()
     wtMorphParam = proc.apvts.getParameter (wtP + "wtMorphMode");
     wtWarpParam  = proc.apvts.getParameter (wtP + "wtWarpMode");
 
-    if (! isNs)
+    if (! isNs && unitOsc != diffrakt::OscFM)
         waveDisplay.setActiveUnit (activeLayer, activeOscTab);
 
     cachedWtName = proc.getWavetableName (activeLayer);
@@ -576,6 +641,12 @@ void MiSinteEditor::timerCallback()
         repaint();
     }
 
+    if (currentPage == 0 && activeOscTab == diffrakt::OscFM)
+    {
+        fmAlgoPanel.refresh();
+        fmOperatorsPanel.refresh();
+    }
+
     const int chordVersion = proc.getUserChord().getVersion();
     if (chordVersion != cachedChordVersion)
     {
@@ -627,7 +698,7 @@ void MiSinteEditor::applyEnabledStates()
     setKnobEnabled (syncFreq,   cachedSync);
     setKnobEnabled (wtWarpAmt,  cachedWtWarp != 0);
     setKnobEnabled (harmTilt,   cachedMode == 8);
-    setKnobEnabled (noiseRate,  cachedNoiseType >= 4); // activo para Vinyl y S&H
+    setKnobEnabled (noiseRate,  cachedNoiseType >= 4);
 
     static const char* warpShort[] = { "OFF", "BEND+", "BEND-", "SYNC", "SQUZ" };
     wtWarpModeBtn.setButtonText (warpShort[juce::jlimit (0, 4, cachedWtWarp)]);
@@ -646,6 +717,8 @@ void MiSinteEditor::updateOscVisibility()
     const bool onOsc     = (currentPage == 0);
     const bool isVa      = (activeOscTab == 0);
     const bool isWt      = (activeOscTab == 1);
+    const bool isFm      = (activeOscTab == diffrakt::OscFM);
+    const bool isFmOps   = isFm && (fmSubTab == 0);
     const bool isNs      = (activeOscTab == 4);
     const bool isNoise   = isNs && (nsSubTab == 0);
     const bool isSampler = isNs && (nsSubTab == 1);
@@ -657,7 +730,7 @@ void MiSinteEditor::updateOscVisibility()
     oscVolSlider.setColour (juce::Slider::trackColourId, accent);
     oscVolSlider.setAlpha (cachedUnitOn ? 1.0f : 0.45f);
     oscVolLabel.setAlpha (cachedUnitOn ? 0.85f : 0.45f);
-    const bool showVol = onOsc && (isVa || isWt || isNoise || isSampler);
+    const bool showVol = onOsc && (isVa || isWt || isFm || isNoise || isSampler);
     oscVolLabel.setVisible (showVol);
     oscVolSlider.setVisible (showVol);
 
@@ -666,7 +739,7 @@ void MiSinteEditor::updateOscVisibility()
         oscVolLabel.setBounds  (S (22), S (198), S (30),  S (16));
         oscVolSlider.setBounds (S (54), S (197), S (262), S (18));
     }
-    else if (isSampler)
+    else if (isSampler || isFm)
     {
         oscVolLabel.setBounds  (S (22), S (344), S (30),  S (16));
         oscVolSlider.setBounds (S (54), S (343), S (262), S (18));
@@ -678,7 +751,7 @@ void MiSinteEditor::updateOscVisibility()
     }
 
     // Visores
-    waveDisplay.setVisible (onOsc && ! isNs);
+    waveDisplay.setVisible (onOsc && ! isNs && ! isFm);
 
     // Sub-conmutador N/S
     nsNoiseLedBtn.setVisible (onOsc && isNs);
@@ -698,6 +771,14 @@ void MiSinteEditor::updateOscVisibility()
     samplerDisplay.setVisible (onOsc && isSampler);
     setKnobVisible (smpStart, onOsc && isSampler);
 
+    // Controles FM
+    fmAlgoPanel.setVisible      (onOsc && isFm);
+    fmSubOpsBtn.setVisible      (onOsc && isFm);
+    fmSubTuneBtn.setVisible     (onOsc && isFm);
+    fmOperatorsPanel.setVisible (onOsc && isFmOps);
+    fmSubOpsBtn.setToggleState  (fmSubTab == 0, juce::dontSendNotification);
+    fmSubTuneBtn.setToggleState (fmSubTab == 1, juce::dontSendNotification);
+
     // Controles VA / WT
     setKnobVisible (pulseWidth, onOsc && isVa);
     setKnobVisible (syncFreq,   onOsc && isVa);
@@ -711,11 +792,16 @@ void MiSinteEditor::updateOscVisibility()
     wtOneShotBtn.setVisible  (onOsc && isWt);
     wtHqBtn.setVisible       (onOsc && isWt);
 
-    resetBtn.setVisible (onOsc && (isVa || isWt));
+    resetBtn.setVisible (onOsc && (isVa || isWt || isFm));
     if (isWt)
     {
         resetBtn.setOnColour (kCyan, juce::Colour (0xff0b181c));
         resetBtn.setBounds (S (242), S (342), S (68), S (17));
+    }
+    else if (isFm)
+    {
+        resetBtn.setOnColour (kGreen, juce::Colour (0xff0d1808));
+        resetBtn.setBounds (S (242), S (282), S (68), S (22));
     }
     else
     {
@@ -723,15 +809,16 @@ void MiSinteEditor::updateOscVisibility()
         resetBtn.setBounds (S (222), S (304), S (66), S (22));
     }
 
-    // Tuning: Noise NO tiene Tuning; Sampler usa OCT, SEMI, FINE + START (sin Drift ni Glide)
-    setKnobVisible (octave, onOsc && ! isNoise);
-    setKnobVisible (semi,   onOsc && ! isNoise);
-    setKnobVisible (fine,   onOsc && ! isNoise);
-    setKnobVisible (drift,  onOsc && ! isNs);
-    setKnobVisible (glide,  onOsc && ! isNs);
+    // Tuning: Noise NO tiene Tuning; Sampler usa OCT, SEMI, FINE + START (sin Drift ni Glide); FM en OPERATORS oculta Tuning/Unison
+    const bool showTune = onOsc && ! isNoise && ! isFmOps;
+    setKnobVisible (octave, showTune);
+    setKnobVisible (semi,   showTune);
+    setKnobVisible (fine,   showTune);
+    setKnobVisible (drift,  onOsc && ! isNs && ! isFmOps);
+    setKnobVisible (glide,  onOsc && ! isNs && ! isFmOps);
 
-    // Unison: NI Noise NI Sampler tienen Unison
-    const bool showUnison = onOsc && ! isNs;
+    // Unison: NI Noise NI Sampler NI FM-Operators lo muestran en la vista principal
+    const bool showUnison = onOsc && ! isNs && ! isFmOps;
     unisonModeBox.setVisible (showUnison);
     setKnobVisible (unisonVoices, showUnison);
     setKnobVisible (unisonDetune, showUnison);
@@ -741,7 +828,10 @@ void MiSinteEditor::updateOscVisibility()
 
 void MiSinteEditor::updateChordControls()
 {
-    const bool show = (currentPage == 0) && (activeOscTab < 4) && (cachedMode == 9);
+    const bool show = (currentPage == 0)
+                   && (activeOscTab < 4)
+                   && ! (activeOscTab == diffrakt::OscFM && fmSubTab == 0)
+                   && (cachedMode == 9);
     captureBtn.setVisible (show);
     loadChordBtn.setVisible (show);
     chordLabel.setVisible (show);
@@ -1145,10 +1235,11 @@ void MiSinteEditor::paint (juce::Graphics& g)
         const bool isNs      = (activeOscTab == 4);
         const bool isNoise   = isNs && (nsSubTab == 0);
         const bool isSampler = isNs && (nsSubTab == 1);
+        const bool isFm      = (activeOscTab == diffrakt::OscFM);
+        const bool isFmOps   = isFm && (fmSubTab == 0);
 
         drawGlassPanel (12, 82, 316, 294, {});
 
-        // Indicador sutil en el boton N/S si Noise o Sampler estan encendidos
         if (cachedNoiseOn || cachedSmpOn)
         {
             g.setColour (kOrange);
@@ -1172,6 +1263,10 @@ void MiSinteEditor::paint (juce::Graphics& g)
             g.drawText ("Sin Unison\nArrastra .WAV o .MP3 al visor y mueve S, L1 y L2",
                         S (350), S (230), S (344), S (110), juce::Justification::centred);
         }
+        else if (isFmOps)
+        {
+            drawGlassPanel (336, 82, 372, 294, "FM OPERATORS");
+        }
         else
         {
             drawGlassPanel (336, 82, 372, 110, "TUNING");
@@ -1179,11 +1274,16 @@ void MiSinteEditor::paint (juce::Graphics& g)
         }
 
         drawGlassPanel (716, 82, 272, 294, isNoise ? "NOISE FILTER" : (isSampler ? "SAMPLER FILTER" : "FILTER"));
-        drawGlassPanel (12,  384, 316, 162, isNoise ? "NOISE AMP ENV" : (isSampler ? "SAMPLER AMP ENV" : "AMP ENV"));
+
+        const juce::String ampEnvTitle = isFm
+            ? ("OP " + juce::String (selectedFmOp + 1) + " ADSR")
+            : (isNoise ? "NOISE AMP ENV" : (isSampler ? "SAMPLER AMP ENV" : "AMP ENV"));
+        drawGlassPanel (12, 384, 316, 162, ampEnvTitle);
+
         drawGlassPanel (336, 384, 328, 162, "VOICES & MASTER");
         drawGlassPanel (672, 384, 316, 162, isNoise ? "NOISE FILTER ENV" : (isSampler ? "SAMPLER FILTER ENV" : "FILTER ENV"));
 
-        if (! isNs)
+        if (! isNs && ! isFm)
         {
             g.setColour (activeOscTab == 1 ? kCyan.withAlpha (0.82f) : juce::Colours::white.withAlpha (0.42f));
             g.setFont (juce::Font (juce::FontOptions (10.5f * s)));
@@ -1288,6 +1388,12 @@ void MiSinteEditor::resized()
 
     // Visor gigante de Sampler
     samplerDisplay.setBounds (S (20), S (140), S (298), S (192));
+
+    // Motor FM
+    fmAlgoPanel.setBounds      (S (18),  S (114), S (304), S (226));
+    fmSubOpsBtn.setBounds      (S (524), S (87),  S (86),  S (18));
+    fmSubTuneBtn.setBounds     (S (614), S (87),  S (86),  S (18));
+    fmOperatorsPanel.setBounds (S (342), S (108), S (360), S (262));
 
     waveDisplay.setBounds (S (22), S (116), S (294), S (86));
     oscVolLabel.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
