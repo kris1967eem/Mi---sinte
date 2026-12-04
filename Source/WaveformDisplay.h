@@ -303,19 +303,24 @@ private:
             }
             else
             {
-                // Frames already passed remain faintly visible. Frames still ahead
-                // are deliberately much darker, so the active frame is unmistakable.
+                // Only the currently sounding frame is bright.
+                // Passed frames fall back to a very subdued trace; upcoming frames
+                // stay even darker so the eye follows the active cyan waveform.
                 const bool alreadyPlayed = depth < pos;
                 const float distance = std::abs (depth - pos);
-                const float distanceFade = 1.0f - std::clamp (distance * 1.15f, 0.0f, 0.78f);
+                const float distanceFade = 1.0f - std::clamp (distance * 0.90f, 0.0f, 0.70f);
+
+                // Keep both groups deliberately low-contrast. Previously played
+                // rows are dim, while rows still ahead are almost background-level.
                 const float alpha = alreadyPlayed
-                                  ? (0.18f + 0.17f * distanceFade) * dim
-                                  : (0.035f + 0.075f * distanceFade) * dim;
+                                  ? (0.045f + 0.025f * distanceFade) * dim
+                                  : (0.018f + 0.020f * distanceFade) * dim;
+
                 const juce::Colour frameColour = alreadyPlayed
-                                               ? juce::Colour (0xff249bb8)
-                                               : juce::Colour (0xff17647c);
+                                               ? juce::Colour (0xff17677d)
+                                               : juce::Colour (0xff104454);
                 g.setColour (frameColour.withAlpha (alpha));
-                g.strokePath (wave, juce::PathStrokeType (alreadyPlayed ? 0.90f : 0.68f,
+                g.strokePath (wave, juce::PathStrokeType (alreadyPlayed ? 0.72f : 0.58f,
                                                           juce::PathStrokeType::curved,
                                                           juce::PathStrokeType::rounded));
             }
