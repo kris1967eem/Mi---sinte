@@ -307,6 +307,8 @@ juce::AudioProcessorEditor* MiSinteProcessor::createEditor() { return new MiSint
 
 void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData) {
     auto state = apvts.copyState();
+    // Mark the compact filter-choice layout so future sessions are not migrated twice.
+    state.setProperty ("filterSchemaVersion", 2, nullptr);
     std::unique_ptr<juce::XmlElement> xml (state.createXml());
     copyXmlToBinary (*xml, destData);
 }
@@ -314,7 +316,43 @@ void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData) {
 void MiSinteProcessor::setStateInformation (const void* data, int size) {
     std::unique_ptr<juce::XmlElement> xml (getXmlFromBinary (data, size));
     if (xml != nullptr && xml->hasTagName (apvts.state.getType()))
-        apvts.replaceState (juce::ValueTree::fromXml (*xml));
+    {
+        auto restored = juce::ValueTree::fromXml (*xml);
+
+        // Older builds exposed All-Pass / Dual Notch / Modal in the choice list.
+        // Translate their stored indices to the new compact list, preserving the
+        // remaining filters (notably Flanger, DJ Filter and Lo-Fi S&H).
+        if (! restored.hasProperty ("filterSchemaVersion"))
+        {
+            for (int i = 0; i < restored.getNumChildren(); ++i)
+            {
+                auto parameter = restored.getChild (i);
+                if (! parameter.hasProperty ("id") || ! parameter.hasProperty ("value"))
+                    continue;
+
+                const auto id = parameter.getProperty ("id").toString();
+                if (! id.endsWith ("ftype"))
+                    continue;
+
+                const int oldIndex = (int) parameter.getProperty ("value");
+                int newIndex = oldIndex;
+                switch (oldIndex)
+                {
+                    case 11: newIndex = 0;  break; // removed All-Pass -> LP12
+                    case 12: newIndex = 11; break; // Flanger
+                    case 13: newIndex = 12; break; // DJ Filter
+                    case 14: newIndex = 0;  break; // removed Dual Notch -> LP12
+                    case 15: newIndex = 0;  break; // removed Modal -> LP12
+                    case 16: newIndex = 13; break; // Lo-Fi S&H
+                    default: break;
+                }
+                parameter.setProperty ("value", newIndex, nullptr);
+            }
+            restored.setProperty ("filterSchemaVersion", 2, nullptr);
+        }
+
+        apvts.replaceState (restored);
+    }
 }
 
 void MiSinteProcessor::initPatch()

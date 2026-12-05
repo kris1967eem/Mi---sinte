@@ -21,9 +21,8 @@ namespace diffrakt
         return {
             "LP 12", "HP 12", "BP 12", "Notch",
             "LP 24", "HP 24", "Acid",
-            "Comb +", "Comb -", "Formant", "Phaser",
-            "All-Pass", "Flanger", "DJ Filter", "Dual Notch",
-            "Modal", "Lo-Fi S&H"
+            "Comb +", "Comb -", "Formants AEIOU", "Phaser",
+            "Flanger", "DJ Filter", "Lo-Fi S&H", "Resonator 5-Band"
         };
     }
 

@@ -13,8 +13,7 @@ public:
         LP12 = 0, HP12, BP12, Notch,
         LP24, HP24, Acid,
         CombPlus, CombMinus, Formant, Phaser,
-        AllPass, Flanger, DjFilter, DualNotch,
-        Modal, LoFiSH,
+        Flanger, DjFilter, LoFiSH, Resonator,
         NumModes
     };
 
@@ -98,20 +97,36 @@ public:
 
             case Formant:
             {
-                const double norm = std::clamp (std::log (curFc / 20.0) / kLog1000, 0.0, 1.0);
-                static constexpr double f1Tbl[5] = { 300.0, 450.0,  730.0,  530.0,  270.0 };
-                static constexpr double f2Tbl[5] = { 870.0, 800.0, 1090.0, 1840.0, 2290.0 };
-                static constexpr double f3Tbl[5] = { 2240.0, 2830.0, 2440.0, 2480.0, 3010.0 };
-                const double scaled = norm * 4.0;
-                const int idx = std::min (3, (int) scaled);
-                const double t = scaled - (double) idx;
-                const double f1 = f1Tbl[idx] + (f1Tbl[idx + 1] - f1Tbl[idx]) * t;
-                const double f2 = f2Tbl[idx] + (f2Tbl[idx + 1] - f2Tbl[idx]) * t;
-                const double f3 = f3Tbl[idx] + (f3Tbl[idx + 1] - f3Tbl[idx]) * t;
-                const double q = 1.0 / (3.2 + curReso * 12.0);
-                setSvf (0, f1, q);
-                setSvf (1, f2, q);
-                setSvf (2, f3, q * 1.2);
+                // Five-formant vocal tract. Cutoff sweeps smoothly through A-E-I-O-U.
+                // Each vowel has five resonant peaks (F1..F5); RESO controls bandwidth.
+                static constexpr double formants[5][5] = {
+                    { 800.0, 1200.0, 2500.0, 3500.0, 4500.0 }, // A
+                    { 400.0, 2000.0, 2600.0, 3500.0, 4500.0 }, // E
+                    { 300.0, 2300.0, 3000.0, 3800.0, 4600.0 }, // I
+                    { 500.0,  900.0, 2500.0, 3500.0, 4500.0 }, // O
+                    { 350.0,  800.0, 2200.0, 3300.0, 4300.0 }  // U
+                };
+                const double position = std::clamp (std::log (curFc / 20.0) / kLog1000, 0.0, 1.0) * 4.0;
+                const int vowel = std::min (3, (int) position);
+                const double morph = position - (double) vowel;
+                const double q = 4.0 + curReso * 13.0;
+                for (int band = 0; band < 5; ++band)
+                {
+                    const double f = formants[vowel][band]
+                                   + (formants[vowel + 1][band] - formants[vowel][band]) * morph;
+                    setSvf (band, f, 1.0 / q);
+                }
+                break;
+            }
+
+            case Resonator:
+            {
+                // Five parallel, harmonically spaced resonators. Cutoff sets the root;
+                // RESO narrows the bands and increases the resonant character.
+                static constexpr double ratios[5] = { 1.0, 1.50, 2.01, 2.52, 3.03 };
+                const double q = 3.0 + curReso * 25.0;
+                for (int band = 0; band < 5; ++band)
+                    setSvf (band, std::min (0.45 * sampleRate, curFc * ratios[band]), 1.0 / q);
                 break;
             }
 
@@ -123,13 +138,6 @@ public:
                 break;
             }
 
-            case AllPass:
-            {
-                const double kAp = 1.0 / (0.6 + curReso * 6.0);
-                setSvf (0, curFc, kAp);
-                setSvf (1, std::min (curFc * 1.25, 0.45 * sampleRate), kAp);
-                break;
-            }
 
             case Flanger:
             {
@@ -161,22 +169,7 @@ public:
                 break;
             }
 
-            case DualNotch:
-            {
-                const double kDn = 1.0 / (0.7 + curReso * 8.0);
-                setSvf (0, std::max (20.0, curFc * 0.65), kDn);
-                setSvf (1, std::min (0.45 * sampleRate, curFc * 1.55), kDn);
-                break;
-            }
 
-            case Modal:
-            {
-                const double qm = 1.0 / (4.0 + curReso * 42.0);
-                setSvf (0, curFc, qm);
-                setSvf (1, std::min (0.45 * sampleRate, curFc * 1.5), qm);
-                setSvf (2, std::min (0.45 * sampleRate, curFc * 2.0), qm * 1.2);
-                break;
-            }
 
             case LoFiSH:
             {
@@ -209,9 +202,14 @@ public:
                 outR = (float) tickSvf (0, inR, 2, true);
                 break;
             case Notch:
-                outL = (float) tickSvf (0, inL, 3, false);
-                outR = (float) tickSvf (0, inR, 3, true);
+            {
+                // RESO adds a positive, controllable band-pass peak at the notch centre.
+                const double l = tickSvf (0, inL, 5, false);
+                const double r = tickSvf (0, inR, 5, true);
+                outL = (float) l;
+                outR = (float) r;
                 break;
+            }
 
             case LP24:
             {
@@ -243,11 +241,33 @@ public:
 
             case Formant:
             {
-                const double dry = 0.12 * (1.0 - 0.6 * curReso);
-                const double yL = dry * inL + 0.90 * tickSvf (0, inL, 2, false) + 0.75 * tickSvf (1, inL, 2, false) + 0.45 * tickSvf (2, inL, 2, false);
-                const double yR = dry * inR + 0.90 * tickSvf (0, inR, 2, true)  + 0.75 * tickSvf (1, inR, 2, true)  + 0.45 * tickSvf (2, inR, 2, true);
-                outL = (float) (yL * 0.55);
-                outR = (float) (yR * 0.55);
+                static constexpr double gains[5] = { 1.00, 0.86, 0.66, 0.43, 0.28 };
+                double vocalL = 0.0, vocalR = 0.0;
+                for (int band = 0; band < 5; ++band)
+                {
+                    vocalL += gains[band] * tickSvf (band, inL, 2, false);
+                    vocalR += gains[band] * tickSvf (band, inR, 2, true);
+                }
+                constexpr double norm = 1.0 / 3.23;
+                const double wet = 0.88;
+                outL = (float) ((1.0 - wet) * inL + wet * vocalL * norm);
+                outR = (float) ((1.0 - wet) * inR + wet * vocalR * norm);
+                break;
+            }
+
+            case Resonator:
+            {
+                static constexpr double gains[5] = { 1.00, 0.82, 0.66, 0.50, 0.38 };
+                double resonantL = 0.0, resonantR = 0.0;
+                for (int band = 0; band < 5; ++band)
+                {
+                    resonantL += gains[band] * tickSvf (band, inL, 2, false);
+                    resonantR += gains[band] * tickSvf (band, inR, 2, true);
+                }
+                constexpr double norm = 1.0 / 3.36;
+                const double wet = 0.55 + 0.35 * curReso;
+                outL = (float) ((1.0 - wet) * inL + wet * resonantL * norm);
+                outR = (float) ((1.0 - wet) * inR + wet * resonantR * norm);
                 break;
             }
 
@@ -269,15 +289,6 @@ public:
                 }
                 outL = (float) (0.55 * (inL + xL));
                 outR = (float) (0.55 * (inR + xR));
-                break;
-            }
-
-            case AllPass:
-            {
-                const double l1 = tickSvf (0, inL, 4, false);
-                const double r1 = tickSvf (0, inR, 4, true);
-                outL = (float) tickSvf (1, l1, 4, false);
-                outR = (float) tickSvf (1, r1, 4, true);
                 break;
             }
 
@@ -317,25 +328,6 @@ public:
                     outR = (float) inR;
                 }
                 break;
-
-            case DualNotch:
-            {
-                const double l1 = tickSvf (0, inL, 3, false);
-                const double r1 = tickSvf (0, inR, 3, true);
-                outL = (float) tickSvf (1, l1, 3, false);
-                outR = (float) tickSvf (1, r1, 3, true);
-                break;
-            }
-
-            case Modal:
-            {
-                const double dry = 0.25 * (1.0 - 0.85 * curReso);
-                const double yL = dry * inL + 0.70 * tickSvf (0, inL, 2, false) + 0.50 * tickSvf (1, inL, 2, false) + 0.35 * tickSvf (2, inL, 2, false);
-                const double yR = dry * inR + 0.70 * tickSvf (0, inR, 2, true)  + 0.50 * tickSvf (1, inR, 2, true)  + 0.35 * tickSvf (2, inR, 2, true);
-                outL = (float) (yL * 0.6);
-                outR = (float) (yR * 0.6);
-                break;
-            }
 
             case LoFiSH:
             {
@@ -407,6 +399,7 @@ private:
             case 1:  return hp;
             case 2:  return s.k * bp;
             case 3:  return hp + lp;
+            case 5:  return hp + lp + (4.0 * curReso) * s.k * bp;
             default: return hp + lp - s.k * bp;
         }
     }
@@ -470,7 +463,7 @@ private:
     int curMode = LP12;
     double curFc = 20000.0, curReso = 0.1;
 
-    std::array<SvfState, 3> svf;
+    std::array<SvfState, 5> svf;
     double acidSt[4] {}, acidStR[4] {};
     double acidG = 0.2, acidFb = 0.0;
     double apStateL[6] {}, apStateR[6] {};

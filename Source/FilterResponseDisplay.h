@@ -138,8 +138,14 @@ private:
             case CreativeFilter::LP12:
             case CreativeFilter::HP12:
             case CreativeFilter::BP12:
-            case CreativeFilter::Notch:
                 return 20.0 * std::log10 (juce::jmax (std::abs (svfH (type, f, fc, k, fs)), 1.0e-6));
+
+            case CreativeFilter::Notch:
+            {
+                const auto notch = svfH (3, f, fc, k, fs);
+                const auto peak = svfH (2, f, fc, k, fs) * (4.0 * reso);
+                return 20.0 * std::log10 (juce::jmax (std::abs (notch + peak), 1.0e-6));
+            }
 
             case CreativeFilter::LP24:
             {
@@ -177,22 +183,39 @@ private:
 
             case CreativeFilter::Formant:
             {
-                const double norm = std::clamp (std::log (fc / 20.0) / 6.907755278982137, 0.0, 1.0);
-                static constexpr double f1Tbl[5] = { 300.0, 450.0, 730.0, 530.0, 270.0 };
-                static constexpr double f2Tbl[5] = { 870.0, 800.0, 1090.0, 1840.0, 2290.0 };
-                static constexpr double f3Tbl[5] = { 2240.0, 2830.0, 2440.0, 2480.0, 3010.0 };
-                const double sc = norm * 4.0;
-                const int idx = std::min (3, (int) sc);
-                const double t = sc - (double) idx;
-                const double f1 = f1Tbl[idx] + (f1Tbl[idx + 1] - f1Tbl[idx]) * t;
-                const double f2 = f2Tbl[idx] + (f2Tbl[idx + 1] - f2Tbl[idx]) * t;
-                const double f3 = f3Tbl[idx] + (f3Tbl[idx + 1] - f3Tbl[idx]) * t;
-                const double q = 1.0 / (3.2 + reso * 12.0);
-                const double dry = 0.12 * (1.0 - 0.6 * reso);
-                const auto H = 0.55 * (std::complex<double> (dry, 0.0)
-                               + 0.90 * svfH (2, f, f1, q, fs)
-                               + 0.75 * svfH (2, f, f2, q, fs)
-                               + 0.45 * svfH (2, f, f3, q * 1.2, fs));
+                static constexpr double formants[5][5] = {
+                    { 800.0, 1200.0, 2500.0, 3500.0, 4500.0 },
+                    { 400.0, 2000.0, 2600.0, 3500.0, 4500.0 },
+                    { 300.0, 2300.0, 3000.0, 3800.0, 4600.0 },
+                    { 500.0,  900.0, 2500.0, 3500.0, 4500.0 },
+                    { 350.0,  800.0, 2200.0, 3300.0, 4300.0 }
+                };
+                static constexpr double gains[5] = { 1.00, 0.86, 0.66, 0.43, 0.28 };
+                const double position = std::clamp (std::log (fc / 20.0) / 6.907755278982137, 0.0, 1.0) * 4.0;
+                const int vowel = std::min (3, (int) position);
+                const double morph = position - (double) vowel;
+                const double q = 4.0 + reso * 13.0;
+                std::complex<double> H (0.12, 0.0);
+                for (int band = 0; band < 5; ++band)
+                {
+                    const double fBand = formants[vowel][band] + (formants[vowel + 1][band] - formants[vowel][band]) * morph;
+                    H += 0.88 * (gains[band] / 3.23) * svfH (2, f, fBand, 1.0 / q, fs);
+                }
+                return 20.0 * std::log10 (juce::jmax (std::abs (H), 1.0e-6));
+            }
+
+            case CreativeFilter::Resonator:
+            {
+                static constexpr double ratios[5] = { 1.0, 1.50, 2.01, 2.52, 3.03 };
+                static constexpr double gains[5] = { 1.00, 0.82, 0.66, 0.50, 0.38 };
+                const double q = 3.0 + reso * 25.0;
+                std::complex<double> H (0.0, 0.0);
+                for (int band = 0; band < 5; ++band)
+                {
+                    const double fBand = std::min (0.45 * fs, fc * ratios[band]);
+                    H += (0.55 + 0.35 * reso) * (gains[band] / 3.36) * svfH (2, f, fBand, 1.0 / q, fs);
+                }
+                H += std::complex<double> (0.45 - 0.35 * reso, 0.0);
                 return 20.0 * std::log10 (juce::jmax (std::abs (H), 1.0e-6));
             }
 
@@ -208,11 +231,6 @@ private:
                 return 20.0 * std::log10 (juce::jmax (std::abs (H), 1.0e-6));
             }
 
-            case CreativeFilter::AllPass:
-            {
-                // An ideal all-pass changes phase, not magnitude: show its true 0 dB response.
-                return 0.0;
-            }
 
             case CreativeFilter::Flanger:
             {
@@ -242,24 +260,7 @@ private:
                 return 0.0;
             }
 
-            case CreativeFilter::DualNotch:
-            {
-                const double kDn = 1.0 / (0.7 + reso * 8.0);
-                const auto h1 = svfH (3, f, std::max (20.0, fc * 0.65), kDn, fs);
-                const auto h2 = svfH (3, f, std::min (0.45 * fs, fc * 1.55), kDn, fs);
-                return 20.0 * std::log10 (juce::jmax (std::abs (h1 * h2), 1.0e-6));
-            }
 
-            case CreativeFilter::Modal:
-            {
-                const double qm = 1.0 / (4.0 + reso * 42.0);
-                const double dry = 0.25 * (1.0 - 0.85 * reso);
-                const auto H = 0.60 * (std::complex<double> (dry, 0.0)
-                               + 0.70 * svfH (2, f, fc, qm, fs)
-                               + 0.50 * svfH (2, f, std::min (0.45 * fs, fc * 1.5), qm, fs)
-                               + 0.35 * svfH (2, f, std::min (0.45 * fs, fc * 2.0), qm * 1.2, fs));
-                return 20.0 * std::log10 (juce::jmax (std::abs (H), 1.0e-6));
-            }
 
             case CreativeFilter::LoFiSH:
                 return 20.0 * std::log10 (juce::jmax (std::abs (svfH (0, f, std::min (fc, 0.45 * std::min (fc * 2.4, fs)), k, fs)), 1.0e-6));
