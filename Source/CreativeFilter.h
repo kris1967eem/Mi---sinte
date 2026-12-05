@@ -61,7 +61,11 @@ public:
         curReso = std::clamp (reso01, 0.0, 1.0);
         curFc   = std::clamp (fcHz, 20.0, 0.45 * sampleRate);
 
-        const double k = 1.0 / (0.5 * std::pow (40.0, curReso));
+        // Musical resonance range: Q moves from a Butterworth-like response
+        // to a strong but still controllable peak. The previous exponential
+        // mapping reached Q=20 and made many modes excessively narrow.
+        const double qMain = 0.7071067811865476 * std::pow (4.0 / 0.7071067811865476, curReso);
+        const double k = 1.0 / qMain;
 
         switch (curMode)
         {
@@ -100,16 +104,18 @@ public:
                 // Five-formant vocal tract. Cutoff sweeps smoothly through A-E-I-O-U.
                 // Each vowel has five resonant peaks (F1..F5); RESO controls bandwidth.
                 static constexpr double formants[5][5] = {
-                    { 800.0, 1200.0, 2500.0, 3500.0, 4500.0 }, // A
-                    { 400.0, 2000.0, 2600.0, 3500.0, 4500.0 }, // E
-                    { 300.0, 2300.0, 3000.0, 3800.0, 4600.0 }, // I
-                    { 500.0,  900.0, 2500.0, 3500.0, 4500.0 }, // O
-                    { 350.0,  800.0, 2200.0, 3300.0, 4300.0 }  // U
+                    { 800.0, 1150.0, 2900.0, 3900.0, 4950.0 }, // A
+                    { 400.0, 1700.0, 2600.0, 3200.0, 3600.0 }, // E
+                    { 350.0, 2000.0, 2800.0, 3600.0, 4200.0 }, // I
+                    { 450.0,  800.0, 2830.0, 3800.0, 4950.0 }, // O
+                    { 325.0,  700.0, 2530.0, 3500.0, 4500.0 }  // U
                 };
                 const double position = std::clamp (std::log (curFc / 20.0) / kLog1000, 0.0, 1.0) * 4.0;
                 const int vowel = std::min (3, (int) position);
                 const double morph = position - (double) vowel;
-                const double q = 4.0 + curReso * 13.0;
+                // Wider, more vocal formants; excessive Q made I/O/U lose
+                // their upper formants and sound weak on pitched waveforms.
+                const double q = 2.4 + curReso * 3.6;
                 for (int band = 0; band < 5; ++band)
                 {
                     const double f = formants[vowel][band]
@@ -121,10 +127,10 @@ public:
 
             case Resonator:
             {
-                // Five parallel, harmonically spaced resonators. Cutoff sets the root;
-                // RESO narrows the bands and increases the resonant character.
-                static constexpr double ratios[5] = { 1.0, 1.50, 2.01, 2.52, 3.03 };
-                const double q = 3.0 + curReso * 25.0;
+                // Five parallel resonators tuned to the harmonic series.
+                // The old in-between ratios sounded metallic and unpitched.
+                static constexpr double ratios[5] = { 1.0, 2.0, 3.0, 4.0, 5.0 };
+                const double q = 2.2 + curReso * 3.8;
                 for (int band = 0; band < 5; ++band)
                     setSvf (band, std::min (0.45 * sampleRate, curFc * ratios[band]), 1.0 / q);
                 break;
@@ -248,26 +254,34 @@ public:
                     vocalL += gains[band] * tickSvf (band, inL, 2, false);
                     vocalR += gains[band] * tickSvf (band, inR, 2, true);
                 }
-                constexpr double norm = 1.0 / 3.23;
-                const double wet = 0.88;
-                outL = (float) ((1.0 - wet) * inL + wet * vocalL * norm);
-                outR = (float) ((1.0 - wet) * inR + wet * vocalR * norm);
+                // Do not divide by the sum of all five band gains: most notes
+                // excite only one or two formants, so that normalization caused
+                // a 10 dB-class level loss, especially on I/O/U.
+                const double wet = 0.78;
+                // Narrower bands carry less broadband energy. Add a gentle
+                // Q-dependent make-up gain so RESO changes character, not level.
+                const double formantMakeup = 1.25 * std::pow ((2.4 + curReso * 3.6) / 2.4, 0.58);
+                outL = (float) ((1.0 - wet) * inL + wet * vocalL * formantMakeup);
+                outR = (float) ((1.0 - wet) * inR + wet * vocalR * formantMakeup);
                 break;
             }
 
             case Resonator:
             {
-                static constexpr double gains[5] = { 1.00, 0.82, 0.66, 0.50, 0.38 };
+                static constexpr double gains[5] = { 1.00, 0.72, 0.52, 0.38, 0.28 };
                 double resonantL = 0.0, resonantR = 0.0;
                 for (int band = 0; band < 5; ++band)
                 {
                     resonantL += gains[band] * tickSvf (band, inL, 2, false);
                     resonantR += gains[band] * tickSvf (band, inR, 2, true);
                 }
-                constexpr double norm = 1.0 / 3.36;
-                const double wet = 0.55 + 0.35 * curReso;
-                outL = (float) ((1.0 - wet) * inL + wet * resonantL * norm);
-                outR = (float) ((1.0 - wet) * inR + wet * resonantR * norm);
+                // Normalize to the strongest individual partial, not the sum
+                // of all partial weights. A resonator should retain level when
+                // only one harmonic is strongly excited.
+                const double wet = 0.68;
+                const double resonatorMakeup = std::pow ((2.2 + curReso * 3.8) / 2.2, 0.20);
+                outL = (float) ((1.0 - wet) * inL + wet * resonantL * resonatorMakeup);
+                outR = (float) ((1.0 - wet) * inR + wet * resonantR * resonatorMakeup);
                 break;
             }
 
@@ -350,6 +364,16 @@ public:
                 outL = (float) inL;
                 outR = (float) inR;
                 break;
+        }
+
+        // A small, bounded make-up gain keeps the output level more consistent
+        // across the filter bank as RESO increases. Formant and Resonator have
+        // dedicated, frequency-aware compensation in their own mix stages.
+        if (curMode != Formant && curMode != Resonator)
+        {
+            const float makeup = (float) (1.0 + 0.35 * curReso);
+            outL *= makeup;
+            outR *= makeup;
         }
     }
 
