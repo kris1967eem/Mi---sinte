@@ -16,6 +16,10 @@ MiSinteProcessor::MiSinteProcessor()
     for (auto& wt : layerWavetables)
         wt = defWt;
 
+    auto defGranular = granular::makeDefaultSample();
+    for (auto& g : granularData)
+        g = defGranular;
+
     for (auto& t : lfoTables) t.store (0.0f);
     for (int i = 0; i < kNumLfos; ++i) {
         lfoWaveName[i] = "";
@@ -84,6 +88,12 @@ MiSinteProcessor::MiSinteProcessor()
             {
                 u.fm.bind (apvts, p);
             }
+            else if (osc == diffrakt::OscGRA)
+            {
+                u.gra.bind (apvts, p);
+                u.granData = granularData[(size_t) layer];
+                u.dispGra  = &granDisplays[(size_t) layer];
+            }
 
             u.dispFilter = &filterDisplays[(size_t) layer][(size_t) osc];
         }
@@ -137,28 +147,6 @@ MiSinteProcessor::MiSinteProcessor()
     vp.sampler.dispPlayhead01 = &samplerPlayhead01;
     vp.sampler.dispFilter     = &samplerFilterDisplay;
 
-    vp.resonator.on        = apvts.getRawParameterValue ("res_on");
-    vp.resonator.model     = apvts.getRawParameterValue ("res_model");
-    vp.resonator.exciter   = apvts.getRawParameterValue ("res_exciter");
-    vp.resonator.pitch     = apvts.getRawParameterValue ("res_pitch");
-    vp.resonator.decay     = apvts.getRawParameterValue ("res_decay");
-    vp.resonator.damping   = apvts.getRawParameterValue ("res_damping");
-    vp.resonator.material  = apvts.getRawParameterValue ("res_material");
-    vp.resonator.stiffness = apvts.getRawParameterValue ("res_stiffness");
-    vp.resonator.position  = apvts.getRawParameterValue ("res_position");
-    vp.resonator.tension   = apvts.getRawParameterValue ("res_tension");
-    vp.resonator.feedback  = apvts.getRawParameterValue ("res_feedback");
-    vp.resonator.mix       = apvts.getRawParameterValue ("res_mix");
-    for (int m = 0; m < PhysicalResonator::kModes; ++m)
-    {
-        const juce::String n = juce::String (m + 1);
-        vp.resonator.modeOn[(size_t) m]   = apvts.getRawParameterValue ("res_mode" + n + "_on");
-        vp.resonator.modeFreq[(size_t) m] = apvts.getRawParameterValue ("res_mode" + n + "_freq");
-        vp.resonator.modeAmp[(size_t) m]  = apvts.getRawParameterValue ("res_mode" + n + "_amp");
-        vp.resonator.modeDecay[(size_t) m]= apvts.getRawParameterValue ("res_mode" + n + "_decay");
-    }
-    resonatorParams = vp.resonator;
-
     vp.bpm = &hostBpm;
     vp.pbRange = apvts.getRawParameterValue ("pbRange");
     vp.lastNote = &lastNote;
@@ -200,8 +188,6 @@ void MiSinteProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     synth.setCurrentPlaybackSampleRate (sampleRate);
     noiseEngine.prepare (sampleRate);
-    noiseResonator.prepare (sampleRate);
-    noiseScratch.setSize (2, juce::jmax (1, samplesPerBlock), false, true, true);
 
     for (auto& row : filterDisplays)
         for (auto& d : row)
@@ -293,30 +279,7 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     globalLfo.renderBlock (buffer.getNumSamples(), retrigSample);
 
     synth.renderNextBlock (buffer, midi, 0, buffer.getNumSamples());
-
-    // Shared Noise is generated outside SynthVoice; isolate it so it can use the
-    // same resonator parameters without re-processing the already mixed voices.
-    const int numSamples = buffer.getNumSamples();
-    if (noiseScratch.getNumSamples() >= numSamples)
-    {
-        noiseScratch.clear (0, numSamples);
-        noiseEngine.process (noiseScratch, noiseParams);
-        const double noisePitch = juce::jlimit (0.0f, 127.0f, lastNote.load (std::memory_order_relaxed) >= 0.0f
-                                               ? lastNote.load (std::memory_order_relaxed) : 60.0f);
-        float* nL = noiseScratch.getWritePointer (0);
-        float* nR = noiseScratch.getWritePointer (1);
-        for (int i = 0; i < numSamples; ++i)
-            noiseResonator.process (nL[i], nR[i], resonatorParams, noisePitch);
-        for (int ch = 0; ch < juce::jmin (buffer.getNumChannels(), noiseScratch.getNumChannels()); ++ch)
-            buffer.addFrom (ch, 0, noiseScratch, ch, 0, numSamples);
-    }
-    else
-    {
-        // Defensive fallback for an unexpectedly oversized host block.
-        noiseEngine.process (buffer, noiseParams);
-    }
-    if (apvts.getRawParameterValue ("res_on")->load (std::memory_order_relaxed) < 0.5f)
-        noiseResonator.reset();
+    noiseEngine.process (buffer, noiseParams);
 
     int activeAfter = 0;
     for (int v = 0; v < synth.getNumVoices(); ++v)
@@ -356,6 +319,11 @@ void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData) {
     auto state = apvts.copyState();
     // Mark the compact filter-choice layout so future sessions are not migrated twice.
     state.setProperty ("filterSchemaVersion", 2, nullptr);
+
+    // Ruta del sample cargado en el oscilador granular de cada capa (vacia = sample por defecto)
+    for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+        state.setProperty ("granularPath" + juce::String (layer), granularPath[(size_t) layer], nullptr);
+
     std::unique_ptr<juce::XmlElement> xml (state.createXml());
     copyXmlToBinary (*xml, destData);
 }
@@ -399,6 +367,18 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
         }
 
         apvts.replaceState (restored);
+
+        // Recarga los samples del oscilador granular (si el archivo ya no existe se queda el sample por defecto)
+        for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+        {
+            const auto path = restored.getProperty ("granularPath" + juce::String (layer)).toString();
+            if (path.isNotEmpty())
+            {
+                const juce::File f (path);
+                if (f.existsAsFile())
+                    loadGranularFile (layer, f, false);
+            }
+        }
     }
 }
 
@@ -447,6 +427,41 @@ juce::String MiSinteProcessor::getWavetableName (int layer) const
     const int l = juce::jlimit (0, diffrakt::kNumLayers - 1, layer);
     const juce::ScopedLock sl (getCallbackLock());
     return (layerWavetables[(size_t) l] != nullptr) ? layerWavetables[(size_t) l]->name : juce::String();
+}
+
+bool MiSinteProcessor::loadGranularFile (int layer, const juce::File& file, bool enableUnit)
+{
+    if (layer < 0 || layer >= diffrakt::kNumLayers)
+        return false;
+
+    // La carga y el calculo de picos se hacen aqui, fuera del hilo de audio
+    SamplerLoader loader;
+    auto loaded = loader.loadFromFile (file);
+    if (loaded == nullptr)
+        return false;
+
+    {
+        const juce::ScopedLock sl (getCallbackLock());
+        granularData[(size_t) layer] = loaded;
+        granularPath[(size_t) layer] = file.getFullPathName();
+        for (int i = 0; i < synth.getNumVoices(); ++i)
+        {
+            if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
+                voice->setGranularData (layer, loaded);
+        }
+    }
+
+    if (enableUnit)
+    {
+        const auto pId = diffrakt::unitPrefix (layer, diffrakt::OscGRA) + "on";
+        if (auto* p = apvts.getParameter (pId))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (1.0f);
+            p->endChangeGesture();
+        }
+    }
+    return true;
 }
 
 bool MiSinteProcessor::loadSamplerFile (const juce::File& file)

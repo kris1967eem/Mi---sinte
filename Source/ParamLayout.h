@@ -4,6 +4,7 @@
 #include "DelayParameters.h"
 #include "ReverbParameters.h"
 #include "FM/FMAlgorithm.h"
+#include "GranularParams.h"
 #include "SynthVoice.h"
 
 namespace diffrakt_layout
@@ -104,29 +105,11 @@ namespace diffrakt_layout
                         layout.add (std::make_unique<AudioParameterFloat> (ParameterID { opP + "r", 1 }, opL + "Release", timeRange (15.0f), 0.300f));
                     }
                 }
+                else if (osc == diffrakt::OscGRA)
+                {
+                    granular::addParameters (layout, p, label);
+                }
             }
-        }
-
-        // 2b. PHYSICAL RESONATOR (per voice, before voice summing)
-        layout.add (std::make_unique<AudioParameterBool>   (ParameterID { "res_on", 1 },       "Resonator On", false));
-        layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "res_model", 1 },    "Resonator Model", StringArray { "String", "Metal / Plate", "Membrane", "Free Modes" }, 0));
-        layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "res_exciter", 1 },  "Resonator Exciter", StringArray { "Impulse", "Pluck", "Bow", "Noise" }, 1));
-        layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "res_pitch", 1 },    "Resonator Pitch", NormalisableRange<float> (-36.0f, 36.0f, 0.01f), 0.0f));
-        layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "res_decay", 1 },    "Resonator Decay", NormalisableRange<float> (0.05f, 12.0f, 0.0f, 0.35f), 2.0f));
-        layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "res_damping", 1 },  "Resonator Damping", NormalisableRange<float> (0.0f, 1.0f), 0.25f));
-        layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "res_material", 1 },  "Resonator Material", NormalisableRange<float> (0.0f, 1.0f), 0.5f));
-        layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "res_stiffness", 1 }, "Resonator Stiffness", NormalisableRange<float> (0.0f, 1.0f), 0.2f));
-        layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "res_position", 1 },  "Resonator Position", NormalisableRange<float> (0.01f, 0.99f), 0.25f));
-        layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "res_tension", 1 },   "Resonator Tension", NormalisableRange<float> (0.0f, 1.0f), 0.5f));
-        layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "res_feedback", 1 },  "Resonator Feedback", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
-        layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "res_mix", 1 },       "Resonator Mix", NormalisableRange<float> (0.0f, 1.0f), 0.5f));
-        for (int m = 0; m < 8; ++m)
-        {
-            const String n = String (m + 1);
-            layout.add (std::make_unique<AudioParameterBool>  (ParameterID { "res_mode" + n + "_on", 1 },   "Res Mode " + n + " On", m < 4));
-            layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "res_mode" + n + "_freq", 1 }, "Res Mode " + n + " Frequency", NormalisableRange<float> (20.0f, 18000.0f, 0.0f, 0.25f), 220.0f * (float) (m + 1)));
-            layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "res_mode" + n + "_amp", 1 },  "Res Mode " + n + " Amplitude", NormalisableRange<float> (0.0f, 1.0f), m == 0 ? 1.0f : 0.35f));
-            layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "res_mode" + n + "_decay", 1 },"Res Mode " + n + " Decay", NormalisableRange<float> (0.05f, 12.0f, 0.0f, 0.35f), 2.0f));
         }
 
         // 3. NOISE
@@ -184,7 +167,7 @@ namespace diffrakt_layout
         const StringArray lfoDestChoices {
             "Off", "Pitch", "Cutoff", "Reso", "Volume", "Detune", "PW", "Sync",
             "Rate 1", "Rate 2", "Rate 3", "Rate 4",
-            "WT Pos", "WT Warp"
+            "WT/GRA Pos", "WT Warp"
         };
 
         for (int i = 1; i <= kNumLfos; ++i) {

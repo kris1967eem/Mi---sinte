@@ -10,7 +10,7 @@
 #include "Wavetable/WTOscillator.h"
 #include "FM/FMAlgorithm.h"
 #include "FM/FMOscillator.h"
-#include "PhysicalResonator.h"
+#include "GranularParams.h"
 
 constexpr int kLfoTableSize = 2048;
 constexpr int kNumLfos = 4;
@@ -79,6 +79,10 @@ struct OscUnitParams
 
     fm_synth::FMUnitParamPtrs fm;
 
+    granular::GranularUnitParamPtrs gra;
+    std::shared_ptr<const SamplerData> granData = nullptr;
+    granular::GranularDisplayState*    dispGra  = nullptr;
+
     FilterDisplayState* dispFilter = nullptr;
     WtDisplayState*     dispWt     = nullptr;
 };
@@ -87,7 +91,6 @@ struct VoiceParams
 {
     OscUnitParams units[diffrakt::kNumLayers][diffrakt::kNumOscKinds];
     SamplerParams sampler;
-    PhysicalResonatorParams resonator;
 
     std::atomic<float>* lfoWave[kNumLfos]       {};
     std::atomic<float>* lfoRate[kNumLfos]       {};
@@ -363,12 +366,23 @@ public:
 
     explicit SynthVoice (const VoiceParams& p) : params (p)
     {
-        voiceScratch.setSize (2, kLfoControlRate, false, true, true);
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
             for (auto& osc : wtOscs[(size_t) layer])
                 osc.setWavetable (params.units[layer][diffrakt::OscWT].wavetableData);
 
         samplerEngine.setData (params.sampler.data);
+
+        for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+            granEngines[(size_t) layer].setData (params.units[layer][diffrakt::OscGRA].granData);
+    }
+
+    void setGranularData (int layer, std::shared_ptr<const SamplerData> data)
+    {
+        if (layer < 0 || layer >= diffrakt::kNumLayers)
+            return;
+
+        params.units[layer][diffrakt::OscGRA].granData = data;
+        granEngines[(size_t) layer].setData (data);
     }
 
     void setWavetable (int layer, std::shared_ptr<const wavetable::WavetableData> wt)
@@ -398,7 +412,6 @@ public:
         if (newRate > 0.0)
         {
             samplerEngine.setSampleRate (newRate);
-            resonator.prepare (newRate);
 
             for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
             {
@@ -418,6 +431,8 @@ public:
 
                 for (auto& fm : fmOscs[(size_t) layer])
                     fm.prepare (newRate);
+
+                granEngines[(size_t) layer].prepare (newRate);
             }
         }
     }
@@ -429,7 +444,6 @@ public:
         noteHeld = true;
         bendSemitones = wheelToSemitones (pitchWheelPos);
         level = velocity * 0.2f;
-        resonator.reset();
 
         const double last = (double) params.lastNote->load();
         params.lastNote->store ((float) midiNote);
@@ -442,7 +456,7 @@ public:
                 const auto& up = params.units[layer][osc];
                 auto& rt = units[(size_t) layer][(size_t) osc];
 
-                const bool isImplemented = (osc == diffrakt::OscVA || osc == diffrakt::OscWT || osc == diffrakt::OscFM);
+                const bool isImplemented = (osc == diffrakt::OscVA || osc == diffrakt::OscWT || osc == diffrakt::OscFM || osc == diffrakt::OscGRA);
                 const bool isOn = isImplemented && (up.on != nullptr) && (up.on->load (std::memory_order_relaxed) > 0.5f);
 
                 rt.activeInNote = isOn;
@@ -455,6 +469,8 @@ public:
                     if (osc == diffrakt::OscFM)
                         for (auto& fm : fmOscs[(size_t) layer])
                             fm.reset();
+                    if (osc == diffrakt::OscGRA)
+                        granEngines[(size_t) layer].reset();
                     continue;
                 }
 
@@ -497,6 +513,9 @@ public:
                 }
                 else
                 {
+                    if (osc == diffrakt::OscGRA)
+                        granEngines[(size_t) layer].startNote();
+
                     updateUnitEnvelopes (up, rt);
                     rt.adsr.noteOn();
                     rt.filterAdsr.noteOn();
@@ -551,7 +570,6 @@ public:
         }
         else
         {
-            resonator.reset();
             for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
                 for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
                 {
@@ -563,6 +581,8 @@ public:
                     if (osc == diffrakt::OscFM)
                         for (auto& fm : fmOscs[(size_t) layer])
                             fm.reset();
+                    if (osc == diffrakt::OscGRA)
+                        granEngines[(size_t) layer].reset();
                 }
             samplerEngine.reset();
             clearCurrentNote();
@@ -604,13 +624,12 @@ public:
         {
             const int chunk = juce::jmin (kLfoControlRate, numSamples - blockOff);
             updateLfos (sr, startSample + blockOff, chunk);
-            voiceScratch.clear (0, chunk);
 
             for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
             {
                 for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
                 {
-                    if (osc != diffrakt::OscVA && osc != diffrakt::OscWT && osc != diffrakt::OscFM)
+                    if (osc != diffrakt::OscVA && osc != diffrakt::OscWT && osc != diffrakt::OscFM && osc != diffrakt::OscGRA)
                         continue;
 
                     const auto& up = params.units[layer][osc];
@@ -626,6 +645,8 @@ public:
                         if (osc == diffrakt::OscFM)
                             for (auto& fm : fmOscs[(size_t) layer])
                                 fm.reset();
+                        if (osc == diffrakt::OscGRA)
+                            granEngines[(size_t) layer].reset();
                         continue;
                     }
 
@@ -658,6 +679,8 @@ public:
                                 if (osc == diffrakt::OscWT)
                                     wtOscs[(size_t) layer][(size_t) u].resetPhase (0.0f);
                             }
+                            if (osc == diffrakt::OscGRA)
+                                granEngines[(size_t) layer].startNote();
                             updateUnitEnvelopes (up, rt);
                             rt.adsr.noteOn();
                             rt.filterAdsr.noteOn();
@@ -683,37 +706,17 @@ public:
                         }
                     }
 
-                    renderUnitChunk (up, rt, layer, osc, voiceScratch, 0, chunk, sr);
+                    renderUnitChunk (up, rt, layer, osc, out, startSample + blockOff, chunk, sr,
+                                     isNewestNote && (blockOff + chunk >= numSamples));
                 }
             }
 
             if (samplerEngine.isActive())
-                samplerEngine.renderChunk (params.sampler, voiceScratch, 0, chunk,
+                samplerEngine.renderChunk (params.sampler, out, startSample + blockOff, chunk,
                                            isNewestNote && (blockOff + chunk >= numSamples));
-
-            // Sum all active sources for this voice, then excite its own resonator.
-            // This keeps modal state independent per MIDI voice and leaves other voices untouched.
-            float* voiceL = voiceScratch.getWritePointer (0);
-            float* voiceR = voiceScratch.getWritePointer (1);
-            float* outL = out.getWritePointer (0);
-            float* outR = out.getNumChannels() > 1 ? out.getWritePointer (1) : nullptr;
-            for (int i = 0; i < chunk; ++i)
-            {
-                float l = voiceL[i];
-                float r = voiceR[i];
-                resonator.process (l, r, params.resonator, targetNote + bendSemitones);
-                outL[startSample + blockOff + i] += l;
-                if (outR != nullptr)
-                    outR[startSample + blockOff + i] += r;
-            }
         }
 
-        const bool resonatorTail = params.resonator.on != nullptr
-            && params.resonator.on->load (std::memory_order_relaxed) > 0.5f
-            && params.resonator.mix != nullptr
-            && params.resonator.mix->load (std::memory_order_relaxed) > 1.0e-5f
-            && resonator.isActive();
-        bool anyAlive = samplerEngine.isActive() || resonatorTail;
+        bool anyAlive = samplerEngine.isActive();
         for (int layer = 0; layer < diffrakt::kNumLayers && ! anyAlive; ++layer)
             for (int osc = 0; osc < diffrakt::kNumOscKinds && ! anyAlive; ++osc)
             {
@@ -871,12 +874,12 @@ private:
         lfoVol = (float) juce::jlimit (0.0, 2.0, 1.0 + vol);
     }
 
-    void controlUpdateUnit (const OscUnitParams& up, OscUnitRuntime& rt, double sr, int n, int stepSamples)
+    void controlUpdateUnit (const OscUnitParams& up, OscUnitRuntime& rt, double sr, int n, int stepSamples, bool single = false)
     {
         const double glideTime = (double) up.glide->load();
-        const double driftAmt  = (double) up.drift->load();
-        const int mode = juce::jlimit (0, kNumModes - 1, (int) up.unisonMode->load());
-        const double detuneCents = (double) up.detune->load();
+        const double driftAmt  = single ? 0.0 : (double) up.drift->load();
+        const int mode = single ? 0 : juce::jlimit (0, kNumModes - 1, (int) up.unisonMode->load());
+        const double detuneCents = single ? 0.0 : (double) up.detune->load();
         const double stereoAmt = (double) up.stereo->load();
         const double tilt = (double) up.tilt->load();
 
@@ -960,10 +963,12 @@ private:
 
     void renderUnitChunk (const OscUnitParams& up, OscUnitRuntime& rt,
                           int layer, int osc,
-                          juce::AudioBuffer<float>& out, int startPos, int chunk, double sr)
+                          juce::AudioBuffer<float>& out, int startPos, int chunk, double sr,
+                          bool publishDisplay)
     {
-        const int n = juce::jlimit (1, kMaxUnison, (int) up.unison->load());
-        controlUpdateUnit (up, rt, sr, n, chunk);
+        const bool isGra = (osc == diffrakt::OscGRA);
+        const int n = isGra ? 1 : juce::jlimit (1, kMaxUnison, (int) up.unison->load());
+        controlUpdateUnit (up, rt, sr, n, chunk, isGra);
 
         const double unitVol    = (double) up.vol->load (std::memory_order_relaxed);
         const int filterType    = (int) up.filterType->load();
@@ -1025,6 +1030,14 @@ private:
             }
             rt.activeUnisonCount = n;
         }
+        else if (isGra)
+        {
+            // Pitch: C4 (MIDI 60) = tono original si Key Track esta activo
+            const auto gp = up.gra.read();
+            const double semis = (double) bendSemitones + rt.tuneOffset + lfoPitch
+                               + (gp.keyTrack ? (rt.glideNote - 60.0) : 0.0);
+            granEngines[(size_t) layer].updateControl (gp, std::exp2 (semis / 12.0), bpm, (float) lfoWtPos);
+        }
 
         const double resoEff = juce::jlimit (0.0, 1.0, resoBase + lfoReso);
 
@@ -1066,6 +1079,13 @@ private:
                     sumL += o * static_cast<double> (rt.gainL[u]);
                     sumR += o * static_cast<double> (rt.gainR[u]);
                 }
+            }
+            else if (isGra)
+            {
+                float gl = 0.0f, gr = 0.0f;
+                granEngines[(size_t) layer].process (gl, gr);
+                sumL = (double) gl;
+                sumR = (double) gr;
             }
             else if (osc == diffrakt::OscWT)
             {
@@ -1141,6 +1161,9 @@ private:
             if (outR != nullptr)
                 outR[startPos + i] += sampleR * amp;
         }
+
+        if (isGra && publishDisplay && up.dispGra != nullptr)
+            granEngines[(size_t) layer].publish (*up.dispGra);
     }
 
     static float polyBlep (float t, float dt)
@@ -1208,9 +1231,8 @@ private:
     std::array<std::array<OscUnitRuntime, diffrakt::kNumOscKinds>, diffrakt::kNumLayers> units;
     std::array<std::array<wavetable::WTOscillator, kMaxUnison>, diffrakt::kNumLayers> wtOscs;
     std::array<std::array<fm_synth::FMOscillator, kMaxUnison>, diffrakt::kNumLayers> fmOscs;
+    std::array<granular::GranularEngine, diffrakt::kNumLayers> granEngines;
     SamplerVoiceEngine samplerEngine;
-    PhysicalResonator resonator;
-    juce::AudioBuffer<float> voiceScratch;
 
     LfoCfg lfo[kNumLfos];
     double lfoPhase[kNumLfos] {};

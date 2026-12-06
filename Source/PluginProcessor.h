@@ -9,6 +9,7 @@
 #include "EffectChain.h"
 #include "FilterResponseDisplay.h"
 #include "NoiseSamplerEngine.h"
+#include "GranularParams.h"
 #include "SynthVoice.h"
 
 class MiSinteProcessor : public juce::AudioProcessor
@@ -67,6 +68,19 @@ public:
         return wtDisplays[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
     }
 
+    // --- Oscilador granular (un sample por capa) ---
+    std::shared_ptr<const SamplerData> getGranularData (int layer) const
+    {
+        const int l = juce::jlimit (0, diffrakt::kNumLayers - 1, layer);
+        const juce::ScopedLock sl (getCallbackLock());
+        return granularData[(size_t) l];
+    }
+    bool loadGranularFile (int layer, const juce::File& file, bool enableUnit = true);
+    const granular::GranularDisplayState& getGranularDisplay (int layer) const
+    {
+        return granDisplays[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
+    }
+
     // --- Sampler ---
     std::shared_ptr<const SamplerData> getSamplerData() const
     {
@@ -102,11 +116,12 @@ private:
     std::shared_ptr<const SamplerData> samplerData;
     std::atomic<float> samplerPlayhead01 { -1.0f };
 
+    std::array<std::shared_ptr<const SamplerData>, diffrakt::kNumLayers> granularData;
+    std::array<juce::String, diffrakt::kNumLayers> granularPath;
+    std::array<granular::GranularDisplayState, diffrakt::kNumLayers> granDisplays;
+
     NoiseEngine noiseEngine;
     NoiseParams noiseParams;
-    PhysicalResonatorParams resonatorParams;
-    PhysicalResonator noiseResonator;
-    juce::AudioBuffer<float> noiseScratch;
     FilterDisplayState noiseFilterDisplay;
     FilterDisplayState samplerFilterDisplay;
 

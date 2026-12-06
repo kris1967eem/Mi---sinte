@@ -88,6 +88,10 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
                       p.getSamplerPlayheadPtr(),
                       [this] { return proc.getSamplerData(); },
                       [this] (const juce::File& f) { loadSamplerFile (f); }),
+      granDisplay (p.apvts,
+                   [this] (int l) { return proc.getGranularData (l); },
+                   [this] (int l) -> const granular::GranularDisplayState& { return proc.getGranularDisplay (l); },
+                   [this] (int l, const juce::File& f) { loadGranularFile (l, f); }),
       fmAlgoPanel (p.apvts, [this] (int opIdx) { selectFmOperator (opIdx); }),
       fmOperatorsPanel (p.apvts, [this] (int opIdx) { selectFmOperator (opIdx); }),
       waveDisplay (p.apvts,
@@ -201,6 +205,35 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     addToPage (0, samplerDisplay);
     setupKnob (smpStart, "START", "smp_start", KnobFormat::Percent, kGreen);
 
+    // --- Motor GRANULAR ---
+    addToPage (0, granDisplay);
+
+    const auto defGra = diffrakt::unitPrefix (0, diffrakt::OscGRA);
+    setupKnob (granPos,     "POSITION", defGra + "pos",    KnobFormat::Percent, kPink);
+    setupKnob (granScan,    "SCAN",     defGra + "scan",   KnobFormat::Bipolar, kPink);
+    setupKnob (granSize,    "SIZE",     defGra + "size",   KnobFormat::Percent, kPink);
+    setupKnob (granDens,    "DENSITY",  defGra + "dens",   KnobFormat::Percent, kPink);
+    setupKnob (granSpray,   "SPRAY",    defGra + "spray",  KnobFormat::Percent, kPink);
+    setupKnob (granPSpray,  "P.SPRAY",  defGra + "pspray", KnobFormat::Percent, kPink);
+    setupKnob (granReverse, "REVERSE",  defGra + "rev",    KnobFormat::Percent, kPink);
+    setupKnob (granSpread,  "SPREAD",   defGra + "spread", KnobFormat::Percent, kPink);
+
+    fillCombo (proc.apvts, granShapeBox, defGra + "shape");
+    fillCombo (proc.apvts, granDivBox,   defGra + "div");
+    fillCombo (proc.apvts, granQuantBox, defGra + "pquant");
+    addToPage (0, granShapeBox);
+    addToPage (0, granDivBox);
+    addToPage (0, granQuantBox);
+
+    granSyncBtn.setClickingTogglesState (true);
+    granKeyBtn.setClickingTogglesState (true);
+    addToPage (0, granSyncBtn);
+    addToPage (0, granKeyBtn);
+
+    granLoadBtn.setButtonText ("LOAD");
+    granLoadBtn.onClick = [this] { chooseGranularFile(); };
+    addToPage (0, granLoadBtn);
+
     // --- Motor FM ---
     addToPage (0, fmAlgoPanel);
     addToPage (0, fmOperatorsPanel);
@@ -294,46 +327,6 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     fillCombo (proc.apvts, filterBox, defP + "ftype");
     addToPage (0, filterBox);
     addToPage (0, filterDisplay);
-
-    // Physical Resonator: separate view, independent of the existing filter controls.
-    addToPage (0, resonatorViewBtn);
-    resonatorViewBtn.onClick = [this]
-    {
-        resonatorView = ! resonatorView;
-        resonatorViewBtn.setToggleState (resonatorView, juce::dontSendNotification);
-        updateOscVisibility();
-        repaint();
-    };
-    addToPage (0, resonatorOnBtn);
-    resonatorOnAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "res_on", resonatorOnBtn);
-    fillCombo (proc.apvts, resonatorModelBox, "res_model");
-    fillCombo (proc.apvts, resonatorExciterBox, "res_exciter");
-    addToPage (0, resonatorModelBox);
-    addToPage (0, resonatorExciterBox);
-    resonatorModelAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, "res_model", resonatorModelBox);
-    resonatorExciterAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, "res_exciter", resonatorExciterBox);
-    resonatorModelBox.onChange = [this] { updateOscVisibility(); repaint(); };
-
-    setupKnob (resPitch,    "PITCH",    "res_pitch",    KnobFormat::Raw, kCyan);
-    setupKnob (resDecay,    "DECAY",    "res_decay",    KnobFormat::Raw, kCyan);
-    setupKnob (resDamping,  "DAMPING",  "res_damping",  KnobFormat::Percent, kCyan);
-    setupKnob (resMaterial, "MATERIAL", "res_material", KnobFormat::Percent, kCyan);
-    setupKnob (resStiffness,"STIFFNESS","res_stiffness",KnobFormat::Percent, kCyan);
-    setupKnob (resPosition, "POSITION", "res_position", KnobFormat::Percent, kCyan);
-    setupKnob (resTension,  "TENSION",  "res_tension",  KnobFormat::Percent, kCyan);
-    setupKnob (resFeedback, "FEEDBACK", "res_feedback", KnobFormat::Percent, kCyan);
-    setupKnob (resMix,      "MIX",      "res_mix",      KnobFormat::Percent, kCyan);
-
-    for (int i = 0; i < 8; ++i)
-        resonatorModeBox.addItem ("MODE " + juce::String (i + 1), i + 1);
-    resonatorModeBox.setSelectedId (1, juce::dontSendNotification);
-    addToPage (0, resonatorModeBox);
-    resonatorModeBox.onChange = [this] { rebindResonatorMode(); };
-    addToPage (0, resonatorModeOnBtn);
-    setupKnob (resModeFreq,  "FREQUENCY", "res_mode1_freq", KnobFormat::Raw, kCyan);
-    setupKnob (resModeAmp,   "AMPLITUDE", "res_mode1_amp",  KnobFormat::Percent, kCyan);
-    setupKnob (resModeDecay, "DECAY",     "res_mode1_decay",KnobFormat::Raw, kCyan);
-    rebindResonatorMode();
 
     setupKnob (cutoff,   "CUTOFF",  defP + "cutoff",    KnobFormat::Percent, kOrange);
     setupKnob (reso,     "RESO",    defP + "resonance", KnobFormat::Percent, kOrange);
@@ -586,6 +579,24 @@ void MiSinteEditor::rebindActiveUnit()
             fmSubOpsBtn.setToggleState  (fmSubTab == 0, juce::dontSendNotification);
             fmSubTuneBtn.setToggleState (fmSubTab == 1, juce::dontSendNotification);
         }
+        else if (unitOsc == diffrakt::OscGRA)
+        {
+            rebindKnob (granPos,     p + "pos");
+            rebindKnob (granScan,    p + "scan");
+            rebindKnob (granSize,    p + "size");
+            rebindKnob (granDens,    p + "dens");
+            rebindKnob (granSpray,   p + "spray");
+            rebindKnob (granPSpray,  p + "pspray");
+            rebindKnob (granReverse, p + "rev");
+            rebindKnob (granSpread,  p + "spread");
+
+            granShapeA = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, p + "shape",  granShapeBox);
+            granDivA   = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, p + "div",    granDivBox);
+            granQuantA = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, p + "pquant", granQuantBox);
+            granSyncA  = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>   (proc.apvts, p + "sync",   granSyncBtn);
+            granKeyA   = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>   (proc.apvts, p + "keytrk", granKeyBtn);
+            granDisplay.setActiveLayer (activeLayer);
+        }
     }
 
     const auto vaP = diffrakt::unitPrefix (activeLayer, diffrakt::OscVA);
@@ -599,8 +610,9 @@ void MiSinteEditor::rebindActiveUnit()
     wtWarpRaw    = proc.apvts.getRawParameterValue (wtP + "wtWarpMode");
     wtMorphParam = proc.apvts.getParameter (wtP + "wtMorphMode");
     wtWarpParam  = proc.apvts.getParameter (wtP + "wtWarpMode");
+    graSyncRaw   = proc.apvts.getRawParameterValue (diffrakt::unitPrefix (activeLayer, diffrakt::OscGRA) + "sync");
 
-    if (! isNs && unitOsc != diffrakt::OscFM)
+    if (! isNs && unitOsc != diffrakt::OscFM && unitOsc != diffrakt::OscGRA)
         waveDisplay.setActiveUnit (activeLayer, activeOscTab);
 
     cachedWtName = proc.getWavetableName (activeLayer);
@@ -651,6 +663,39 @@ void MiSinteEditor::loadSamplerFile (const juce::File& file)
     }
 }
 
+void MiSinteEditor::loadGranularFile (int layer, const juce::File& file)
+{
+    if (proc.loadGranularFile (layer, file))
+    {
+        activeLayer = layer;
+        activeOscTab = diffrakt::OscGRA;
+        rebindActiveUnit();
+        repaint();
+    }
+}
+
+void MiSinteEditor::chooseGranularFile()
+{
+    chooser = std::make_unique<juce::FileChooser> (
+        "Choose an audio file for the granular oscillator",
+        juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.mp3");
+
+    juce::Component::SafePointer<MiSinteEditor> safe (this);
+    const int layer = activeLayer;
+
+    chooser->launchAsync (juce::FileBrowserComponent::openMode
+                              | juce::FileBrowserComponent::canSelectFiles,
+                          [safe, layer] (const juce::FileChooser& fc)
+    {
+        if (safe == nullptr)
+            return;
+
+        const auto file = fc.getResult();
+        if (file.existsAsFile())
+            safe->loadGranularFile (layer, file);
+    });
+}
+
 void MiSinteEditor::timerCallback()
 {
     const int w   = (waveRaw != nullptr)      ? (int) waveRaw->load() : 0;
@@ -662,8 +707,9 @@ void MiSinteEditor::timerCallback()
     const int nt  = (noiseTypeRaw != nullptr) ? (int) noiseTypeRaw->load() : 0;
     const bool no = (noiseOnRaw != nullptr)   && (noiseOnRaw->load (std::memory_order_relaxed) > 0.5f);
     const bool so = (smpOnRaw != nullptr)     && (smpOnRaw->load (std::memory_order_relaxed) > 0.5f);
+    const bool gs = (graSyncRaw != nullptr)   && (graSyncRaw->load (std::memory_order_relaxed) > 0.5f);
 
-    if (! cachedValid || w != cachedWave || sy != cachedSync || m != cachedMode
+    if (! cachedValid || gs != cachedGraSync || w != cachedWave || sy != cachedSync || m != cachedMode
         || uo != cachedUnitOn || mm != cachedWtMorph || wm != cachedWtWarp
         || nt != cachedNoiseType || no != cachedNoiseOn || so != cachedSmpOn)
     {
@@ -677,6 +723,7 @@ void MiSinteEditor::timerCallback()
         cachedNoiseType = nt;
         cachedNoiseOn = no;
         cachedSmpOn = so;
+        cachedGraSync = gs;
         applyEnabledStates();
         repaint();
     }
@@ -739,6 +786,9 @@ void MiSinteEditor::applyEnabledStates()
     setKnobEnabled (wtWarpAmt,  cachedWtWarp != 0);
     setKnobEnabled (harmTilt,   cachedMode == 8);
     setKnobEnabled (noiseRate,  cachedNoiseType >= 4);
+    setKnobEnabled (granDens,   ! cachedGraSync);
+    granDivBox.setEnabled (cachedGraSync);
+    granDivBox.setAlpha (cachedGraSync ? 1.0f : 0.4f);
 
     static const char* warpShort[] = { "OFF", "BEND+", "BEND-", "SYNC", "SQUZ" };
     wtWarpModeBtn.setButtonText (warpShort[juce::jlimit (0, 4, cachedWtWarp)]);
@@ -758,8 +808,8 @@ void MiSinteEditor::updateOscVisibility()
     const bool isVa      = (activeOscTab == 0);
     const bool isWt      = (activeOscTab == 1);
     const bool isFm      = (activeOscTab == diffrakt::OscFM);
-    const bool isGra     = (activeOscTab == diffrakt::OscGRA);
     const bool isFmOps   = isFm && (fmSubTab == 0);
+    const bool isGra     = (activeOscTab == diffrakt::OscGRA);
     const bool isNs      = (activeOscTab == 4);
     const bool isNoise   = isNs && (nsSubTab == 0);
     const bool isSampler = isNs && (nsSubTab == 1);
@@ -771,7 +821,7 @@ void MiSinteEditor::updateOscVisibility()
     oscVolSlider.setColour (juce::Slider::trackColourId, accent);
     oscVolSlider.setAlpha (cachedUnitOn ? 1.0f : 0.45f);
     oscVolLabel.setAlpha (cachedUnitOn ? 0.85f : 0.45f);
-    const bool showVol = onOsc && (isVa || isWt || isFm || isNoise || isSampler);
+    const bool showVol = onOsc && (isVa || isWt || isFm || isGra || isNoise || isSampler);
     oscVolLabel.setVisible (showVol);
     oscVolSlider.setVisible (showVol);
 
@@ -780,7 +830,7 @@ void MiSinteEditor::updateOscVisibility()
         oscVolLabel.setBounds  (S (22), S (198), S (30),  S (16));
         oscVolSlider.setBounds (S (54), S (197), S (262), S (18));
     }
-    else if (isSampler || isFm)
+    else if (isSampler || isFm || isGra)
     {
         oscVolLabel.setBounds  (S (22), S (344), S (30),  S (16));
         oscVolSlider.setBounds (S (54), S (343), S (262), S (18));
@@ -792,7 +842,18 @@ void MiSinteEditor::updateOscVisibility()
     }
 
     // Visores
-    waveDisplay.setVisible (onOsc && ! isNs && ! isFm);
+    waveDisplay.setVisible (onOsc && ! isNs && ! isFm && ! isGra);
+
+    // Controles Granular
+    granDisplay.setVisible (onOsc && isGra);
+    for (auto* k : { &granPos, &granScan, &granSize, &granDens, &granSpray, &granPSpray, &granReverse, &granSpread })
+        setKnobVisible (*k, onOsc && isGra);
+    granShapeBox.setVisible (onOsc && isGra);
+    granDivBox.setVisible   (onOsc && isGra);
+    granQuantBox.setVisible (onOsc && isGra);
+    granSyncBtn.setVisible  (onOsc && isGra);
+    granKeyBtn.setVisible   (onOsc && isGra);
+    granLoadBtn.setVisible  (onOsc && isGra);
 
     // Sub-conmutador N/S
     nsNoiseLedBtn.setVisible (onOsc && isNs);
@@ -855,50 +916,23 @@ void MiSinteEditor::updateOscVisibility()
     setKnobVisible (octave, showTune);
     setKnobVisible (semi,   showTune);
     setKnobVisible (fine,   showTune);
-    setKnobVisible (drift,  onOsc && ! isNs && ! isFmOps);
+    setKnobVisible (drift,  onOsc && ! isNs && ! isFmOps && ! isGra);
     setKnobVisible (glide,  onOsc && ! isNs && ! isFmOps);
 
     // Unison: NI Noise NI Sampler NI FM-Operators lo muestran en la vista principal
-    const bool showUnison = onOsc && ! isNs && ! isFmOps;
+    const bool showUnison = onOsc && ! isNs && ! isFmOps && ! isGra;
     unisonModeBox.setVisible (showUnison);
     setKnobVisible (unisonVoices, showUnison);
     setKnobVisible (unisonDetune, showUnison);
     setKnobVisible (unisonSpread, showUnison);
     setKnobVisible (harmTilt,     showUnison);
-
-    const bool showResButton = onOsc && (isVa || isWt || isFm || isGra || isNoise || isSampler);
-    resonatorViewBtn.setVisible (showResButton);
-    const bool showRes = showResButton && resonatorView;
-    resonatorOnBtn.setVisible (showRes);
-    resonatorModelBox.setVisible (showRes);
-    resonatorExciterBox.setVisible (showRes);
-    for (auto* k : { &resPitch, &resDecay, &resDamping, &resMaterial, &resStiffness,
-                     &resPosition, &resTension, &resFeedback, &resMix })
-        setKnobVisible (*k, showRes);
-    const bool showFreeModes = showRes && resonatorModelBox.getSelectedId() == 4;
-    resonatorModeBox.setVisible (showFreeModes);
-    resonatorModeOnBtn.setVisible (showFreeModes);
-    setKnobVisible (resModeFreq, showFreeModes);
-    setKnobVisible (resModeAmp, showFreeModes);
-    setKnobVisible (resModeDecay, showFreeModes);
-
-    const bool showFilter = onOsc && ! showRes;
-    filterBox.setVisible (showFilter);
-    filterDisplay.setVisible (showFilter);
-    setKnobVisible (cutoff, showFilter);
-    setKnobVisible (reso, showFilter);
-    setKnobVisible (envAmt, showFilter);
-    setKnobVisible (fAttack, showFilter);
-    setKnobVisible (fDecay, showFilter);
-    setKnobVisible (fSustain, showFilter);
-    setKnobVisible (fRelease, showFilter);
-    resonatorViewBtn.setToggleState (resonatorView, juce::dontSendNotification);
 }
 
 void MiSinteEditor::updateChordControls()
 {
     const bool show = (currentPage == 0)
                    && (activeOscTab < 4)
+                   && (activeOscTab != diffrakt::OscGRA)
                    && ! (activeOscTab == diffrakt::OscFM && fmSubTab == 0)
                    && (cachedMode == 9);
     captureBtn.setVisible (show);
@@ -993,18 +1027,6 @@ void MiSinteEditor::rebindKnob (Knob& k, const juce::String& paramID)
     applyKnobFormat (k);
 }
 
-void MiSinteEditor::rebindResonatorMode()
-{
-    const int mode = juce::jlimit (1, 8, resonatorModeBox.getSelectedId());
-    const juce::String prefix = "res_mode" + juce::String (mode) + "_";
-    rebindKnob (resModeFreq, prefix + "freq");
-    rebindKnob (resModeAmp, prefix + "amp");
-    rebindKnob (resModeDecay, prefix + "decay");
-    resonatorModeOnAttach.reset();
-    resonatorModeOnAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
-        proc.apvts, prefix + "on", resonatorModeOnBtn);
-}
-
 void MiSinteEditor::applyKnobFormat (Knob& k)
 {
     if (k.format == KnobFormat::Discrete)
@@ -1028,7 +1050,7 @@ void MiSinteEditor::applyKnobFormat (Knob& k)
             return s.proportionOfLengthToValue (norm);
         };
     }
-    else if (k.format == KnobFormat::Percent)
+    else
     {
         k.slider.textFromValueFunction = [&s = k.slider] (double val)
         {
@@ -1041,12 +1063,6 @@ void MiSinteEditor::applyKnobFormat (Knob& k)
             const double pct = juce::jlimit (0.0, 100.0, str.getDoubleValue());
             return s.proportionOfLengthToValue (pct / 100.0);
         };
-    }
-    else
-    {
-        k.slider.setNumDecimalPlacesToDisplay (2);
-        k.slider.textFromValueFunction = {};
-        k.slider.valueFromTextFunction = {};
     }
 
     k.slider.updateText();
@@ -1324,6 +1340,7 @@ void MiSinteEditor::paint (juce::Graphics& g)
         const bool isSampler = isNs && (nsSubTab == 1);
         const bool isFm      = (activeOscTab == diffrakt::OscFM);
         const bool isFmOps   = isFm && (fmSubTab == 0);
+        const bool isGra     = (activeOscTab == diffrakt::OscGRA);
 
         drawGlassPanel (12, 82, 316, 294, {});
 
@@ -1357,10 +1374,10 @@ void MiSinteEditor::paint (juce::Graphics& g)
         else
         {
             drawGlassPanel (336, 82, 372, 110, "TUNING");
-            drawGlassPanel (336, 198, 372, 178, "UNISON");
+            drawGlassPanel (336, 198, 372, 178, isGra ? "GRAIN ENGINE" : "UNISON");
         }
 
-        drawGlassPanel (716, 82, 272, 294, resonatorView ? "PHYSICAL RESONATOR" : (isNoise ? "NOISE FILTER" : (isSampler ? "SAMPLER FILTER" : "FILTER")));
+        drawGlassPanel (716, 82, 272, 294, isNoise ? "NOISE FILTER" : (isSampler ? "SAMPLER FILTER" : "FILTER"));
 
         const juce::String ampEnvTitle = isFm
             ? ("OP " + juce::String (selectedFmOp + 1) + " ADSR")
@@ -1368,9 +1385,9 @@ void MiSinteEditor::paint (juce::Graphics& g)
         drawGlassPanel (12, 384, 316, 162, ampEnvTitle);
 
         drawGlassPanel (336, 384, 328, 162, "VOICES & MASTER");
-        drawGlassPanel (672, 384, 316, 162, (resonatorView && resonatorModelBox.getSelectedId() == 4) ? "FREE MODE EDITOR" : (resonatorView ? "RESONATOR" : (isNoise ? "NOISE FILTER ENV" : (isSampler ? "SAMPLER FILTER ENV" : "FILTER ENV"))));
+        drawGlassPanel (672, 384, 316, 162, isNoise ? "NOISE FILTER ENV" : (isSampler ? "SAMPLER FILTER ENV" : "FILTER ENV"));
 
-        if (! isNs && ! isFm)
+        if (! isNs && ! isFm && ! isGra)
         {
             g.setColour (activeOscTab == 1 ? kCyan.withAlpha (0.82f) : juce::Colours::white.withAlpha (0.42f));
             g.setFont (juce::Font (juce::FontOptions (10.5f * s)));
@@ -1482,6 +1499,24 @@ void MiSinteEditor::resized()
     fmSubTuneBtn.setBounds     (S (614), S (87),  S (86),  S (18));
     fmOperatorsPanel.setBounds (S (342), S (108), S (360), S (262));
 
+    // Motor GRANULAR (visor grande + selectores a la izquierda, knobs en el panel GRAIN ENGINE)
+    granDisplay.setBounds   (S (20),  S (112), S (298), S (172));
+    granShapeBox.setBounds  (S (20),  S (290), S (92),  S (22));
+    granSyncBtn.setBounds   (S (116), S (290), S (50),  S (22));
+    granDivBox.setBounds    (S (170), S (290), S (66),  S (22));
+    granQuantBox.setBounds  (S (240), S (290), S (78),  S (22));
+    granLoadBtn.setBounds   (S (20),  S (316), S (60),  S (20));
+    granKeyBtn.setBounds    (S (566), S (126), S (58),  S (22));
+
+    placeKnob (granPos,     344, 222, 84, 56, s);
+    placeKnob (granScan,    434, 222, 84, 56, s);
+    placeKnob (granSize,    524, 222, 84, 56, s);
+    placeKnob (granDens,    614, 222, 84, 56, s);
+    placeKnob (granSpray,   344, 298, 84, 56, s);
+    placeKnob (granPSpray,  434, 298, 84, 56, s);
+    placeKnob (granReverse, 524, 298, 84, 56, s);
+    placeKnob (granSpread,  614, 298, 84, 56, s);
+
     waveDisplay.setBounds (S (22), S (116), S (294), S (86));
     oscVolLabel.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
 
@@ -1517,24 +1552,6 @@ void MiSinteEditor::resized()
 
     filterBox.setBounds     (S (784), S (88),  S (126), S (22));
     filterDisplay.setBounds (S (728), S (116), S (248), S (86));
-    resonatorViewBtn.setBounds (S (914), S (88), S (74), S (22));
-    resonatorOnBtn.setBounds (S (716), S (88), S (58), S (22));
-    resonatorModelBox.setBounds (S (780), S (88), S (126), S (22));
-    resonatorExciterBox.setBounds (S (716), S (116), S (126), S (22));
-    resonatorModeBox.setBounds (S (848), S (116), S (126), S (22));
-    placeKnob (resPitch,     718, 145, 78, 55, s);
-    placeKnob (resDecay,     802, 145, 78, 55, s);
-    placeKnob (resDamping,   886, 145, 78, 55, s);
-    placeKnob (resMaterial,  718, 218, 78, 55, s);
-    placeKnob (resStiffness, 802, 218, 78, 55, s);
-    placeKnob (resPosition,  886, 218, 78, 55, s);
-    placeKnob (resTension,   718, 291, 78, 55, s);
-    placeKnob (resFeedback,  802, 291, 78, 55, s);
-    placeKnob (resMix,       886, 291, 78, 55, s);
-    placeKnob (resModeFreq,  680, 430, 94, 92, s);
-    placeKnob (resModeAmp,   780, 430, 94, 92, s);
-    placeKnob (resModeDecay, 880, 430, 94, 92, s);
-    resonatorModeOnBtn.setBounds (S (672), S (400), S (76), S (22));
     placeKnob (cutoff, 730, kMidY, kKnobW, kDialH, s);
     placeKnob (reso,   812, kMidY, kKnobW, kDialH, s);
     placeKnob (envAmt, 894, kMidY, kKnobW, kDialH, s);

@@ -4,6 +4,7 @@
 #include "KeyboardBar.h"
 #include "WaveformDisplay.h"
 #include "SamplerWaveDisplay.h"
+#include "GranularWaveDisplay.h"
 #include "FilterResponseDisplay.h"
 #include "FM/FMDisplayComponents.h"
 #include "EffectsPage.h"
@@ -23,8 +24,7 @@ private:
     {
         Discrete,
         Percent,
-        Bipolar,
-        Raw
+        Bipolar
     };
 
     struct Knob
@@ -57,6 +57,8 @@ private:
     void chooseLfoWave (int index);
     void loadWavetableFile (int layer, const juce::File& file);
     void loadSamplerFile (const juce::File& file);
+    void loadGranularFile (int layer, const juce::File& file);
+    void chooseGranularFile();
     void showWarpMenu();
     void placeKnob (Knob& k, int x, int y, int w, int sliderH, float s);
     void layoutLfo (LfoUI& u, int index, float s);
@@ -72,7 +74,6 @@ private:
     void updateOscVisibility();
     void updateChordControls();
     void chooseChordFile();
-    void rebindResonatorMode();
     static void setKnobEnabled (Knob& k, bool enabled);
     static void setKnobVisible (Knob& k, bool visible);
     static void scaleLabel (juce::Label& l, float s);
@@ -144,6 +145,16 @@ private:
     SamplerWaveDisplay samplerDisplay;
     Knob smpStart;
 
+    // --- Controles de GRANULAR ---
+    GranularWaveDisplay granDisplay;
+    Knob granPos, granScan, granSize, granDens, granSpray, granPSpray, granReverse, granSpread;
+    juce::ComboBox granShapeBox, granDivBox, granQuantBox;
+    FlatPillButton granSyncBtn { "SYNC",    juce::Colour (0xffe85ca8), juce::Colour (0xff1c0c14) };
+    FlatPillButton granKeyBtn  { "KEY TRK", juce::Colour (0xffe85ca8), juce::Colour (0xff1c0c14) };
+    juce::TextButton granLoadBtn;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> granShapeA, granDivA, granQuantA;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> granSyncA, granKeyA;
+
     // --- Controles de FM ---
     FlatPillButton fmSubOpsBtn  { "OPERATORS",  juce::Colour (0xff8be04e), juce::Colour (0xff0d1808) };
     FlatPillButton fmSubTuneBtn { "TUNE & UNI", juce::Colour (0xff8be04e), juce::Colour (0xff0d1808) };
@@ -181,15 +192,6 @@ private:
 
     juce::ComboBox filterBox;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> filterAttach;
-    FlatPillButton resonatorViewBtn { "RESONATOR", juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
-    RoundLedButton resonatorOnBtn { "ON", juce::Colour (0xff36d8e6) };
-    RoundLedButton resonatorModeOnBtn { "MODE ON", juce::Colour (0xff36d8e6) };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> resonatorOnAttach, resonatorModeOnAttach;
-    juce::ComboBox resonatorModelBox, resonatorExciterBox, resonatorModeBox;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> resonatorModelAttach, resonatorExciterAttach;
-    bool resonatorView = false;
-    Knob resPitch, resDecay, resDamping, resMaterial, resStiffness, resPosition, resTension, resFeedback, resMix;
-    Knob resModeFreq, resModeAmp, resModeDecay;
     Knob cutoff, reso, envAmt, fAttack, fDecay, fSustain, fRelease;
     Knob attack, decay, sustain, release;
 
@@ -214,6 +216,7 @@ private:
     std::atomic<float>* noiseTypeRaw = nullptr;
     std::atomic<float>* noiseOnRaw = nullptr;
     std::atomic<float>* smpOnRaw = nullptr;
+    std::atomic<float>* graSyncRaw = nullptr;
 
     std::array<std::array<std::atomic<float>*, diffrakt::kNumOscKinds>, diffrakt::kNumLayers> allOnRaws {};
     int lastMidiPulse = 0;
@@ -221,6 +224,6 @@ private:
     float outMeterLevel = 0.0f;
 
     int cachedWave = -1, cachedMode = -1, cachedWtMorph = -1, cachedWtWarp = -1, cachedNoiseType = -1, cachedChordVersion = -1;
-    bool cachedSync = false, cachedUnitOn = true, cachedNoiseOn = false, cachedSmpOn = false, cachedValid = false;
+    bool cachedSync = false, cachedUnitOn = true, cachedNoiseOn = false, cachedSmpOn = false, cachedValid = false, cachedGraSync = false;
     juce::String cachedWtName;
 };
