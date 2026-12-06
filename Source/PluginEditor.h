@@ -23,7 +23,8 @@ private:
     {
         Discrete,
         Percent,
-        Bipolar
+        Bipolar,
+        Raw
     };
 
     struct Knob
@@ -71,6 +72,7 @@ private:
     void updateOscVisibility();
     void updateChordControls();
     void chooseChordFile();
+    void rebindResonatorMode();
     static void setKnobEnabled (Knob& k, bool enabled);
     static void setKnobVisible (Knob& k, bool visible);
     static void scaleLabel (juce::Label& l, float s);
@@ -179,6 +181,15 @@ private:
 
     juce::ComboBox filterBox;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> filterAttach;
+    FlatPillButton resonatorViewBtn { "RESONATOR", juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
+    RoundLedButton resonatorOnBtn { "ON", juce::Colour (0xff36d8e6) };
+    RoundLedButton resonatorModeOnBtn { "MODE ON", juce::Colour (0xff36d8e6) };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> resonatorOnAttach, resonatorModeOnAttach;
+    juce::ComboBox resonatorModelBox, resonatorExciterBox, resonatorModeBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> resonatorModelAttach, resonatorExciterAttach;
+    bool resonatorView = false;
+    Knob resPitch, resDecay, resDamping, resMaterial, resStiffness, resPosition, resTension, resFeedback, resMix;
+    Knob resModeFreq, resModeAmp, resModeDecay;
     Knob cutoff, reso, envAmt, fAttack, fDecay, fSustain, fRelease;
     Knob attack, decay, sustain, release;
 

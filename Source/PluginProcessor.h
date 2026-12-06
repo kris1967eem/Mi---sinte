@@ -104,6 +104,9 @@ private:
 
     NoiseEngine noiseEngine;
     NoiseParams noiseParams;
+    PhysicalResonatorParams resonatorParams;
+    PhysicalResonator noiseResonator;
+    juce::AudioBuffer<float> noiseScratch;
     FilterDisplayState noiseFilterDisplay;
     FilterDisplayState samplerFilterDisplay;
 

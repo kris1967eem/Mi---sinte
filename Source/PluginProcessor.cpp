@@ -137,6 +137,28 @@ MiSinteProcessor::MiSinteProcessor()
     vp.sampler.dispPlayhead01 = &samplerPlayhead01;
     vp.sampler.dispFilter     = &samplerFilterDisplay;
 
+    vp.resonator.on        = apvts.getRawParameterValue ("res_on");
+    vp.resonator.model     = apvts.getRawParameterValue ("res_model");
+    vp.resonator.exciter   = apvts.getRawParameterValue ("res_exciter");
+    vp.resonator.pitch     = apvts.getRawParameterValue ("res_pitch");
+    vp.resonator.decay     = apvts.getRawParameterValue ("res_decay");
+    vp.resonator.damping   = apvts.getRawParameterValue ("res_damping");
+    vp.resonator.material  = apvts.getRawParameterValue ("res_material");
+    vp.resonator.stiffness = apvts.getRawParameterValue ("res_stiffness");
+    vp.resonator.position  = apvts.getRawParameterValue ("res_position");
+    vp.resonator.tension   = apvts.getRawParameterValue ("res_tension");
+    vp.resonator.feedback  = apvts.getRawParameterValue ("res_feedback");
+    vp.resonator.mix       = apvts.getRawParameterValue ("res_mix");
+    for (int m = 0; m < PhysicalResonator::kModes; ++m)
+    {
+        const juce::String n = juce::String (m + 1);
+        vp.resonator.modeOn[(size_t) m]   = apvts.getRawParameterValue ("res_mode" + n + "_on");
+        vp.resonator.modeFreq[(size_t) m] = apvts.getRawParameterValue ("res_mode" + n + "_freq");
+        vp.resonator.modeAmp[(size_t) m]  = apvts.getRawParameterValue ("res_mode" + n + "_amp");
+        vp.resonator.modeDecay[(size_t) m]= apvts.getRawParameterValue ("res_mode" + n + "_decay");
+    }
+    resonatorParams = vp.resonator;
+
     vp.bpm = &hostBpm;
     vp.pbRange = apvts.getRawParameterValue ("pbRange");
     vp.lastNote = &lastNote;
@@ -178,6 +200,8 @@ void MiSinteProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     synth.setCurrentPlaybackSampleRate (sampleRate);
     noiseEngine.prepare (sampleRate);
+    noiseResonator.prepare (sampleRate);
+    noiseScratch.setSize (2, juce::jmax (1, samplesPerBlock), false, true, true);
 
     for (auto& row : filterDisplays)
         for (auto& d : row)
@@ -269,7 +293,30 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     globalLfo.renderBlock (buffer.getNumSamples(), retrigSample);
 
     synth.renderNextBlock (buffer, midi, 0, buffer.getNumSamples());
-    noiseEngine.process (buffer, noiseParams);
+
+    // Shared Noise is generated outside SynthVoice; isolate it so it can use the
+    // same resonator parameters without re-processing the already mixed voices.
+    const int numSamples = buffer.getNumSamples();
+    if (noiseScratch.getNumSamples() >= numSamples)
+    {
+        noiseScratch.clear (0, numSamples);
+        noiseEngine.process (noiseScratch, noiseParams);
+        const double noisePitch = juce::jlimit (0.0f, 127.0f, lastNote.load (std::memory_order_relaxed) >= 0.0f
+                                               ? lastNote.load (std::memory_order_relaxed) : 60.0f);
+        float* nL = noiseScratch.getWritePointer (0);
+        float* nR = noiseScratch.getWritePointer (1);
+        for (int i = 0; i < numSamples; ++i)
+            noiseResonator.process (nL[i], nR[i], resonatorParams, noisePitch);
+        for (int ch = 0; ch < juce::jmin (buffer.getNumChannels(), noiseScratch.getNumChannels()); ++ch)
+            buffer.addFrom (ch, 0, noiseScratch, ch, 0, numSamples);
+    }
+    else
+    {
+        // Defensive fallback for an unexpectedly oversized host block.
+        noiseEngine.process (buffer, noiseParams);
+    }
+    if (apvts.getRawParameterValue ("res_on")->load (std::memory_order_relaxed) < 0.5f)
+        noiseResonator.reset();
 
     int activeAfter = 0;
     for (int v = 0; v < synth.getNumVoices(); ++v)

@@ -10,6 +10,7 @@
 #include "Wavetable/WTOscillator.h"
 #include "FM/FMAlgorithm.h"
 #include "FM/FMOscillator.h"
+#include "PhysicalResonator.h"
 
 constexpr int kLfoTableSize = 2048;
 constexpr int kNumLfos = 4;
@@ -86,6 +87,7 @@ struct VoiceParams
 {
     OscUnitParams units[diffrakt::kNumLayers][diffrakt::kNumOscKinds];
     SamplerParams sampler;
+    PhysicalResonatorParams resonator;
 
     std::atomic<float>* lfoWave[kNumLfos]       {};
     std::atomic<float>* lfoRate[kNumLfos]       {};
@@ -361,6 +363,7 @@ public:
 
     explicit SynthVoice (const VoiceParams& p) : params (p)
     {
+        voiceScratch.setSize (2, kLfoControlRate, false, true, true);
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
             for (auto& osc : wtOscs[(size_t) layer])
                 osc.setWavetable (params.units[layer][diffrakt::OscWT].wavetableData);
@@ -395,6 +398,7 @@ public:
         if (newRate > 0.0)
         {
             samplerEngine.setSampleRate (newRate);
+            resonator.prepare (newRate);
 
             for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
             {
@@ -425,6 +429,7 @@ public:
         noteHeld = true;
         bendSemitones = wheelToSemitones (pitchWheelPos);
         level = velocity * 0.2f;
+        resonator.reset();
 
         const double last = (double) params.lastNote->load();
         params.lastNote->store ((float) midiNote);
@@ -546,6 +551,7 @@ public:
         }
         else
         {
+            resonator.reset();
             for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
                 for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
                 {
@@ -598,6 +604,7 @@ public:
         {
             const int chunk = juce::jmin (kLfoControlRate, numSamples - blockOff);
             updateLfos (sr, startSample + blockOff, chunk);
+            voiceScratch.clear (0, chunk);
 
             for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
             {
@@ -676,16 +683,37 @@ public:
                         }
                     }
 
-                    renderUnitChunk (up, rt, layer, osc, out, startSample + blockOff, chunk, sr);
+                    renderUnitChunk (up, rt, layer, osc, voiceScratch, 0, chunk, sr);
                 }
             }
 
             if (samplerEngine.isActive())
-                samplerEngine.renderChunk (params.sampler, out, startSample + blockOff, chunk,
+                samplerEngine.renderChunk (params.sampler, voiceScratch, 0, chunk,
                                            isNewestNote && (blockOff + chunk >= numSamples));
+
+            // Sum all active sources for this voice, then excite its own resonator.
+            // This keeps modal state independent per MIDI voice and leaves other voices untouched.
+            float* voiceL = voiceScratch.getWritePointer (0);
+            float* voiceR = voiceScratch.getWritePointer (1);
+            float* outL = out.getWritePointer (0);
+            float* outR = out.getNumChannels() > 1 ? out.getWritePointer (1) : nullptr;
+            for (int i = 0; i < chunk; ++i)
+            {
+                float l = voiceL[i];
+                float r = voiceR[i];
+                resonator.process (l, r, params.resonator, targetNote + bendSemitones);
+                outL[startSample + blockOff + i] += l;
+                if (outR != nullptr)
+                    outR[startSample + blockOff + i] += r;
+            }
         }
 
-        bool anyAlive = samplerEngine.isActive();
+        const bool resonatorTail = params.resonator.on != nullptr
+            && params.resonator.on->load (std::memory_order_relaxed) > 0.5f
+            && params.resonator.mix != nullptr
+            && params.resonator.mix->load (std::memory_order_relaxed) > 1.0e-5f
+            && resonator.isActive();
+        bool anyAlive = samplerEngine.isActive() || resonatorTail;
         for (int layer = 0; layer < diffrakt::kNumLayers && ! anyAlive; ++layer)
             for (int osc = 0; osc < diffrakt::kNumOscKinds && ! anyAlive; ++osc)
             {
@@ -1181,6 +1209,8 @@ private:
     std::array<std::array<wavetable::WTOscillator, kMaxUnison>, diffrakt::kNumLayers> wtOscs;
     std::array<std::array<fm_synth::FMOscillator, kMaxUnison>, diffrakt::kNumLayers> fmOscs;
     SamplerVoiceEngine samplerEngine;
+    PhysicalResonator resonator;
+    juce::AudioBuffer<float> voiceScratch;
 
     LfoCfg lfo[kNumLfos];
     double lfoPhase[kNumLfos] {};
