@@ -24,7 +24,9 @@ private:
     {
         Discrete,
         Percent,
-        Bipolar
+        Bipolar,
+        Decibels,      // muestra el valor real en dB (GAIN del granular)
+        GrainCount     // DENSITY del granular: % en modo libre, granos por paso en Tempo Sync
     };
 
     struct Knob
@@ -147,7 +149,7 @@ private:
 
     // --- Controles de GRANULAR ---
     GranularWaveDisplay granDisplay;
-    Knob granPos, granScan, granSize, granDens, granSpray, granPSpray, granReverse, granSpread;
+    Knob granPos, granScan, granSize, granDens, granJitter, granSpray, granPSpray, granReverse, granSpread, granGain;
     juce::ComboBox granShapeBox, granDivBox, granQuantBox;
     FlatPillButton granSyncBtn { "SYNC",    juce::Colour (0xffe85ca8), juce::Colour (0xff1c0c14) };
     FlatPillButton granKeyBtn  { "KEY TRK", juce::Colour (0xffe85ca8), juce::Colour (0xff1c0c14) };

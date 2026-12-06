@@ -189,13 +189,25 @@ public:
                 const float gx = wave.getX() + juce::jlimit (0.0f, 1.0f, ds.gPos[(size_t) i].load (std::memory_order_relaxed)) * wave.getWidth();
                 const float gy = cy - juce::jlimit (-1.0f, 1.0f, ds.gPan[(size_t) i].load (std::memory_order_relaxed)) * wave.getHeight() * 0.42f;
                 const float r  = 1.6f + a * 3.6f;
+                const bool reversed = ds.gRev[(size_t) i].load (std::memory_order_relaxed) > 0.5f;
 
                 g.setColour (accent.withAlpha (0.14f * a));
                 g.fillEllipse (gx - r * 2.0f, gy - r * 2.0f, r * 4.0f, r * 4.0f);
-                g.setColour (juce::Colours::white.withAlpha (0.25f + 0.65f * a));
-                g.fillEllipse (gx - r * 0.5f, gy - r * 0.5f, r, r);
-                g.setColour (accent.withAlpha (0.30f + 0.60f * a));
-                g.fillEllipse (gx - r, gy - r, r * 2.0f, r * 2.0f);
+
+                if (reversed)
+                {
+                    // Granos invertidos: anillo hueco con una marca hacia la izquierda
+                    g.setColour (juce::Colour (0xff5cd0e8).withAlpha (0.35f + 0.60f * a));
+                    g.drawEllipse (gx - r, gy - r, r * 2.0f, r * 2.0f, 1.4f);
+                    g.drawLine (gx - r * 2.4f, gy, gx - r, gy, 1.2f);
+                }
+                else
+                {
+                    g.setColour (juce::Colours::white.withAlpha (0.25f + 0.65f * a));
+                    g.fillEllipse (gx - r * 0.5f, gy - r * 0.5f, r, r);
+                    g.setColour (accent.withAlpha (0.30f + 0.60f * a));
+                    g.fillEllipse (gx - r, gy - r, r * 2.0f, r * 2.0f);
+                }
             }
 
             // Cabezal de recorrido (incluye Scan Speed y modulaciones)

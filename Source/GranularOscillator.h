@@ -61,7 +61,17 @@ namespace granular
         float reverse  = 0.0f;     // 0..1 probabilidad de grano invertido
         float spread   = 0.5f;     // 0..1 dispersion estereo
         bool  keyTrack = true;     // true: el tono sigue la nota MIDI (C4 = tono original)
+        float jitter   = 0.0f;     // 0..1 aleatoriedad del tiempo de nacimiento de cada grano
+        float gainDb   = 0.0f;     // -36..+12 dB ganancia del sample
     };
+
+    // En modo Tempo Sync, DENSITY pasa a ser "granos por paso" (1..8, escala logaritmica)
+    inline int grainsPerStep (float densHz)
+    {
+        const double d = std::max (1.0, std::min (100.0, (double) densHz));
+        const double t = std::log (d) / std::log (100.0);
+        return std::max (1, std::min (8, 1 + (int) (t * 7.999)));
+    }
 
     // ------------------------------------------------------------------------
     //  Estado visual lock-free (lo escribe el hilo de audio, lo lee el visor a 30 FPS)
@@ -73,6 +83,7 @@ namespace granular
         std::array<std::atomic<float>, kMaxGrains> gPos {};    // posicion de lectura del grano (0..1)
         std::array<std::atomic<float>, kMaxGrains> gPan {};    // panorama (-1..+1)
         std::array<std::atomic<float>, kMaxGrains> gAlpha {};  // envolvente actual (0 = grano inactivo)
+        std::array<std::atomic<float>, kMaxGrains> gRev {};    // 1 = grano invertido
 
         GranularDisplayState()
         {
@@ -81,6 +92,7 @@ namespace granular
                 gPos[(size_t) i].store (0.0f);
                 gPan[(size_t) i].store (0.0f);
                 gAlpha[(size_t) i].store (0.0f);
+                gRev[(size_t) i].store (0.0f);
             }
         }
     };
@@ -108,8 +120,8 @@ namespace granular
                 // Triangular (equilibrada)
                 win[1][i] = (float) (1.0 - std::abs (2.0 * x - 1.0));
 
-                // Trapezoidal / Tukey (percusiva): rampas cosenoidales del 10 % en cada extremo
-                constexpr double r = 0.10;
+                // Trapezoidal / Tukey (percusiva): rampas cosenoidales del 20 % en cada extremo
+                constexpr double r = 0.20;
                 double t;
                 if (x < r)             t = 0.5 * (1.0 - std::cos (pi * x / r));
                 else if (x > 1.0 - r)  t = 0.5 * (1.0 - std::cos (pi * (1.0 - x) / r));
@@ -168,15 +180,18 @@ namespace granular
 
     inline std::shared_ptr<SamplerData> makeDefaultSample()
     {
+        // Acorde Cmaj9 "pulsado" en arpegio rapido: ataque rapido y caida lenta. Al ser asimetrico
+        // (no estacionario) se aprecian Position, Scan y sobre todo Reverse (la caida pasa a crescendo).
         constexpr double sr = 44100.0;
         constexpr int len = 88200;                       // 2 segundos
         constexpr int numNotes = 5;
         constexpr int numHarm = 6;
-        const double freqs[numNotes] = { 130.81, 164.81, 196.00, 246.94, 293.66 };   // Cmaj9
+        const double freqs[numNotes] = { 130.81, 164.81, 196.00, 246.94, 293.66 };
+        const double onset[numNotes] = { 0.00, 0.09, 0.18, 0.27, 0.36 };     // segundos
         const double pi = std::acos (-1.0);
 
         auto data = std::make_shared<SamplerData>();
-        data->name = "Default Chord";
+        data->name = "Default Pluck Chord";
         data->sampleRate = sr;
         data->numChannels = 2;
         data->numSamples = len;
@@ -189,29 +204,31 @@ namespace granular
 
             for (int n = 0; n < numNotes; ++n)
             {
-                // Pequena desafinacion distinta por canal: ensancha el estereo
+                const int i0 = (int) (onset[n] * sr);
                 const double detune = (ch == 0 ? -1.0 : 1.0) * (0.25 + 0.07 * (double) n);
 
                 for (int h = 1; h <= numHarm; ++h)
                 {
                     const double w = 2.0 * pi * (freqs[n] * (double) h + detune) / sr;
                     const double cw = std::cos (w), sw = std::sin (w);
-                    double c = 1.0, s = 0.0;                                   // fasor: cos/sin de la fase
-                    const double amp = 1.0 / std::pow ((double) h, 1.3) / (double) numNotes;
+                    double c = 1.0, sn = 0.0;                                   // fasor rotatorio
+                    const double amp = 1.0 / std::pow ((double) h, 1.2) / (double) numNotes;
 
-                    for (int i = 0; i < len; ++i)
+                    // Los armonicos agudos se apagan antes (sonido de cuerda pulsada)
+                    const double tau = 1.1 / std::pow ((double) h, 0.6);
+                    const double decay = std::exp (-1.0 / (tau * sr));
+                    const double attackK = std::exp (-1.0 / (0.004 * sr));
+                    double dEnv = 1.0, aEnv = 1.0;
+
+                    for (int i = i0; i < len; ++i)
                     {
-                        // Barrido de filtro suave: la frecuencia de corte sube de 1.5 a 6.5 armonicos
-                        const double t = (double) i / (double) len;
-                        const double hc = 1.5 + 5.0 * (0.5 - 0.5 * std::cos (pi * t));
-                        const double r = (double) h / hc;
-                        const double g = 1.0 / (1.0 + r * r * r * r);
+                        out[(size_t) i] += (float) (sn * amp * dEnv * (1.0 - aEnv));
 
-                        out[(size_t) i] += (float) (s * amp * g);
-
-                        const double cn = c * cw - s * sw;
-                        s = s * cw + c * sw;
+                        const double cn = c * cw - sn * sw;
+                        sn = sn * cw + c * sw;
                         c = cn;
+                        dEnv *= decay;
+                        aEnv *= attackK;
                     }
                 }
             }
@@ -269,7 +286,8 @@ namespace granular
         {
             killAll();
             scanAccum = 0.0;
-            spawnCounter = 0.0;       // el primer grano nace en la primera muestra
+            gridCounter = 0.0;        // el primer grano nace en la primera muestra
+            pendingActive = false;
         }
 
         void reset() { killAll(); }
@@ -290,10 +308,21 @@ namespace granular
 
             effPos = juce::jlimit (0.0f, 1.0f, p.pos + posMod);
 
+            cur.jitter = juce::jlimit (0.0f, 1.0f, p.jitter);
+
             double dens = (double) juce::jlimit (1.0f, 100.0f, p.densHz);
             if (p.sync)
-                dens = (juce::jmax (20.0, bpm) / 60.0) / kDivBeats[cur.div];
-            dens = juce::jlimit (0.25, 200.0, dens);
+            {
+                // Division = pulso base; DENSITY = granos por pulso (repartidos a partes iguales)
+                dens = (juce::jmax (20.0, bpm) / 60.0) / kDivBeats[cur.div] * (double) grainsPerStep (p.densHz);
+            }
+            dens = juce::jlimit (0.25, 400.0, dens);
+
+            if (p.gainDb != lastGainDb)
+            {
+                lastGainDb = p.gainDb;
+                gainLin = std::pow (10.0, (double) juce::jlimit (-60.0f, 24.0f, p.gainDb) / 20.0);
+            }
 
             spawnInterval = sr / dens;
             sizeSamples = juce::jmax (16.0, (double) juce::jlimit (5.0f, 500.0f, p.sizeMs) * 0.001 * sr);
@@ -305,7 +334,7 @@ namespace granular
 
             // Normalizacion segun el solapamiento medio de granos (limitado por el pool)
             const double overlap = juce::jmin ((double) kMaxGrains, dens * sizeSamples / sr);
-            smoothNorm.setTargetValue ((float) (kMakeup / std::sqrt (juce::jmax (1.0, overlap))));
+            smoothNorm.setTargetValue ((float) (kMakeup * gainLin / std::sqrt (juce::jmax (1.0, overlap))));
         }
 
         void process (float& outL, float& outR)
@@ -319,20 +348,34 @@ namespace granular
             scanAccum += headInc;
             scanAccum -= std::floor (scanAccum);
 
-            // Disparo de granos
-            spawnCounter -= 1.0;
-            if (spawnCounter <= 0.0)
+            // Disparo de granos sobre una rejilla regular. JITTER retrasa aleatoriamente cada grano
+            // dentro de su celda: 0 = perfectamente regular, 1 = nube totalmente aleatoria
+            // (la densidad media no cambia y el error no se acumula).
+            gridCounter -= 1.0;
+            if (gridCounter <= 0.0)
             {
-                spawnGrain();
-                spawnCounter += spawnInterval;
-                if (spawnCounter < 0.0)
-                    spawnCounter = 0.0;
+                if (pendingActive)
+                    spawnGrain();
+                gridCounter += spawnInterval;
+                if (gridCounter < 1.0)
+                    gridCounter = 1.0;
+                pendingDelay = (double) cur.jitter * (double) rand01() * spawnInterval;
+                pendingActive = true;
+            }
+            if (pendingActive)
+            {
+                pendingDelay -= 1.0;
+                if (pendingDelay <= 0.0)
+                {
+                    spawnGrain();
+                    pendingActive = false;
+                }
             }
 
             const float* c0 = ch0;
             const float* c1 = ch1;
             const int n = nSamples;
-            const double nD = (double) n;
+            const double maxPos = (double) (n - 1) - 1.0e-4;
             float sumL = 0.0f, sumR = 0.0f;
 
             for (int i = 0; i < kMaxGrains; ++i)
@@ -343,7 +386,7 @@ namespace granular
 
                 const int i0 = (int) g.pos;
                 const float fr = (float) (g.pos - (double) i0);
-                const int i1 = (i0 + 1 >= n) ? 0 : i0 + 1;
+                const int i1 = i0 + 1;               // pos < n-1 siempre: i1 es valido
 
                 const float aL = c0[i0];
                 const float sL = aL + (c0[i1] - aL) * fr;
@@ -362,9 +405,19 @@ namespace granular
                 sumL += sL * win * g.gl;
                 sumR += sR * win * g.gr;
 
+                // En los bordes del archivo la lectura REBOTA (continuidad de amplitud) en vez de
+                // saltar al extremo opuesto: ese salto producia clics.
                 g.pos += g.inc;
-                if (g.pos >= nD)      g.pos -= nD;
-                else if (g.pos < 0.0) g.pos += nD;
+                if (g.pos >= maxPos)
+                {
+                    g.pos = std::max (0.0, 2.0 * maxPos - g.pos);
+                    g.inc = -g.inc;
+                }
+                else if (g.pos < 0.0)
+                {
+                    g.pos = std::min (maxPos, -g.pos);
+                    g.inc = -g.inc;
+                }
 
                 g.phase += g.phaseInc;
                 if (g.phase >= 1.0f)
@@ -395,6 +448,7 @@ namespace granular
                     d.gPos[(size_t) i].store ((float) (g.pos * inv), std::memory_order_relaxed);
                     d.gPan[(size_t) i].store (g.pan, std::memory_order_relaxed);
                     d.gAlpha[(size_t) i].store (tables->win[g.shape][wi], std::memory_order_relaxed);
+                    d.gRev[(size_t) i].store (g.reversed ? 1.0f : 0.0f, std::memory_order_relaxed);
                 }
                 else
                 {
@@ -422,6 +476,7 @@ namespace granular
             float  phaseInc = 0.0f;
             float  gl = 0.0f, gr = 0.0f;
             float  pan = 0.0f;
+            bool   reversed = false;   // solo para el visor (el rebote en bordes invierte inc)
         };
 
         void killAll()
@@ -503,7 +558,7 @@ namespace granular
             // Posicion de nacimiento: cabezal + dispersion (Spray) alrededor de el
             double p01 = headNow() + (double) (rand01() * 2.0f - 1.0f) * (double) cur.spray * 0.5;
             p01 -= std::floor (p01);
-            g.pos = juce::jmin (p01 * (double) nSamples, (double) nSamples - 1.0e-3);
+            g.pos = juce::jlimit (0.0, (double) (nSamples - 1) - 1.0e-4, p01 * (double) nSamples);
 
             // Tono: tono base * dispersion de tono (opcionalmente cuantizada)
             const float st = pitchOffsetSemitones();
@@ -513,7 +568,8 @@ namespace granular
             double inc = ratio * srcRate / sr;
             inc = juce::jmin (inc, (double) nSamples * 0.5);
 
-            if (rand01() < cur.reverse)
+            g.reversed = (rand01() < cur.reverse);
+            if (g.reversed)
                 inc = -inc;
             g.inc = inc;
 
@@ -547,8 +603,12 @@ namespace granular
         float effPos = 0.3f;
         double scanAccum = 0.0;
         double headInc = 0.0;
-        double spawnCounter = 0.0;
+        double gridCounter = 0.0;
+        double pendingDelay = 0.0;
+        bool   pendingActive = false;
         double spawnInterval = 2205.0;
+        double gainLin = 1.0;
+        float  lastGainDb = 0.0f;
         double sizeSamples = 5292.0;
         double baseRatio = 1.0;
 

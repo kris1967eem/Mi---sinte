@@ -212,11 +212,13 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     setupKnob (granPos,     "POSITION", defGra + "pos",    KnobFormat::Percent, kPink);
     setupKnob (granScan,    "SCAN",     defGra + "scan",   KnobFormat::Bipolar, kPink);
     setupKnob (granSize,    "SIZE",     defGra + "size",   KnobFormat::Percent, kPink);
-    setupKnob (granDens,    "DENSITY",  defGra + "dens",   KnobFormat::Percent, kPink);
+    setupKnob (granDens,    "DENSITY",  defGra + "dens",   KnobFormat::GrainCount, kPink);
+    setupKnob (granJitter,  "JITTER",   defGra + "jitter", KnobFormat::Percent, kPink);
     setupKnob (granSpray,   "SPRAY",    defGra + "spray",  KnobFormat::Percent, kPink);
     setupKnob (granPSpray,  "P.SPRAY",  defGra + "pspray", KnobFormat::Percent, kPink);
     setupKnob (granReverse, "REVERSE",  defGra + "rev",    KnobFormat::Percent, kPink);
     setupKnob (granSpread,  "SPREAD",   defGra + "spread", KnobFormat::Percent, kPink);
+    setupKnob (granGain,    "GAIN",     defGra + "gain",   KnobFormat::Decibels, kPink);
 
     fillCombo (proc.apvts, granShapeBox, defGra + "shape");
     fillCombo (proc.apvts, granDivBox,   defGra + "div");
@@ -585,10 +587,12 @@ void MiSinteEditor::rebindActiveUnit()
             rebindKnob (granScan,    p + "scan");
             rebindKnob (granSize,    p + "size");
             rebindKnob (granDens,    p + "dens");
+            rebindKnob (granJitter,  p + "jitter");
             rebindKnob (granSpray,   p + "spray");
             rebindKnob (granPSpray,  p + "pspray");
             rebindKnob (granReverse, p + "rev");
             rebindKnob (granSpread,  p + "spread");
+            rebindKnob (granGain,    p + "gain");
 
             granShapeA = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, p + "shape",  granShapeBox);
             granDivA   = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, p + "div",    granDivBox);
@@ -786,7 +790,9 @@ void MiSinteEditor::applyEnabledStates()
     setKnobEnabled (wtWarpAmt,  cachedWtWarp != 0);
     setKnobEnabled (harmTilt,   cachedMode == 8);
     setKnobEnabled (noiseRate,  cachedNoiseType >= 4);
-    setKnobEnabled (granDens,   ! cachedGraSync);
+    setKnobEnabled (granDens,   true);
+    granDens.label.setText (cachedGraSync ? "GRAINS" : "DENSITY", juce::dontSendNotification);
+    granDens.slider.updateText();
     granDivBox.setEnabled (cachedGraSync);
     granDivBox.setAlpha (cachedGraSync ? 1.0f : 0.4f);
 
@@ -846,7 +852,7 @@ void MiSinteEditor::updateOscVisibility()
 
     // Controles Granular
     granDisplay.setVisible (onOsc && isGra);
-    for (auto* k : { &granPos, &granScan, &granSize, &granDens, &granSpray, &granPSpray, &granReverse, &granSpread })
+    for (auto* k : { &granPos, &granScan, &granSize, &granDens, &granJitter, &granSpray, &granPSpray, &granReverse, &granSpread, &granGain })
         setKnobVisible (*k, onOsc && isGra);
     granShapeBox.setVisible (onOsc && isGra);
     granDivBox.setVisible   (onOsc && isGra);
@@ -1033,6 +1039,29 @@ void MiSinteEditor::applyKnobFormat (Knob& k)
     {
         k.slider.setNumDecimalPlacesToDisplay (0);
         k.slider.textFromValueFunction = [] (double val) { return juce::String (juce::roundToInt (val)); };
+    }
+    else if (k.format == KnobFormat::Decibels)
+    {
+        k.slider.textFromValueFunction = [] (double val) { return juce::String (juce::roundToInt (val)) + " dB"; };
+        k.slider.valueFromTextFunction = [] (const juce::String& str) { return (double) juce::jlimit (-36.0f, 12.0f, str.getFloatValue()); };
+    }
+    else if (k.format == KnobFormat::GrainCount)
+    {
+        k.slider.textFromValueFunction = [this, &s = k.slider] (double val)
+        {
+            if (cachedGraSync)
+                return juce::String (granular::grainsPerStep ((float) val));
+            return juce::String (juce::roundToInt (s.valueToProportionOfLength (val) * 100.0));
+        };
+        k.slider.valueFromTextFunction = [this, &s = k.slider] (const juce::String& str)
+        {
+            if (cachedGraSync)
+            {
+                const int n = juce::jlimit (1, 8, str.getIntValue());
+                return std::exp (std::log (100.0) * ((double) n - 0.5) / 8.0);      // centro del tramo de n granos
+            }
+            return s.proportionOfLengthToValue (juce::jlimit (0.0, 100.0, str.getDoubleValue()) / 100.0);
+        };
     }
     else if (k.format == KnobFormat::Bipolar)
     {
@@ -1508,14 +1537,16 @@ void MiSinteEditor::resized()
     granLoadBtn.setBounds   (S (20),  S (316), S (60),  S (20));
     granKeyBtn.setBounds    (S (566), S (126), S (58),  S (22));
 
-    placeKnob (granPos,     344, 222, 84, 56, s);
-    placeKnob (granScan,    434, 222, 84, 56, s);
-    placeKnob (granSize,    524, 222, 84, 56, s);
-    placeKnob (granDens,    614, 222, 84, 56, s);
-    placeKnob (granSpray,   344, 298, 84, 56, s);
-    placeKnob (granPSpray,  434, 298, 84, 56, s);
-    placeKnob (granReverse, 524, 298, 84, 56, s);
-    placeKnob (granSpread,  614, 298, 84, 56, s);
+    placeKnob (granPos,     340, 222, 70, 56, s);
+    placeKnob (granScan,    412, 222, 70, 56, s);
+    placeKnob (granSize,    484, 222, 70, 56, s);
+    placeKnob (granDens,    556, 222, 70, 56, s);
+    placeKnob (granJitter,  628, 222, 70, 56, s);
+    placeKnob (granSpray,   340, 298, 70, 56, s);
+    placeKnob (granPSpray,  412, 298, 70, 56, s);
+    placeKnob (granReverse, 484, 298, 70, 56, s);
+    placeKnob (granSpread,  556, 298, 70, 56, s);
+    placeKnob (granGain,    628, 298, 70, 56, s);
 
     waveDisplay.setBounds (S (22), S (116), S (294), S (86));
     oscVolLabel.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
