@@ -330,6 +330,52 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     addToPage (0, filterBox);
     addToPage (0, filterDisplay);
 
+    // Physical Resonator is an alternate panel; the original FILTER remains untouched.
+    addToPage (0, resonatorViewBtn);
+    resonatorViewBtn.onClick = [this]
+    {
+        resonatorView = ! resonatorView;
+        resonatorViewBtn.setToggleState (resonatorView, juce::dontSendNotification);
+        updateOscVisibility();
+        repaint();
+    };
+
+    addToPage (0, resonatorOnBtn);
+    resonatorOnAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+        proc.apvts, "res_on", resonatorOnBtn);
+
+    fillCombo (proc.apvts, resonatorModelBox, "res_model");
+    fillCombo (proc.apvts, resonatorExciterBox, "res_exciter");
+    addToPage (0, resonatorModelBox);
+    addToPage (0, resonatorExciterBox);
+    resonatorModelAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
+        proc.apvts, "res_model", resonatorModelBox);
+    resonatorExciterAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
+        proc.apvts, "res_exciter", resonatorExciterBox);
+    resonatorModelBox.onChange = [this] { updateOscVisibility(); repaint(); };
+
+    setupKnob (resPitch,     "PITCH",     "res_pitch",     KnobFormat::Raw, kCyan);
+    setupKnob (resDecay,     "DECAY",     "res_decay",     KnobFormat::Raw, kCyan);
+    setupKnob (resDamping,   "DAMPING",   "res_damping",   KnobFormat::Percent, kCyan);
+    setupKnob (resMaterial,  "MATERIAL",  "res_material",  KnobFormat::Percent, kCyan);
+    setupKnob (resStiffness, "STIFFNESS", "res_stiffness", KnobFormat::Percent, kCyan);
+    setupKnob (resPosition,  "POSITION",  "res_position",  KnobFormat::Percent, kCyan);
+    setupKnob (resTension,   "TENSION",   "res_tension",   KnobFormat::Percent, kCyan);
+    setupKnob (resFeedback,  "FEEDBACK",  "res_feedback",  KnobFormat::Percent, kCyan);
+    setupKnob (resMix,       "MIX",       "res_mix",       KnobFormat::Percent, kCyan);
+
+    for (int i = 0; i < PhysicalResonator::kModes; ++i)
+        resonatorModeBox.addItem ("MODE " + juce::String (i + 1), i + 1);
+    resonatorModeBox.setSelectedId (1, juce::dontSendNotification);
+    addToPage (0, resonatorModeBox);
+    resonatorModeBox.onChange = [this] { rebindResonatorMode(); };
+    addToPage (0, resonatorModeOnBtn);
+
+    setupKnob (resModeFreq,  "FREQUENCY", "res_mode1_freq",  KnobFormat::Raw, kCyan);
+    setupKnob (resModeAmp,   "AMPLITUDE", "res_mode1_amp",   KnobFormat::Percent, kCyan);
+    setupKnob (resModeDecay, "DECAY",     "res_mode1_decay", KnobFormat::Raw, kCyan);
+    rebindResonatorMode();
+
     setupKnob (cutoff,   "CUTOFF",  defP + "cutoff",    KnobFormat::Percent, kOrange);
     setupKnob (reso,     "RESO",    defP + "resonance", KnobFormat::Percent, kOrange);
     setupKnob (envAmt,   "ENV AMT", defP + "envamt",    KnobFormat::Bipolar, kOrange);
@@ -932,6 +978,38 @@ void MiSinteEditor::updateOscVisibility()
     setKnobVisible (unisonDetune, showUnison);
     setKnobVisible (unisonSpread, showUnison);
     setKnobVisible (harmTilt,     showUnison);
+
+    // FILTER and RESONATOR share the same right-hand panel, but remain independent.
+    const bool showResButton = onOsc && (isVa || isWt || isFm || isGra || isNoise || isSampler);
+    resonatorViewBtn.setVisible (showResButton);
+    resonatorViewBtn.setToggleState (resonatorView, juce::dontSendNotification);
+
+    const bool showRes = showResButton && resonatorView;
+    resonatorOnBtn.setVisible (showRes);
+    resonatorModelBox.setVisible (showRes);
+    resonatorExciterBox.setVisible (showRes);
+
+    for (auto* k : { &resPitch, &resDecay, &resDamping, &resMaterial, &resStiffness,
+                     &resPosition, &resTension, &resFeedback, &resMix })
+        setKnobVisible (*k, showRes);
+
+    const bool showFreeModes = showRes && resonatorModelBox.getSelectedId() == 4;
+    resonatorModeBox.setVisible (showFreeModes);
+    resonatorModeOnBtn.setVisible (showFreeModes);
+    setKnobVisible (resModeFreq, showFreeModes);
+    setKnobVisible (resModeAmp, showFreeModes);
+    setKnobVisible (resModeDecay, showFreeModes);
+
+    const bool showFilter = onOsc && ! showRes;
+    filterBox.setVisible (showFilter);
+    filterDisplay.setVisible (showFilter);
+    setKnobVisible (cutoff, showFilter);
+    setKnobVisible (reso, showFilter);
+    setKnobVisible (envAmt, showFilter);
+    setKnobVisible (fAttack, showFilter);
+    setKnobVisible (fDecay, showFilter);
+    setKnobVisible (fSustain, showFilter);
+    setKnobVisible (fRelease, showFilter);
 }
 
 void MiSinteEditor::updateChordControls()
@@ -1033,12 +1111,31 @@ void MiSinteEditor::rebindKnob (Knob& k, const juce::String& paramID)
     applyKnobFormat (k);
 }
 
+void MiSinteEditor::rebindResonatorMode()
+{
+    const int mode = juce::jlimit (1, PhysicalResonator::kModes, resonatorModeBox.getSelectedId());
+    const juce::String prefix = "res_mode" + juce::String (mode) + "_";
+    rebindKnob (resModeFreq, prefix + "freq");
+    rebindKnob (resModeAmp, prefix + "amp");
+    rebindKnob (resModeDecay, prefix + "decay");
+
+    resonatorModeOnAttach.reset();
+    resonatorModeOnAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+        proc.apvts, prefix + "on", resonatorModeOnBtn);
+}
+
 void MiSinteEditor::applyKnobFormat (Knob& k)
 {
     if (k.format == KnobFormat::Discrete)
     {
         k.slider.setNumDecimalPlacesToDisplay (0);
         k.slider.textFromValueFunction = [] (double val) { return juce::String (juce::roundToInt (val)); };
+    }
+    else if (k.format == KnobFormat::Raw)
+    {
+        k.slider.setNumDecimalPlacesToDisplay (2);
+        k.slider.textFromValueFunction = [] (double val) { return juce::String (val, 2); };
+        k.slider.valueFromTextFunction = [] (const juce::String& str) { return str.getDoubleValue(); };
     }
     else if (k.format == KnobFormat::Decibels)
     {
@@ -1406,7 +1503,9 @@ void MiSinteEditor::paint (juce::Graphics& g)
             drawGlassPanel (336, 198, 372, 178, isGra ? "GRAIN ENGINE" : "UNISON");
         }
 
-        drawGlassPanel (716, 82, 272, 294, isNoise ? "NOISE FILTER" : (isSampler ? "SAMPLER FILTER" : "FILTER"));
+        drawGlassPanel (716, 82, 272, 294,
+                        resonatorView ? "PHYSICAL RESONATOR"
+                        : (isNoise ? "NOISE FILTER" : (isSampler ? "SAMPLER FILTER" : "FILTER")));
 
         const juce::String ampEnvTitle = isFm
             ? ("OP " + juce::String (selectedFmOp + 1) + " ADSR")
@@ -1414,7 +1513,9 @@ void MiSinteEditor::paint (juce::Graphics& g)
         drawGlassPanel (12, 384, 316, 162, ampEnvTitle);
 
         drawGlassPanel (336, 384, 328, 162, "VOICES & MASTER");
-        drawGlassPanel (672, 384, 316, 162, isNoise ? "NOISE FILTER ENV" : (isSampler ? "SAMPLER FILTER ENV" : "FILTER ENV"));
+        drawGlassPanel (672, 384, 316, 162,
+                        (resonatorView && resonatorModelBox.getSelectedId() == 4) ? "FREE MODE EDITOR"
+                        : (resonatorView ? "RESONATOR" : (isNoise ? "NOISE FILTER ENV" : (isSampler ? "SAMPLER FILTER ENV" : "FILTER ENV"))));
 
         if (! isNs && ! isFm && ! isGra)
         {
@@ -1583,6 +1684,27 @@ void MiSinteEditor::resized()
 
     filterBox.setBounds     (S (784), S (88),  S (126), S (22));
     filterDisplay.setBounds (S (728), S (116), S (248), S (86));
+
+    resonatorViewBtn.setBounds (S (914), S (88), S (74), S (22));
+    resonatorOnBtn.setBounds (S (716), S (88), S (58), S (22));
+    resonatorModelBox.setBounds (S (780), S (88), S (126), S (22));
+    resonatorExciterBox.setBounds (S (716), S (116), S (126), S (22));
+    resonatorModeBox.setBounds (S (848), S (116), S (126), S (22));
+
+    placeKnob (resPitch,     718, 145, 78, 55, s);
+    placeKnob (resDecay,     802, 145, 78, 55, s);
+    placeKnob (resDamping,   886, 145, 78, 55, s);
+    placeKnob (resMaterial,  718, 218, 78, 55, s);
+    placeKnob (resStiffness, 802, 218, 78, 55, s);
+    placeKnob (resPosition,  886, 218, 78, 55, s);
+    placeKnob (resTension,   718, 291, 78, 55, s);
+    placeKnob (resFeedback,  802, 291, 78, 55, s);
+    placeKnob (resMix,       886, 291, 78, 55, s);
+
+    resonatorModeOnBtn.setBounds (S (672), S (400), S (76), S (22));
+    placeKnob (resModeFreq,  680, 430, 94, 92, s);
+    placeKnob (resModeAmp,   780, 430, 94, 92, s);
+    placeKnob (resModeDecay, 880, 430, 94, 92, s);
     placeKnob (cutoff, 730, kMidY, kKnobW, kDialH, s);
     placeKnob (reso,   812, kMidY, kKnobW, kDialH, s);
     placeKnob (envAmt, 894, kMidY, kKnobW, kDialH, s);
