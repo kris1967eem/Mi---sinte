@@ -52,6 +52,8 @@ struct OscUnitParams
     std::atomic<float>* cutoff     = nullptr;
     std::atomic<float>* resonance  = nullptr;
     std::atomic<float>* envAmount  = nullptr;
+    std::atomic<float>* keyTrack   = nullptr;
+    std::atomic<float>* filterDrive= nullptr;
 
     std::atomic<float>* attack  = nullptr;
     std::atomic<float>* decay   = nullptr;
@@ -976,6 +978,9 @@ private:
         const double cutoffBase = (double) up.cutoff->load();
         const double envAmt     = (double) up.envAmount->load();
         const double resoBase   = (double) up.resonance->load();
+        const double keyTrack   = (up.keyTrack != nullptr) ? (double) up.keyTrack->load (std::memory_order_relaxed) : 0.0;
+        const double driveDb    = (up.filterDrive != nullptr) ? (double) up.filterDrive->load (std::memory_order_relaxed) : 0.0;
+        rt.filter.setDrive (driveDb);
 
         const int waveType = (osc == diffrakt::OscVA && up.wave != nullptr) ? (int) up.wave->load() : 0;
         const bool syncOn  = (osc == diffrakt::OscVA && up.sync != nullptr) && (up.sync->load() > 0.5f);
@@ -1057,7 +1062,10 @@ private:
             if (i == 0)
             {
                 const double mod = std::pow (2.0, envAmt * 7.0 * (double) fenv + lfoCut);
-                const double fc = juce::jlimit (20.0, 0.45 * sr, cutoffBase * mod);
+                // 100% Key Track = one octave of cutoff movement per octave played.
+                // Glide note is used so the filter follows portamento smoothly.
+                const double keyOctaves = ((rt.glideNote - 60.0) / 12.0) * keyTrack;
+                const double fc = juce::jlimit (20.0, 0.45 * sr, cutoffBase * mod * std::exp2 (keyOctaves));
                 rt.filter.setParams (filterType, fc, resoEff);
 
                 if (up.dispFilter != nullptr && noteId == params.noteCounter->load (std::memory_order_relaxed))

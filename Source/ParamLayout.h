@@ -53,6 +53,8 @@ namespace diffrakt_layout
                 layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "cutoff", 1 },    label + "Cutoff", NormalisableRange<float> (20.0f, 20000.0f, 0.0f, 0.3f), 20000.0f));
                 layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "resonance", 1 }, label + "Reso", NormalisableRange<float> (0.0f, 1.0f), 0.1f));
                 layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "envamt", 1 },    label + "Env Amt", NormalisableRange<float> (-1.0f, 1.0f), 0.0f));
+                layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "keytrack", 1 },  label + "Key Track", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
+                layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "drive", 1 },     label + "Filter Drive", NormalisableRange<float> (0.0f, 24.0f), 0.0f));
 
                 layout.add (std::make_unique<AudioParameterFloat> (ParameterID { p + "attack", 1 },  label + "Attack",  timeRange (10.0f), 0.01f));
                 layout.add (std::make_unique<AudioParameterFloat> (ParameterID { p + "decay", 1 },   label + "Decay",   timeRange (10.0f), 0.3f));

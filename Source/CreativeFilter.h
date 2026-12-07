@@ -21,6 +21,7 @@ public:
     {
         if (sr > 0.0)
             sampleRate = sr;
+        driveSmoothingCoeff = 1.0 - std::exp (-1.0 / (0.010 * sampleRate));
 
         if (combBufL.size() != kCombSize)
         {
@@ -55,16 +56,23 @@ public:
         }
     }
 
+    void setDrive (double driveDb) noexcept
+    {
+        const double db = std::clamp (driveDb, 0.0, 24.0);
+        targetDriveGain = std::pow (10.0, db / 20.0);
+    }
+
     void setParams (int mode, double fcHz, double reso01) noexcept
     {
         curMode = std::clamp (mode, 0, NumModes - 1);
         curReso = std::clamp (reso01, 0.0, 1.0);
         curFc   = std::clamp (fcHz, 20.0, 0.45 * sampleRate);
 
-        // Musical resonance range: Q moves from a Butterworth-like response
-        // to a strong but still controllable peak. The previous exponential
-        // mapping reached Q=20 and made many modes excessively narrow.
-        const double qMain = 0.7071067811865476 * std::pow (4.0 / 0.7071067811865476, curReso);
+        // Musical resonance range: Q 0.707 .. 12.0. The exponential
+        // taper gives useful movement through the full knob travel without
+        // making the top end excessively abrupt.
+        const double qMain = 0.7071067811865476
+                           * std::pow (12.0 / 0.7071067811865476, std::pow (curReso, 1.12));
         const double k = 1.0 / qMain;
 
         switch (curMode)
@@ -130,7 +138,9 @@ public:
                 // Five parallel resonators tuned to the harmonic series.
                 // The old in-between ratios sounded metallic and unpitched.
                 static constexpr double ratios[5] = { 1.0, 2.0, 3.0, 4.0, 5.0 };
-                const double q = 2.2 + curReso * 3.8;
+                // Independent resonant bands: a much wider useful Q range
+                // makes the upper RESO travel audible on harmonic material.
+                const double q = 2.2 + 22.0 * std::pow (curReso, 1.35);
                 for (int band = 0; band < 5; ++band)
                     setSvf (band, std::min (0.45 * sampleRate, curFc * ratios[band]), 1.0 / q);
                 break;
@@ -140,7 +150,7 @@ public:
             {
                 const double g = std::tan (kPi * curFc / sampleRate);
                 apG = g / (1.0 + g);
-                combFb = curReso * 0.86;
+                combFb = 0.965 * std::pow (curReso, 1.45);
                 break;
             }
 
@@ -193,6 +203,15 @@ public:
 
     inline void processStereo (double inL, double inR, float& outL, float& outR) noexcept
     {
+        // Input saturation before the filter. A 10 ms control ramp avoids
+        // zipper noise when DRIVE is automated; at 0 dB the signal is untouched.
+        driveGain += (targetDriveGain - driveGain) * driveSmoothingCoeff;
+        if (driveGain > 1.000001)
+        {
+            inL = std::tanh (inL * driveGain);
+            inR = std::tanh (inR * driveGain);
+        }
+
         switch (curMode)
         {
             case LP12:
@@ -423,7 +442,7 @@ private:
             case 1:  return hp;
             case 2:  return s.k * bp;
             case 3:  return hp + lp;
-            case 5:  return hp + lp + (4.0 * curReso) * s.k * bp;
+            case 5:  return hp + lp + (10.0 * std::pow (curReso, 1.25)) * s.k * bp;
             default: return hp + lp - s.k * bp;
         }
     }
@@ -484,6 +503,7 @@ private:
     }
 
     double sampleRate = 44100.0;
+    double driveGain = 1.0, targetDriveGain = 1.0, driveSmoothingCoeff = 0.002;
     int curMode = LP12;
     double curFc = 20000.0, curReso = 0.1;
 

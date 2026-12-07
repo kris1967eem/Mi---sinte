@@ -54,6 +54,8 @@ MiSinteProcessor::MiSinteProcessor()
             u.cutoff     = apvts.getRawParameterValue (p + "cutoff");
             u.resonance  = apvts.getRawParameterValue (p + "resonance");
             u.envAmount  = apvts.getRawParameterValue (p + "envamt");
+            u.keyTrack   = apvts.getRawParameterValue (p + "keytrack");
+            u.filterDrive= apvts.getRawParameterValue (p + "drive");
 
             u.attack   = apvts.getRawParameterValue (p + "attack");
             u.decay    = apvts.getRawParameterValue (p + "decay");

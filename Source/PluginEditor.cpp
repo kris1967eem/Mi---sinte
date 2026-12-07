@@ -366,6 +366,8 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     setupKnob (cutoff,   "CUTOFF",  defP + "cutoff",    KnobFormat::Percent, kOrange);
     setupKnob (reso,     "RESO",    defP + "resonance", KnobFormat::Percent, kOrange);
     setupKnob (envAmt,   "ENV AMT", defP + "envamt",    KnobFormat::Bipolar, kOrange);
+    setupKnob (keyTrack, "KEY TRK", defP + "keytrack",  KnobFormat::Percent, kOrange);
+    setupKnob (filterDrive, "DRIVE", defP + "drive",    KnobFormat::Decibels, kOrange);
 
     setupKnob (attack,  "ATTACK",  defP + "attack",  KnobFormat::Percent, kGreen);
     setupKnob (decay,   "DECAY",   defP + "decay",   KnobFormat::Percent, kGreen);
@@ -533,6 +535,13 @@ void MiSinteEditor::rebindActiveUnit()
     rebindKnob (cutoff, p + "cutoff");
     rebindKnob (reso,   p + "resonance");
     rebindKnob (envAmt, p + "envamt");
+    if (! isNs)
+    {
+        rebindKnob (keyTrack, p + "keytrack");
+        rebindKnob (filterDrive, p + "drive");
+    }
+    setKnobVisible (keyTrack, ! isNs);
+    setKnobVisible (filterDrive, ! isNs);
 
     if (isFm)
     {
@@ -911,6 +920,9 @@ void MiSinteEditor::updateOscVisibility()
     const bool isNs      = (activeOscTab == 4);
     const bool isNoise   = isNs && (nsSubTab == 0);
     const bool isSampler = isNs && (nsSubTab == 1);
+
+    setKnobVisible (keyTrack, onOsc && ! isNs);
+    setKnobVisible (filterDrive, onOsc && ! isNs);
 
     const float s = (float) getWidth() / (float) kDesignW;
     auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
@@ -1695,6 +1707,9 @@ void MiSinteEditor::resized()
     placeKnob (cutoff, 730, kMidY, kKnobW, kDialH, s);
     placeKnob (reso,   812, kMidY, kKnobW, kDialH, s);
     placeKnob (envAmt, 894, kMidY, kKnobW, kDialH, s);
+    // Segunda fila compacta del bloque de filtro: Key Track y Drive.
+    placeKnob (keyTrack,    758, 342, 72, 50, s);
+    placeKnob (filterDrive, 866, 342, 72, 50, s);
 
     placeKnob (attack,  20,  kBottomY, 72, 92, s);
     placeKnob (decay,   96,  kBottomY, 72, 92, s);

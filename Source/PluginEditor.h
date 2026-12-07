@@ -199,7 +199,7 @@ private:
 
     juce::ComboBox filterBox;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> filterAttach;
-    Knob cutoff, reso, envAmt, fAttack, fDecay, fSustain, fRelease;
+    Knob cutoff, reso, envAmt, keyTrack, filterDrive, fAttack, fDecay, fSustain, fRelease;
     Knob attack, decay, sustain, release;
 
     RoundLedButton softClipBtn { "LIMITER", juce::Colour (0xff89eb36) };

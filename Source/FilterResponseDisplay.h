@@ -130,7 +130,9 @@ private:
 
     static double responseDb (int type, double f, double fc, double reso, double fs)
     {
-        const double k = 1.0 / (0.5 * std::pow (40.0, reso));
+        const double qMain = 0.7071067811865476
+                           * std::pow (12.0 / 0.7071067811865476, std::pow (reso, 1.12));
+        const double k = 1.0 / qMain;
         const double pi = juce::MathConstants<double>::pi;
 
         switch (type)
@@ -143,7 +145,7 @@ private:
             case CreativeFilter::Notch:
             {
                 const auto notch = svfH (3, f, fc, k, fs);
-                const auto peak = svfH (2, f, fc, k, fs) * (4.0 * reso);
+                const auto peak = svfH (2, f, fc, k, fs) * (10.0 * std::pow (reso, 1.25));
                 return 20.0 * std::log10 (juce::jmax (std::abs (notch + peak), 1.0e-6));
             }
 
@@ -194,7 +196,7 @@ private:
                 const double position = std::clamp (std::log (fc / 20.0) / 6.907755278982137, 0.0, 1.0) * 4.0;
                 const int vowel = std::min (3, (int) position);
                 const double morph = position - (double) vowel;
-                const double q = 4.0 + reso * 13.0;
+                const double q = 2.4 + reso * 3.6;
                 std::complex<double> H (0.12, 0.0);
                 for (int band = 0; band < 5; ++band)
                 {
@@ -206,16 +208,17 @@ private:
 
             case CreativeFilter::Resonator:
             {
-                static constexpr double ratios[5] = { 1.0, 1.50, 2.01, 2.52, 3.03 };
-                static constexpr double gains[5] = { 1.00, 0.82, 0.66, 0.50, 0.38 };
-                const double q = 3.0 + reso * 25.0;
+                static constexpr double ratios[5] = { 1.0, 2.0, 3.0, 4.0, 5.0 };
+                static constexpr double gains[5] = { 1.00, 0.72, 0.52, 0.38, 0.28 };
+                const double q = 2.2 + 22.0 * std::pow (reso, 1.35);
                 std::complex<double> H (0.0, 0.0);
                 for (int band = 0; band < 5; ++band)
                 {
                     const double fBand = std::min (0.45 * fs, fc * ratios[band]);
-                    H += (0.55 + 0.35 * reso) * (gains[band] / 3.36) * svfH (2, f, fBand, 1.0 / q, fs);
+                    H += 0.68 * gains[band] * svfH (2, f, fBand, 1.0 / q, fs);
                 }
-                H += std::complex<double> (0.45 - 0.35 * reso, 0.0);
+                H = 0.32 * std::complex<double> (1.0, 0.0) + H;
+                H *= std::pow ((2.2 + reso * 3.8) / 2.2, 0.20);
                 return 20.0 * std::log10 (juce::jmax (std::abs (H), 1.0e-6));
             }
 
@@ -226,7 +229,7 @@ private:
                 const std::complex<double> s (0.0, wf / std::max (g, 1.0e-6));
                 const std::complex<double> ap1 = (1.0 - s) / (1.0 + s);
                 const auto ap6 = std::pow (ap1, 6);
-                const double fb = reso * 0.86;
+                const double fb = 0.965 * std::pow (reso, 1.45);
                 const auto H = 0.55 * (1.0 + ap6) / (1.0 + fb * ap6);
                 return 20.0 * std::log10 (juce::jmax (std::abs (H), 1.0e-6));
             }
