@@ -11,7 +11,6 @@
 #include "FM/FMAlgorithm.h"
 #include "FM/FMOscillator.h"
 #include "GranularParams.h"
-#include "PhysicalResonator.h"
 
 constexpr int kLfoTableSize = 2048;
 constexpr int kNumLfos = 4;
@@ -83,6 +82,7 @@ struct OscUnitParams
     granular::GranularUnitParamPtrs gra;
     std::shared_ptr<const SamplerData> granData = nullptr;
     granular::GranularDisplayState*    dispGra  = nullptr;
+    granular::GranularSampleInfo*      infoGra  = nullptr;
 
     FilterDisplayState* dispFilter = nullptr;
     WtDisplayState*     dispWt     = nullptr;
@@ -92,7 +92,6 @@ struct VoiceParams
 {
     OscUnitParams units[diffrakt::kNumLayers][diffrakt::kNumOscKinds];
     SamplerParams sampler;
-    PhysicalResonatorParams resonator;
 
     std::atomic<float>* lfoWave[kNumLfos]       {};
     std::atomic<float>* lfoRate[kNumLfos]       {};
@@ -368,8 +367,6 @@ public:
 
     explicit SynthVoice (const VoiceParams& p) : params (p)
     {
-        // Scratch is sized once; render chunks are capped at kLfoControlRate samples.
-        voiceScratch.setSize (2, kLfoControlRate, false, true, true);
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
             for (auto& osc : wtOscs[(size_t) layer])
                 osc.setWavetable (params.units[layer][diffrakt::OscWT].wavetableData);
@@ -416,7 +413,6 @@ public:
         if (newRate > 0.0)
         {
             samplerEngine.setSampleRate (newRate);
-            resonator.prepare (newRate);
 
             for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
             {
@@ -449,7 +445,6 @@ public:
         noteHeld = true;
         bendSemitones = wheelToSemitones (pitchWheelPos);
         level = velocity * 0.2f;
-        resonator.reset();
 
         const double last = (double) params.lastNote->load();
         params.lastNote->store ((float) midiNote);
@@ -576,7 +571,6 @@ public:
         }
         else
         {
-            resonator.reset();
             for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
                 for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
                 {
@@ -631,7 +625,6 @@ public:
         {
             const int chunk = juce::jmin (kLfoControlRate, numSamples - blockOff);
             updateLfos (sr, startSample + blockOff, chunk);
-            voiceScratch.clear (0, chunk);
 
             for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
             {
@@ -714,39 +707,17 @@ public:
                         }
                     }
 
-                    renderUnitChunk (up, rt, layer, osc, voiceScratch, 0, chunk, sr,
+                    renderUnitChunk (up, rt, layer, osc, out, startSample + blockOff, chunk, sr,
                                      isNewestNote && (blockOff + chunk >= numSamples));
                 }
             }
 
             if (samplerEngine.isActive())
-                samplerEngine.renderChunk (params.sampler, voiceScratch, 0, chunk,
+                samplerEngine.renderChunk (params.sampler, out, startSample + blockOff, chunk,
                                            isNewestNote && (blockOff + chunk >= numSamples));
-
-            // Combine this voice's VA / WT / FM / Granular / Sampler sources before
-            // resonating. This scratch buffer is private to the voice, never the shared mix.
-            float* voiceL = voiceScratch.getWritePointer (0);
-            float* voiceR = voiceScratch.getWritePointer (1);
-            float* outL = out.getWritePointer (0);
-            float* outR = out.getNumChannels() > 1 ? out.getWritePointer (1) : nullptr;
-
-            for (int i = 0; i < chunk; ++i)
-            {
-                float l = voiceL[i];
-                float r = voiceR[i];
-                resonator.process (l, r, params.resonator, targetNote + bendSemitones);
-                outL[startSample + blockOff + i] += l;
-                if (outR != nullptr)
-                    outR[startSample + blockOff + i] += r;
-            }
         }
 
-        const bool resonatorTail = params.resonator.on != nullptr
-            && params.resonator.on->load (std::memory_order_relaxed) > 0.5f
-            && params.resonator.mix != nullptr
-            && params.resonator.mix->load (std::memory_order_relaxed) > 1.0e-5f
-            && resonator.isActive();
-        bool anyAlive = samplerEngine.isActive() || resonatorTail;
+        bool anyAlive = samplerEngine.isActive();
         for (int layer = 0; layer < diffrakt::kNumLayers && ! anyAlive; ++layer)
             for (int osc = 0; osc < diffrakt::kNumOscKinds && ! anyAlive; ++osc)
             {
@@ -1066,7 +1037,8 @@ private:
             const auto gp = up.gra.read();
             const double semis = (double) bendSemitones + rt.tuneOffset + lfoPitch
                                + (gp.keyTrack ? (rt.glideNote - 60.0) : 0.0);
-            granEngines[(size_t) layer].updateControl (gp, std::exp2 (semis / 12.0), bpm, (float) lfoWtPos);
+            const double sampleBpm = (up.infoGra != nullptr) ? (double) up.infoGra->bpm.load (std::memory_order_relaxed) : 0.0;
+            granEngines[(size_t) layer].updateControl (gp, std::exp2 (semis / 12.0), bpm, (float) lfoWtPos, sampleBpm);
         }
 
         const double resoEff = juce::jlimit (0.0, 1.0, resoBase + lfoReso);
@@ -1263,8 +1235,6 @@ private:
     std::array<std::array<fm_synth::FMOscillator, kMaxUnison>, diffrakt::kNumLayers> fmOscs;
     std::array<granular::GranularEngine, diffrakt::kNumLayers> granEngines;
     SamplerVoiceEngine samplerEngine;
-    PhysicalResonator resonator;
-    juce::AudioBuffer<float> voiceScratch;
 
     LfoCfg lfo[kNumLfos];
     double lfoPhase[kNumLfos] {};

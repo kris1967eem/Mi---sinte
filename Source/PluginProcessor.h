@@ -80,6 +80,10 @@ public:
     {
         return granDisplays[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
     }
+    const granular::GranularSampleInfo& getGranularInfo (int layer) const
+    {
+        return granInfo[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
+    }
 
     // --- Sampler ---
     std::shared_ptr<const SamplerData> getSamplerData() const
@@ -119,12 +123,10 @@ private:
     std::array<std::shared_ptr<const SamplerData>, diffrakt::kNumLayers> granularData;
     std::array<juce::String, diffrakt::kNumLayers> granularPath;
     std::array<granular::GranularDisplayState, diffrakt::kNumLayers> granDisplays;
+    std::array<granular::GranularSampleInfo, diffrakt::kNumLayers> granInfo;
 
     NoiseEngine noiseEngine;
     NoiseParams noiseParams;
-    PhysicalResonatorParams resonatorParams;
-    PhysicalResonator noiseResonator;
-    juce::AudioBuffer<float> noiseScratch;
     FilterDisplayState noiseFilterDisplay;
     FilterDisplayState samplerFilterDisplay;
 

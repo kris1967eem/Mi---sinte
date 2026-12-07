@@ -8,13 +8,18 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <atomic>
 #include "GranularOscillator.h"
+#include "GranularAnalysis.h"
 
 namespace granular
 {
     inline juce::StringArray getShapeNames() { return { "Hann", "Triangle", "Trapezoid" }; }
     inline juce::StringArray getDivNames()   { return { "1/1", "1/2", "1/4", "1/8", "1/16", "1/32",
                                                         "1/2T", "1/4T", "1/8T", "1/16T", "1/32T" }; }
-    inline juce::StringArray getQuantNames() { return { "Off", "Octaves", "Oct+5th", "Pentatonic" }; }
+    inline juce::StringArray getQuantNames() { return { "Off", "Octaves", "Oct+5th", "Pentatonic", "Pent Minor", "Major", "Minor",
+                                                        "Dorian", "Phrygian", "Whole Tone", "Chromatic",
+                                                        "Maj Chord", "Min Chord", "Maj7 Chord", "Min7 Chord" }; }
+    inline juce::StringArray getModeNames()  { return { "Forward", "Backward", "One Shot", "Cycle", "Ping Pong" }; }
+    inline juce::StringArray getLinkNames()  { return { "Free", "Pitch", "Tempo" }; }
 
     inline void addParameters (juce::AudioProcessorValueTreeState::ParameterLayout& layout,
                                const juce::String& p, const juce::String& label)
@@ -35,7 +40,9 @@ namespace granular
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "spread", 1 }, label + "Stereo Spread", NormalisableRange<float> (0.0f, 1.0f), 0.5f));
         layout.add (std::make_unique<AudioParameterBool>   (ParameterID { p + "keytrk", 1 }, label + "Key Track", true));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "jitter", 1 }, label + "Jitter", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
-        layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "gain", 1 },   label + "Sample Gain", NormalisableRange<float> (-36.0f, 12.0f, 0.1f), 0.0f));
+        layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "gain", 1 },   label + "Sample Gain", NormalisableRange<float> (-36.0f, 36.0f, 0.1f), 0.0f));
+        layout.add (std::make_unique<AudioParameterChoice> (ParameterID { p + "mode", 1 },   label + "Play Mode", getModeNames(), 0));
+        layout.add (std::make_unique<AudioParameterChoice> (ParameterID { p + "link", 1 },   label + "Scan Link", getLinkNames(), 0));
     }
 
     struct GranularUnitParamPtrs
@@ -55,6 +62,8 @@ namespace granular
         std::atomic<float>* keytrk = nullptr;
         std::atomic<float>* jitter = nullptr;
         std::atomic<float>* gain = nullptr;
+        std::atomic<float>* mode = nullptr;
+        std::atomic<float>* link = nullptr;
 
         void bind (juce::AudioProcessorValueTreeState& apvts, const juce::String& p)
         {
@@ -73,9 +82,11 @@ namespace granular
             keytrk = apvts.getRawParameterValue (p + "keytrk");
             jitter = apvts.getRawParameterValue (p + "jitter");
             gain   = apvts.getRawParameterValue (p + "gain");
+            mode   = apvts.getRawParameterValue (p + "mode");
+            link   = apvts.getRawParameterValue (p + "link");
         }
 
-        bool isBound() const { return pos != nullptr && keytrk != nullptr && jitter != nullptr && gain != nullptr; }
+        bool isBound() const { return pos != nullptr && keytrk != nullptr && jitter != nullptr && gain != nullptr && mode != nullptr && link != nullptr; }
 
         GranularParamValues read() const
         {
@@ -98,6 +109,8 @@ namespace granular
             v.keyTrack = keytrk->load (std::memory_order_relaxed) > 0.5f;
             v.jitter   = jitter->load (std::memory_order_relaxed);
             v.gainDb   = gain->load (std::memory_order_relaxed);
+            v.mode     = (int) mode->load (std::memory_order_relaxed);
+            v.link     = (int) link->load (std::memory_order_relaxed);
             return v;
         }
     };

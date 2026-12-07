@@ -25,7 +25,6 @@ private:
         Discrete,
         Percent,
         Bipolar,
-        Raw,
         Decibels,      // muestra el valor real en dB (GAIN del granular)
         GrainCount     // DENSITY del granular: % en modo libre, granos por paso en Tempo Sync
     };
@@ -62,6 +61,9 @@ private:
     void loadSamplerFile (const juce::File& file);
     void loadGranularFile (int layer, const juce::File& file);
     void chooseGranularFile();
+    void setGranularParam (const juce::String& idSuffix, float value);
+    void applyGranularNatural();
+    void updateGranularInfo();
     void showWarpMenu();
     void placeKnob (Knob& k, int x, int y, int w, int sliderH, float s);
     void layoutLfo (LfoUI& u, int index, float s);
@@ -77,7 +79,6 @@ private:
     void updateOscVisibility();
     void updateChordControls();
     void chooseChordFile();
-    void rebindResonatorMode();
     static void setKnobEnabled (Knob& k, bool enabled);
     static void setKnobVisible (Knob& k, bool visible);
     static void scaleLabel (juce::Label& l, float s);
@@ -152,11 +153,13 @@ private:
     // --- Controles de GRANULAR ---
     GranularWaveDisplay granDisplay;
     Knob granPos, granScan, granSize, granDens, granJitter, granSpray, granPSpray, granReverse, granSpread, granGain;
-    juce::ComboBox granShapeBox, granDivBox, granQuantBox;
+    juce::ComboBox granShapeBox, granDivBox, granQuantBox, granModeBox, granLinkBox;
+    juce::Label granShapeCap, granModeCap, granLinkCap, granQuantCap, granDivCap, granInfoLabel;
+    juce::TextButton granAutoBtn;
     FlatPillButton granSyncBtn { "SYNC",    juce::Colour (0xffe85ca8), juce::Colour (0xff1c0c14) };
     FlatPillButton granKeyBtn  { "KEY TRK", juce::Colour (0xffe85ca8), juce::Colour (0xff1c0c14) };
     juce::TextButton granLoadBtn;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> granShapeA, granDivA, granQuantA;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> granShapeA, granDivA, granQuantA, granModeA, granLinkA;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> granSyncA, granKeyA;
 
     // --- Controles de FM ---
@@ -196,17 +199,6 @@ private:
 
     juce::ComboBox filterBox;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> filterAttach;
-
-    // Independent Physical Resonator view beside the existing FILTER selector.
-    FlatPillButton resonatorViewBtn { "RESONATOR", juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
-    RoundLedButton resonatorOnBtn { "ON", juce::Colour (0xff36d8e6) };
-    RoundLedButton resonatorModeOnBtn { "MODE ON", juce::Colour (0xff36d8e6) };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> resonatorOnAttach, resonatorModeOnAttach;
-    juce::ComboBox resonatorModelBox, resonatorExciterBox, resonatorModeBox;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> resonatorModelAttach, resonatorExciterAttach;
-    bool resonatorView = false;
-    Knob resPitch, resDecay, resDamping, resMaterial, resStiffness, resPosition, resTension, resFeedback, resMix;
-    Knob resModeFreq, resModeAmp, resModeDecay;
     Knob cutoff, reso, envAmt, fAttack, fDecay, fSustain, fRelease;
     Knob attack, decay, sustain, release;
 
