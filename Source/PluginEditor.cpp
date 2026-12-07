@@ -1704,12 +1704,15 @@ void MiSinteEditor::resized()
 
     filterBox.setBounds     (S (784), S (88),  S (126), S (22));
     filterDisplay.setBounds (S (728), S (116), S (248), S (86));
-    placeKnob (cutoff, 730, kMidY, kKnobW, kDialH, s);
-    placeKnob (reso,   812, kMidY, kKnobW, kDialH, s);
-    placeKnob (envAmt, 894, kMidY, kKnobW, kDialH, s);
-    // Segunda fila compacta del bloque de filtro: Key Track y Drive.
-    placeKnob (keyTrack,    758, 342, 72, 50, s);
-    placeKnob (filterDrive, 866, 342, 72, 50, s);
+    // FILTER: distribución compacta siguiendo la referencia visual.
+    // Primera fila: KEY TRACK y DRIVE, centrados bajo el visor.
+    placeKnob (keyTrack,    784, 204, 58, 48, s);
+    placeKnob (filterDrive, 853, 204, 58, 48, s);
+
+    // Segunda fila: CUTOFF, RESO y ENV AMT, con el mismo tamaño reducido.
+    placeKnob (cutoff, 759, 285, 58, 48, s);
+    placeKnob (reso,   788, 285, 58, 48, s);
+    placeKnob (envAmt, 835, 285, 58, 48, s);
 
     placeKnob (attack,  20,  kBottomY, 72, 92, s);
     placeKnob (decay,   96,  kBottomY, 72, 92, s);
