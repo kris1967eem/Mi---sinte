@@ -366,7 +366,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     setupKnob (cutoff,   "CUTOFF",  defP + "cutoff",    KnobFormat::Percent, kOrange);
     setupKnob (reso,     "RESO",    defP + "resonance", KnobFormat::Percent, kOrange);
     setupKnob (envAmt,   "ENV AMT", defP + "envamt",    KnobFormat::Bipolar, kOrange);
-    setupKnob (keyTrack, "KEY TRK", defP + "keytrack",  KnobFormat::Percent, kOrange);
+    setupKnob (keyTrack, "KEY TRACK", defP + "keytrack", KnobFormat::Percent, kOrange);
     setupKnob (filterDrive, "DRIVE", defP + "drive",    KnobFormat::Decibels, kOrange);
 
     setupKnob (attack,  "ATTACK",  defP + "attack",  KnobFormat::Percent, kGreen);
@@ -1704,15 +1704,27 @@ void MiSinteEditor::resized()
 
     filterBox.setBounds     (S (784), S (88),  S (126), S (22));
     filterDisplay.setBounds (S (728), S (116), S (248), S (86));
-    // FILTER: distribución compacta siguiendo la referencia visual.
-    // Primera fila: KEY TRACK y DRIVE, centrados bajo el visor.
-    placeKnob (keyTrack,    784, 204, 58, 48, s);
-    placeKnob (filterDrive, 853, 204, 58, 48, s);
+    // FILTER: disposición y proporciones tomadas de la referencia aprobada.
+    // Los dos controles superiores son medianos; los tres inferiores son mayores.
+    // No mostramos valores numéricos debajo: así se evita comprimir y desordenar
+    // las etiquetas y se conserva la composición limpia de la referencia.
+    auto placeFilterKnob = [&] (Knob& k, int x, int labelY, int w, int dialH)
+    {
+        scaleLabel (k.label, s);
+        k.label.setJustificationType (juce::Justification::centred);
+        k.label.setBounds (S (x), S (labelY), S (w), S (18));
+        k.slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        k.slider.setBounds (S (x), S (labelY + 18), S (w), S (dialH));
+    };
 
-    // Segunda fila: CUTOFF, RESO y ENV AMT, con el mismo tamaño reducido.
-    placeKnob (cutoff, 759, 285, 58, 48, s);
-    placeKnob (reso,   788, 285, 58, 48, s);
-    placeKnob (envAmt, 835, 285, 58, 48, s);
+    // Fila superior: KEY TRACK y DRIVE, simétricos y centrados.
+    placeFilterKnob (keyTrack,    776, 204, 76, 62);
+    placeFilterKnob (filterDrive, 852, 204, 76, 62);
+
+    // Fila inferior: CUTOFF, RESO y ENV AMT, con knobs de mayor tamaño.
+    placeFilterKnob (cutoff, 716, 282, 88, 76);
+    placeFilterKnob (reso,   808, 282, 88, 76);
+    placeFilterKnob (envAmt, 900, 282, 88, 76);
 
     placeKnob (attack,  20,  kBottomY, 72, 92, s);
     placeKnob (decay,   96,  kBottomY, 72, 92, s);
