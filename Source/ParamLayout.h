@@ -5,6 +5,7 @@
 #include "ReverbParameters.h"
 #include "DistortionParameters.h"
 #include "ChorusParameters.h"
+#include "PhaserParameters.h"
 #include "FM/FMAlgorithm.h"
 #include "GranularParams.h"
 #include "SynthVoice.h"
@@ -198,6 +199,9 @@ namespace diffrakt_layout
 
         // 9. Chorus
         ChorusParams::addChorusParameters (layout);
+
+        // 10. Phaser
+        PhaserParams::addPhaserParameters (layout);
 
         return layout;
     }
