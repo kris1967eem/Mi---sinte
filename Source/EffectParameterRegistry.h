@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include "DelayParameters.h"
+#include "DistortionParameters.h"
 #include "ReverbParameters.h"
 #include "EffectModule.h"
 
@@ -42,13 +43,21 @@ namespace EffectParams
         return ids;
     }
 
+    inline juce::StringArray getDistortionIds()
+    {
+        return { DistortionParams::kOn, DistortionParams::kType, DistortionParams::kQuality, DistortionParams::kAuto,
+                 DistortionParams::kDrive, DistortionParams::kBias, DistortionParams::kShape, DistortionParams::kTight,
+                 DistortionParams::kTone, DistortionParams::kMix, DistortionParams::kOutput,
+                 DistortionParams::kBits, DistortionParams::kRate };
+    }
+
     inline juce::StringArray getParameterIds (EffectId effect)
     {
         switch (effect)
         {
             case EffectId::Delay:       return getDelayIds();
             case EffectId::Reverb:      return getReverbIds();
-            case EffectId::Distortion:
+            case EffectId::Distortion:  return getDistortionIds();
             case EffectId::Equalizer:
             case EffectId::Chorus:
             case EffectId::Phaser:

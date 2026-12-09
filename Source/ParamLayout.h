@@ -3,6 +3,7 @@
 #include "DiffraktParams.h"
 #include "DelayParameters.h"
 #include "ReverbParameters.h"
+#include "DistortionParameters.h"
 #include "FM/FMAlgorithm.h"
 #include "GranularParams.h"
 #include "SynthVoice.h"
@@ -190,6 +191,9 @@ namespace diffrakt_layout
 
         // 7. Reverb
         ReverbParams::addReverbParameters (layout);
+
+        // 8. Distortion
+        DistortionParams::addDistortionParameters (layout);
 
         return layout;
     }

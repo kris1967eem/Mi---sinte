@@ -5,6 +5,7 @@
 #include <memory>
 
 #include "DelayModule.h"
+#include "DistortionModule.h"
 #include "EffectModule.h"
 #include "ReverbModule.h"
 
@@ -27,6 +28,7 @@ class EffectChain
 public:
     explicit EffectChain (juce::AudioProcessorValueTreeState& apvts)
     {
+        modules[(size_t) EffectId::Distortion] = std::make_unique<DistortionModule> (apvts);
         modules[(size_t) EffectId::Delay] = std::make_unique<DelayModule> (apvts);
         modules[(size_t) EffectId::Reverb] = std::make_unique<ReverbModule> (apvts);
         orderPacked.store (EffectOrderUtil::pack (EffectOrderUtil::getDefault()));
