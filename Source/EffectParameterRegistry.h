@@ -5,6 +5,7 @@
 #include "ChorusParameters.h"
 #include "DelayParameters.h"
 #include "DistortionParameters.h"
+#include "PhaserParameters.h"
 #include "ReverbParameters.h"
 #include "EffectModule.h"
 
@@ -60,6 +61,14 @@ namespace EffectParams
                  ChorusParams::kWarmth, ChorusParams::kMix, ChorusParams::kOutput };
     }
 
+    inline juce::StringArray getPhaserIds()
+    {
+        return { PhaserParams::kOn, PhaserParams::kMode, PhaserParams::kStages, PhaserParams::kSync,
+                 PhaserParams::kDiv, PhaserParams::kShape, PhaserParams::kInvert, PhaserParams::kRate,
+                 PhaserParams::kDepth, PhaserParams::kCenter, PhaserParams::kFeedback, PhaserParams::kSpread,
+                 PhaserParams::kLowCut, PhaserParams::kWarmth, PhaserParams::kMix, PhaserParams::kOutput };
+    }
+
     inline juce::StringArray getParameterIds (EffectId effect)
     {
         switch (effect)
@@ -68,8 +77,8 @@ namespace EffectParams
             case EffectId::Reverb:      return getReverbIds();
             case EffectId::Distortion:  return getDistortionIds();
             case EffectId::Chorus:      return getChorusIds();
+            case EffectId::Phaser:      return getPhaserIds();
             case EffectId::Equalizer:
-            case EffectId::Phaser:
             case EffectId::Flanger:
             case EffectId::RingMod:
             case EffectId::Compressor:  break;   // aun no implementados: sin parametros
