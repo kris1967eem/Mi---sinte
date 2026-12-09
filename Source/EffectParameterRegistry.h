@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include "ChorusParameters.h"
 #include "DelayParameters.h"
 #include "DistortionParameters.h"
 #include "ReverbParameters.h"
@@ -51,6 +52,14 @@ namespace EffectParams
                  DistortionParams::kBits, DistortionParams::kRate };
     }
 
+    inline juce::StringArray getChorusIds()
+    {
+        return { ChorusParams::kOn, ChorusParams::kMode, ChorusParams::kSync, ChorusParams::kDiv,
+                 ChorusParams::kShape, ChorusParams::kRate, ChorusParams::kDepth, ChorusParams::kDelay,
+                 ChorusParams::kFeedback, ChorusParams::kSpread, ChorusParams::kLowCut, ChorusParams::kHighCut,
+                 ChorusParams::kWarmth, ChorusParams::kMix, ChorusParams::kOutput };
+    }
+
     inline juce::StringArray getParameterIds (EffectId effect)
     {
         switch (effect)
@@ -58,8 +67,8 @@ namespace EffectParams
             case EffectId::Delay:       return getDelayIds();
             case EffectId::Reverb:      return getReverbIds();
             case EffectId::Distortion:  return getDistortionIds();
+            case EffectId::Chorus:      return getChorusIds();
             case EffectId::Equalizer:
-            case EffectId::Chorus:
             case EffectId::Phaser:
             case EffectId::Flanger:
             case EffectId::RingMod:
