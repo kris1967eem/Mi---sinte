@@ -4,6 +4,7 @@
 #include "DelayParameters.h"
 #include "ReverbParameters.h"
 #include "DistortionParameters.h"
+#include "ChorusParameters.h"
 #include "FM/FMAlgorithm.h"
 #include "GranularParams.h"
 #include "SynthVoice.h"
@@ -194,6 +195,9 @@ namespace diffrakt_layout
 
         // 8. Distortion
         DistortionParams::addDistortionParameters (layout);
+
+        // 9. Chorus
+        ChorusParams::addChorusParameters (layout);
 
         return layout;
     }
