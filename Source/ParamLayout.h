@@ -4,9 +4,7 @@
 #include "DelayParameters.h"
 #include "ReverbParameters.h"
 #include "DistortionParameters.h"
-#include "ChorusParameters.h"
-#include "PhaserParameters.h"
-#include "FlangerParameters.h"
+#include "EqParameters.h"
 #include "FM/FMAlgorithm.h"
 #include "GranularParams.h"
 #include "SynthVoice.h"
@@ -198,14 +196,8 @@ namespace diffrakt_layout
         // 8. Distortion
         DistortionParams::addDistortionParameters (layout);
 
-        // 9. Chorus
-        ChorusParams::addChorusParameters (layout);
-
-        // 10. Phaser
-        PhaserParams::addPhaserParameters (layout);
-
-        // 11. Flanger
-        FlangerParams::addFlangerParameters (layout);
+        // 9. Equalizer
+        EqParams::addEqParameters (layout);
 
         return layout;
     }

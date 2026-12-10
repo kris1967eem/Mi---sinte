@@ -6,14 +6,12 @@
 #include <functional>
 #include <memory>
 
-#include "ChorusEditorComponent.h"
 #include "DelayEditorComponent.h"
 #include "DistortionEditorComponent.h"
+#include "EqEditorComponent.h"
 #include "EffectChain.h"
 #include "EffectChainPresets.h"
 #include "EffectModule.h"
-#include "FlangerEditorComponent.h"
-#include "PhaserEditorComponent.h"
 #include "ReverbEditorComponent.h"
 
 // ============================================================================
@@ -25,7 +23,7 @@
 //      Cada ficha muestra nombre, indicador ON y, si esta implementada, su interruptor y su
 //      control principal. Las no implementadas se ven en gris y sin controles: la senal pasa por ellas
 //      sin cambios y quedan reservadas en la cadena.
-//    - Debajo, el editor completo del modulo seleccionado (Distortion, Chorus, Phaser, Flanger, Delay y Reverb).
+//    - Debajo, el editor completo del modulo seleccionado (hoy Distortion, Equalizer, Delay y Reverb).
 //  Espacio de diseno: 1000 x 478 px (se escala segun el ancho real).
 // ============================================================================
 namespace EffectsUI
@@ -194,7 +192,7 @@ public:
     static constexpr int kDesignH = 478;
 
     EffectsPage (juce::AudioProcessorValueTreeState& apvts, EffectChain& chainToUse)
-        : chain (chainToUse), presets (apvts, chainToUse), delayEditor (apvts), reverbEditor (apvts), distortionEditor (apvts), chorusEditor (apvts), phaserEditor (apvts), flangerEditor (apvts)
+        : chain (chainToUse), presets (apvts, chainToUse), delayEditor (apvts), reverbEditor (apvts), distortionEditor (apvts), eqEditor (apvts)
     {
         for (int i = 0; i < kNumEffects; ++i)
         {
@@ -211,9 +209,7 @@ public:
 
         // Controles principales de las fichas implementadas
         tiles[(size_t) EffectId::Distortion]->setupControls (apvts, DistortionParams::kOn, DistortionParams::kMix, "MIX");
-        tiles[(size_t) EffectId::Chorus]->setupControls (apvts, ChorusParams::kOn, ChorusParams::kMix, "MIX");
-        tiles[(size_t) EffectId::Phaser]->setupControls (apvts, PhaserParams::kOn, PhaserParams::kMix, "MIX");
-        tiles[(size_t) EffectId::Flanger]->setupControls (apvts, FlangerParams::kOn, FlangerParams::kMix, "MIX");
+        tiles[(size_t) EffectId::Equalizer]->setupControls (apvts, EqParams::kOn, EqParams::kMix, "MIX");
         tiles[(size_t) EffectId::Delay]->setupControls (apvts, DelayParams::kOn, DelayParams::kMix, "MIX");
         tiles[(size_t) EffectId::Reverb]->setupControls (apvts, ReverbParams::kOn, ReverbParams::kMix, "MIX");
 
@@ -236,9 +232,7 @@ public:
         addAndMakeVisible (delayEditor);
         addChildComponent (reverbEditor);
         addChildComponent (distortionEditor);
-        addChildComponent (chorusEditor);
-        addChildComponent (phaserEditor);
-        addChildComponent (flangerEditor);
+        addChildComponent (eqEditor);
 
         notImplementedLabel.setJustificationType (juce::Justification::centred);
         notImplementedLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.55f));
@@ -299,9 +293,7 @@ public:
         delayEditor.setBounds (0, S (kDetailY), S ((float) DelayEditorComponent::kDesignW), S ((float) DelayEditorComponent::kDesignH));
         reverbEditor.setBounds (0, S (kDetailY), S ((float) ReverbEditorComponent::kDesignW), S ((float) ReverbEditorComponent::kDesignH));
         distortionEditor.setBounds (0, S (kDetailY), S ((float) DistortionEditorComponent::kDesignW), S ((float) DistortionEditorComponent::kDesignH));
-        chorusEditor.setBounds (0, S (kDetailY), S ((float) ChorusEditorComponent::kDesignW), S ((float) ChorusEditorComponent::kDesignH));
-        phaserEditor.setBounds (0, S (kDetailY), S ((float) PhaserEditorComponent::kDesignW), S ((float) PhaserEditorComponent::kDesignH));
-        flangerEditor.setBounds (0, S (kDetailY), S ((float) FlangerEditorComponent::kDesignW), S ((float) FlangerEditorComponent::kDesignH));
+        eqEditor.setBounds (0, S (kDetailY), S ((float) EqEditorComponent::kDesignW), S ((float) EqEditorComponent::kDesignH));
         notImplementedLabel.setFont (juce::Font (juce::FontOptions (15.0f * s)));
         notImplementedLabel.setBounds (S (kMarginX), S (kDetailY + 20.0f), S (kDesignW - 2.0f * kMarginX), S (60.0f));
     }
@@ -364,9 +356,7 @@ private:
         delayEditor.setVisible (id == EffectId::Delay);
         reverbEditor.setVisible (id == EffectId::Reverb);
         distortionEditor.setVisible (id == EffectId::Distortion);
-        chorusEditor.setVisible (id == EffectId::Chorus);
-        phaserEditor.setVisible (id == EffectId::Phaser);
-        flangerEditor.setVisible (id == EffectId::Flanger);
+        eqEditor.setVisible (id == EffectId::Equalizer);
 
         const bool unimplemented = ! chain.isImplemented (id);
         notImplementedLabel.setVisible (unimplemented);
@@ -684,9 +674,7 @@ private:
     DelayEditorComponent delayEditor;
     ReverbEditorComponent reverbEditor;
     DistortionEditorComponent distortionEditor;
-    ChorusEditorComponent chorusEditor;
-    PhaserEditorComponent phaserEditor;
-    FlangerEditorComponent flangerEditor;
+    EqEditorComponent eqEditor;
     juce::Label notImplementedLabel, statusLabel;
 
     juce::ComboBox presetBox;
