@@ -16,9 +16,7 @@ MiSinteProcessor::MiSinteProcessor()
     for (auto& wt : layerWavetables)
         wt = defWt;
 
-    auto defGranular = granular::makeDefaultSample();
-    for (auto& g : granularData)
-        g = defGranular;
+    // El oscilador granular arranca vacio (nullptr), listo para cargar un sample
 
     for (auto& t : lfoTables) t.store (0.0f);
     for (int i = 0; i < kNumLfos; ++i) {
@@ -324,7 +322,7 @@ void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData) {
     // Mark the compact filter-choice layout so future sessions are not migrated twice.
     state.setProperty ("filterSchemaVersion", 2, nullptr);
 
-    // Ruta del sample cargado en el oscilador granular de cada capa (vacia = sample por defecto)
+    // Ruta del sample cargado en el oscilador granular de cada capa (vacia = sin sample)
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
         state.setProperty ("granularPath" + juce::String (layer), granularPath[(size_t) layer], nullptr);
 
@@ -372,7 +370,7 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
 
         apvts.replaceState (restored);
 
-        // Recarga los samples del oscilador granular (si el archivo ya no existe se queda el sample por defecto)
+        // Recarga los samples del oscilador granular (si el archivo ya no existe se queda vacio)
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
         {
             const auto path = restored.getProperty ("granularPath" + juce::String (layer)).toString();
@@ -393,6 +391,21 @@ void MiSinteProcessor::initPatch()
     {
         if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
             rp->setValueNotifyingHost (rp->getDefaultValue());
+    }
+
+    const juce::ScopedLock sl (getCallbackLock());
+    for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+    {
+        granularData[(size_t) layer] = nullptr;
+        granularPath[(size_t) layer].clear();
+        granInfo[(size_t) layer].bpm.store (0.0f);
+        granInfo[(size_t) layer].beats.store (0);
+
+        for (int i = 0; i < synth.getNumVoices(); ++i)
+        {
+            if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
+                voice->setGranularData (layer, nullptr);
+        }
     }
 }
 
