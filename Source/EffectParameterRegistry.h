@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include "CompressorParameters.h"
 #include "DelayParameters.h"
 #include "DistortionParameters.h"
 #include "EqParameters.h"
@@ -60,9 +61,18 @@ namespace EffectParams
         return { RingModParams::kOn, RingModParams::kMode, RingModParams::kSync, RingModParams::kDiv,
                  RingModParams::kKeyTrack, RingModParams::kWave, RingModParams::kInvert,
                  RingModParams::kFreq, RingModParams::kRatio, RingModParams::kDepth,
-                 RingModParams::kCharacter, RingModParams::kSpread,
-                 RingModParams::kLowCut, RingModParams::kHighCut,
-                 RingModParams::kMix, RingModParams::kOutput };
+                 RingModParams::kCharacter, RingModParams::kSpread, RingModParams::kLowCut,
+                 RingModParams::kHighCut, RingModParams::kMix, RingModParams::kOutput };
+    }
+
+    inline juce::StringArray getCompressorIds()
+    {
+        return { CompressorParams::kOn, CompressorParams::kMode, CompressorParams::kAutoRel,
+                 CompressorParams::kAutoGain, CompressorParams::kDetect, CompressorParams::kClip,
+                 CompressorParams::kThresh, CompressorParams::kRatio, CompressorParams::kAttack,
+                 CompressorParams::kRelease, CompressorParams::kKnee, CompressorParams::kScHpf,
+                 CompressorParams::kLink, CompressorParams::kWarmth, CompressorParams::kMix,
+                 CompressorParams::kMakeup };
     }
 
     inline juce::StringArray getParameterIds (EffectId effect)
@@ -74,10 +84,10 @@ namespace EffectParams
             case EffectId::Distortion:  return getDistortionIds();
             case EffectId::Equalizer:   return getEqIds();
             case EffectId::RingMod:     return getRingModIds();
+            case EffectId::Compressor:  return getCompressorIds();
             case EffectId::Chorus:
             case EffectId::Phaser:
-            case EffectId::Flanger:
-            case EffectId::Compressor:  break;   // aun no implementados: sin parametros
+            case EffectId::Flanger:     break;
         }
 
         return {};

@@ -13,6 +13,7 @@
 #include "EqModule.h"
 #include "EffectModule.h"
 #include "ReverbModule.h"
+#include "CompressorModule.h"
 
 // ============================================================================
 //  EffectChain
@@ -41,7 +42,28 @@ public:
         modules[(size_t) EffectId::RingMod] = std::make_unique<RingModModule> (apvts);
         modules[(size_t) EffectId::Delay] = std::make_unique<DelayModule> (apvts);
         modules[(size_t) EffectId::Reverb] = std::make_unique<ReverbModule> (apvts);
+        modules[(size_t) EffectId::Compressor] = std::make_unique<CompressorModule> (apvts);
         orderPacked.store (EffectOrderUtil::pack (EffectOrderUtil::getDefault()));
+    }
+
+    void setLastNotePtr (const std::atomic<float>* notePtr) noexcept
+    {
+        if (auto* rm = dynamic_cast<RingModModule*> (modules[(size_t) EffectId::RingMod].get()))
+            rm->setLastNotePtr (notePtr);
+    }
+
+    const std::atomic<float>* getCompressorGrPtr() const noexcept
+    {
+        if (auto* cm = dynamic_cast<const CompressorModule*> (modules[(size_t) EffectId::Compressor].get()))
+            return cm->getGainReductionPtr();
+        return nullptr;
+    }
+
+    const std::atomic<float>* getCompressorInPtr() const noexcept
+    {
+        if (auto* cm = dynamic_cast<const CompressorModule*> (modules[(size_t) EffectId::Compressor].get()))
+            return cm->getInputLevelPtr();
+        return nullptr;
     }
 
     // Registra un modulo en su posicion de identificador (para efectos nuevos y para pruebas).
@@ -49,12 +71,6 @@ public:
     void setModule (EffectId id, std::unique_ptr<IEffect> module)
     {
         modules[(size_t) id] = std::move (module);
-    }
-
-    void setLastNotePtr (const std::atomic<float>* notePtr) noexcept
-    {
-        if (auto* rm = dynamic_cast<RingModModule*> (modules[(size_t) EffectId::RingMod].get()))
-            rm->setLastNotePtr (notePtr);
     }
 
     bool isImplemented (EffectId id) const noexcept { return modules[(size_t) id] != nullptr; }

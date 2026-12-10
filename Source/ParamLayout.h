@@ -9,6 +9,7 @@
 #include "PhaserParameters.h"
 #include "FlangerParameters.h"
 #include "RingModParameters.h"
+#include "CompressorParameters.h"
 #include "FM/FMAlgorithm.h"
 #include "GranularParams.h"
 #include "SynthVoice.h"
@@ -203,11 +204,12 @@ namespace diffrakt_layout
         // 9. Equalizer
         EqParams::addEqParameters (layout);
 
-        // 10. Modulation effects already present in the project
+        // 10. Modulation & Dynamics effects
         ChorusParams::addChorusParameters (layout);
         PhaserParams::addPhaserParameters (layout);
         FlangerParams::addFlangerParameters (layout);
         RingModParams::addRingModParameters (layout);
+        CompressorParams::addCompressorParameters (layout);
 
         return layout;
     }
