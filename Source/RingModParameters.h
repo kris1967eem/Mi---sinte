@@ -18,9 +18,10 @@ enum class RingModMode : int
     FreqShifter,
     SelfRing,
     Wavefolder,
-    LoFiCrush
+    LoFiCrush,
+    PitchShifter
 };
-inline constexpr int kNumRingModModes = 7;
+inline constexpr int kNumRingModModes = 8;
 
 enum class RingModWave : int
 {
@@ -60,7 +61,8 @@ namespace RingModParams
     {
         return {
             "Classic Ring", "Diode Ring", "AM Tremolo",
-            "Freq Shifter", "Self-Ring", "Wavefolder", "Lo-Fi Crush"
+            "Freq Shifter", "Self-Ring", "Wavefolder",
+            "Lo-Fi Crush", "Pitch Shifter"
         };
     }
 
