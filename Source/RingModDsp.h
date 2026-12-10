@@ -1,223 +1,219 @@
 #pragma once
 
-#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_audio_basics/juce_audio_basics.h>
 
 #include <algorithm>
-#include <atomic>
+#include <array>
+#include <cmath>
+#include <cstdint>
+
+#include "RingModParameters.h"
 
 // ============================================================================
-//  RingModParameters
-//  IDs del APVTS, rangos, modos y lectura de parametros del modulo RING MOD.
-//  Solo cabecera.
+//  RingModDsp
+//  Primitivas DSP ligeras (O(1) por muestra, sin allocaciones ni pow/exp pesados):
+//    - Oscilador portador con PolyBLEP minimo
+//    - Modelado rapido de puente de diodos
+//    - Transformada Hilbert IIR (Olli Niemitalo, 2x4 secciones all-pass) para SSB
+//    - Filtros 1-polo LowCut, HighCut y DC Blocker
 // ============================================================================
-enum class RingModMode : int
+namespace ringmod_dsp
 {
-    ClassicRing = 0,
-    DiodeRing,
-    AmTremolo,
-    FreqShifter,
-    SelfRing,
-    Wavefolder,
-    LoFiCrush
-};
-inline constexpr int kNumRingModModes = 7;
+    inline constexpr float kTwoPi = juce::MathConstants<float>::twoPi;
 
-enum class RingModWave : int
-{
-    Sine = 0,
-    Triangle,
-    Saw,
-    Square,
-    Harmonic,
-    SampleHold
-};
-inline constexpr int kNumRingModWaves = 6;
-
-namespace RingModParams
-{
-    // ---- IDs del APVTS (estables) ----
-    inline constexpr const char* kOn        = "ringmod_on";
-    inline constexpr const char* kMode      = "ringmod_mode";
-    inline constexpr const char* kSync      = "ringmod_sync";
-    inline constexpr const char* kDiv       = "ringmod_div";
-    inline constexpr const char* kKeyTrack  = "ringmod_keytrack";
-    inline constexpr const char* kWave      = "ringmod_wave";
-    inline constexpr const char* kInvert    = "ringmod_invert";
-
-    inline constexpr const char* kFreq      = "ringmod_freq";
-    inline constexpr const char* kRatio     = "ringmod_ratio";
-    inline constexpr const char* kDepth     = "ringmod_depth";
-    inline constexpr const char* kCharacter = "ringmod_char";
-    inline constexpr const char* kSpread    = "ringmod_spread";
-    inline constexpr const char* kLowCut    = "ringmod_locut";
-    inline constexpr const char* kHighCut   = "ringmod_hicut";
-    inline constexpr const char* kMix       = "ringmod_mix";
-    inline constexpr const char* kOutput    = "ringmod_output";
-
-    inline constexpr int kNumDivisions = 11;
-
-    inline juce::StringArray getModeNames()
+    inline float wrap01 (float p) noexcept
     {
-        return {
-            "Classic Ring", "Diode Ring", "AM Tremolo",
-            "Freq Shifter", "Self-Ring", "Wavefolder", "Lo-Fi Crush"
-        };
+        p -= std::floor (p);
+        return (p < 0.0f) ? (p + 1.0f) : p;
     }
 
-    inline juce::StringArray getDivisionNames()
+    inline float flushDenormal (float x) noexcept
     {
-        return { "4/1", "2/1", "1/1", "1/2", "1/4", "1/8", "1/16", "1/4T", "1/8T", "1/4D", "1/8D" };
+        return (std::abs (x) < 1.0e-20f) ? 0.0f : x;
     }
 
-    inline juce::StringArray getWaveNames()
+    // Aproximacion racional rapida de tanh (|x| <= ~3 muy fiel, saturacion suave)
+    inline float fastTanh (float x) noexcept
     {
-        return { "Sine", "Triangle", "Saw", "Square", "Harmonic", "S&H Smooth" };
+        const float x2 = x * x;
+        return x * (27.0f + x2) / (27.0f + 9.0f * x2);
     }
 
-    inline double getDivisionBeats (int division) noexcept
+    // Curva suave de conduccion de diodo (C1-continua, cero exp/pow)
+    inline float diodeCurve (float x) noexcept
     {
-        static constexpr double kBeats[kNumDivisions] =
+        return (x <= 0.0f) ? 0.0f : (x * x) / (x + 0.35f);
+    }
+
+    inline float polyBlep (float t, float dt) noexcept
+    {
+        if (dt <= 0.0f)
+            return 0.0f;
+
+        if (t < dt)
         {
-            16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 0.25,
-            2.0 / 3.0, 1.0 / 3.0, 1.5, 0.75
-        };
-        return kBeats[std::clamp (division, 0, kNumDivisions - 1)];
-    }
-
-    inline float getSyncedRateHz (int division, double bpm) noexcept
-    {
-        const double safeBpm = (bpm >= 1.0 && bpm <= 999.0) ? bpm : 120.0;
-        const double beats = getDivisionBeats (division);
-        const double hz = safeBpm / (60.0 * beats);
-        return std::clamp (static_cast<float> (hz), 0.015f, 40.0f);
-    }
-
-    inline void addRingModParameters (juce::AudioProcessorValueTreeState::ParameterLayout& layout)
-    {
-        using juce::ParameterID;
-        auto range = [] (float lo, float hi, float centre = 0.0f)
+            const float x = t / dt;
+            return x + x - x * x - 1.0f;
+        }
+        if (t > 1.0f - dt)
         {
-            juce::NormalisableRange<float> r (lo, hi);
-            if (centre > lo && centre < hi)
-                r.setSkewForCentre (centre);
-            return r;
-        };
-        auto addFloat = [&layout] (const char* id, const char* name, juce::NormalisableRange<float> r, float def, const char* label)
-        {
-            layout.add (std::make_unique<juce::AudioParameterFloat> (
-                ParameterID { id, 1 }, name, r, def,
-                juce::AudioParameterFloatAttributes().withLabel (label)));
-        };
-
-        layout.add (std::make_unique<juce::AudioParameterBool>   (ParameterID { kOn, 1 },       "RingMod On", false));
-        layout.add (std::make_unique<juce::AudioParameterChoice> (ParameterID { kMode, 1 },     "RingMod Mode",
-                                                                  getModeNames(), static_cast<int> (RingModMode::ClassicRing)));
-        layout.add (std::make_unique<juce::AudioParameterBool>   (ParameterID { kSync, 1 },     "RingMod Tempo Sync", false));
-        layout.add (std::make_unique<juce::AudioParameterChoice> (ParameterID { kDiv, 1 },      "RingMod Sync Division",
-                                                                  getDivisionNames(), 4)); // 1/4
-        layout.add (std::make_unique<juce::AudioParameterBool>   (ParameterID { kKeyTrack, 1 }, "RingMod Key Track", false));
-        layout.add (std::make_unique<juce::AudioParameterChoice> (ParameterID { kWave, 1 },     "RingMod Carrier Wave",
-                                                                  getWaveNames(), static_cast<int> (RingModWave::Sine)));
-        layout.add (std::make_unique<juce::AudioParameterBool>   (ParameterID { kInvert, 1 },   "RingMod Invert", false));
-
-        addFloat (kFreq,      "RingMod Frequency", range (0.2f, 4000.0f, 180.0f),   120.0f,   " Hz");
-        addFloat (kRatio,     "RingMod Ratio",     range (0.25f, 8.0f, 1.0f),       1.0f,     " x");
-        addFloat (kDepth,     "RingMod Depth",     range (0.0f, 1.0f),              1.0f,     "");
-        addFloat (kCharacter, "RingMod Character", range (0.0f, 1.0f),              0.25f,    "");
-        addFloat (kSpread,    "RingMod Stereo",    range (0.0f, 1.0f),              0.25f,    "");
-        addFloat (kLowCut,    "RingMod Low-Cut",   range (20.0f, 1200.0f, 120.0f),  30.0f,    " Hz");
-        addFloat (kHighCut,   "RingMod High-Cut",  range (1000.0f, 20000.0f, 6000.0f), 14000.0f, " Hz");
-        addFloat (kMix,       "RingMod Mix",       range (0.0f, 1.0f),              0.50f,    "");
-        addFloat (kOutput,    "RingMod Output",    range (-12.0f, 12.0f),           0.0f,     " dB");
+            const float x = (t - 1.0f) / dt;
+            return x * x + x + x + 1.0f;
+        }
+        return 0.0f;
     }
 
-    struct Settings
+    inline float evalCarrier (float phase01, float dt, RingModWave wave, float shValue) noexcept
     {
-        bool        on       = false;
-        RingModMode mode     = RingModMode::ClassicRing;
-        bool        sync     = false;
-        int         division = 4;
-        bool        keyTrack = false;
-        RingModWave wave     = RingModWave::Sine;
-        bool        invert   = false;
+        const float ph = wrap01 (phase01);
 
-        float freqHz    = 120.0f;
-        float ratio     = 1.0f;
-        float depth     = 1.0f;
-        float character = 0.25f;
-        float spread    = 0.25f;
-        float lowCutHz  = 30.0f;
-        float highCutHz = 14000.0f;
-        float mix       = 0.50f;
-        float outputDb  = 0.0f;
+        switch (wave)
+        {
+            case RingModWave::Sine:
+                return std::sin (kTwoPi * ph);
+
+            case RingModWave::Triangle:
+                return 1.0f - 4.0f * std::abs (ph - 0.5f);
+
+            case RingModWave::Saw:
+                return (2.0f * ph - 1.0f) - polyBlep (ph, dt);
+
+            case RingModWave::Square:
+            {
+                float sq = (ph < 0.5f) ? 1.0f : -1.0f;
+                sq += polyBlep (ph, dt);
+                sq -= polyBlep (wrap01 (ph + 0.5f), dt);
+                return sq;
+            }
+
+            case RingModWave::Harmonic:
+                return 0.78f * std::sin (kTwoPi * ph) + 0.22f * std::sin (2.0f * kTwoPi * ph);
+
+            case RingModWave::SampleHold:
+                return shValue;
+        }
+
+        return 0.0f;
+    }
+
+    struct OnePoleFilter
+    {
+        void reset() noexcept { z1 = 0.0f; }
+
+        void setLowPass (float hz, float sr) noexcept
+        {
+            const float fc = std::clamp (hz, 20.0f, 0.48f * sr);
+            alpha = 1.0f - std::exp (-kTwoPi * fc / sr);
+        }
+
+        void setHighPass (float hz, float sr) noexcept
+        {
+            const float fc = std::clamp (hz, 5.0f, 0.45f * sr);
+            alpha = 1.0f - std::exp (-kTwoPi * fc / sr);
+        }
+
+        float processLP (float x) noexcept
+        {
+            z1 = flushDenormal (z1 + alpha * (x - z1));
+            return z1;
+        }
+
+        float processHP (float x) noexcept
+        {
+            z1 = flushDenormal (z1 + alpha * (x - z1));
+            return x - z1;
+        }
+
+        float alpha = 0.5f;
+        float z1 = 0.0f;
     };
 
-    struct RawParams
+    struct DcBlocker
     {
-        explicit RawParams (juce::AudioProcessorValueTreeState& apvts)
+        void reset() noexcept { x1 = 0.0f; y1 = 0.0f; }
+
+        void prepare (float sr) noexcept
         {
-            auto get = [&apvts] (const char* id)
+            coef = std::clamp (1.0f - (kTwoPi * 12.0f / std::max (8000.0f, sr)), 0.98f, 0.9998f);
+        }
+
+        float process (float x) noexcept
+        {
+            const float y = x - x1 + coef * y1;
+            x1 = x;
+            y1 = flushDenormal (y);
+            return y1;
+        }
+
+        float coef = 0.998f;
+        float x1 = 0.0f;
+        float y1 = 0.0f;
+    };
+
+    // Transformada de Hilbert IIR (Olli Niemitalo): 2 ramas x 4 secciones all-pass de 2o orden.
+    // Desfase de 90 grados (+/- 0.7 deg) de 20 Hz a 20 kHz con coste de ~16 MACs por muestra.
+    struct HilbertNetwork
+    {
+        void reset() noexcept
+        {
+            for (auto& s : secA) s.reset();
+            for (auto& s : secB) s.reset();
+            delayA = 0.0f;
+        }
+
+        void process (float x, float& outI, float& outQ) noexcept
+        {
+            static constexpr float kCoefA[4] =
             {
-                auto* p = apvts.getRawParameterValue (id);
-                jassert (p != nullptr);
-                return p;
+                0.6923878f * 0.6923878f,
+                0.9360654322959f * 0.9360654322959f,
+                0.9882295226860f * 0.9882295226860f,
+                0.9987488452737f * 0.9987488452737f
+            };
+            static constexpr float kCoefB[4] =
+            {
+                0.4021921162426f * 0.4021921162426f,
+                0.8561710882420f * 0.8561710882420f,
+                0.9722909545651f * 0.9722909545651f,
+                0.9952884791278f * 0.9952884791278f
             };
 
-            on        = get (kOn);
-            mode      = get (kMode);
-            sync      = get (kSync);
-            div       = get (kDiv);
-            keyTrack  = get (kKeyTrack);
-            wave      = get (kWave);
-            invert    = get (kInvert);
-            freq      = get (kFreq);
-            ratio     = get (kRatio);
-            depth     = get (kDepth);
-            character = get (kCharacter);
-            spread    = get (kSpread);
-            lowCut    = get (kLowCut);
-            highCut   = get (kHighCut);
-            mix       = get (kMix);
-            output    = get (kOutput);
+            float a = x;
+            for (size_t i = 0; i < 4; ++i)
+                a = secA[i].process (a, kCoefA[i]);
+
+            // Retardo de 1 muestra en la rama A para alinear exactamente la fase en cuadratura
+            outI = delayA;
+            delayA = a;
+
+            float b = x;
+            for (size_t i = 0; i < 4; ++i)
+                b = secB[i].process (b, kCoefB[i]);
+
+            outQ = b;
         }
 
-        Settings read() const noexcept
+    private:
+        struct AllPass2
         {
-            Settings s;
-            s.on        = on->load (std::memory_order_relaxed) > 0.5f;
-            s.mode      = static_cast<RingModMode> (std::clamp (static_cast<int> (mode->load (std::memory_order_relaxed)), 0, kNumRingModModes - 1));
-            s.sync      = sync->load (std::memory_order_relaxed) > 0.5f;
-            s.division  = std::clamp (static_cast<int> (div->load (std::memory_order_relaxed)), 0, kNumDivisions - 1);
-            s.keyTrack  = keyTrack->load (std::memory_order_relaxed) > 0.5f;
-            s.wave      = static_cast<RingModWave> (std::clamp (static_cast<int> (wave->load (std::memory_order_relaxed)), 0, kNumRingModWaves - 1));
-            s.invert    = invert->load (std::memory_order_relaxed) > 0.5f;
-            s.freqHz    = std::clamp (freq->load (std::memory_order_relaxed), 0.2f, 4000.0f);
-            s.ratio     = std::clamp (ratio->load (std::memory_order_relaxed), 0.25f, 8.0f);
-            s.depth     = std::clamp (depth->load (std::memory_order_relaxed), 0.0f, 1.0f);
-            s.character = std::clamp (character->load (std::memory_order_relaxed), 0.0f, 1.0f);
-            s.spread    = std::clamp (spread->load (std::memory_order_relaxed), 0.0f, 1.0f);
-            s.lowCutHz  = std::clamp (lowCut->load (std::memory_order_relaxed), 20.0f, 1200.0f);
-            s.highCutHz = std::clamp (highCut->load (std::memory_order_relaxed), 1000.0f, 20000.0f);
-            s.mix       = std::clamp (mix->load (std::memory_order_relaxed), 0.0f, 1.0f);
-            s.outputDb  = std::clamp (output->load (std::memory_order_relaxed), -12.0f, 12.0f);
-            return s;
-        }
+            void reset() noexcept { x1 = x2 = y1 = y2 = 0.0f; }
 
-        std::atomic<float>* on        = nullptr;
-        std::atomic<float>* mode      = nullptr;
-        std::atomic<float>* sync      = nullptr;
-        std::atomic<float>* div       = nullptr;
-        std::atomic<float>* keyTrack  = nullptr;
-        std::atomic<float>* wave      = nullptr;
-        std::atomic<float>* invert    = nullptr;
-        std::atomic<float>* freq      = nullptr;
-        std::atomic<float>* ratio     = nullptr;
-        std::atomic<float>* depth     = nullptr;
-        std::atomic<float>* character = nullptr;
-        std::atomic<float>* spread    = nullptr;
-        std::atomic<float>* lowCut    = nullptr;
-        std::atomic<float>* highCut   = nullptr;
-        std::atomic<float>* mix       = nullptr;
-        std::atomic<float>* output    = nullptr;
+            float process (float x, float c) noexcept
+            {
+                const float y = c * (x + y2) - x2;
+                x2 = x1;
+                x1 = x;
+                y2 = y1;
+                y1 = flushDenormal (y);
+                return y;
+            }
+
+            float x1 = 0.0f, x2 = 0.0f;
+            float y1 = 0.0f, y2 = 0.0f;
+        };
+
+        std::array<AllPass2, 4> secA;
+        std::array<AllPass2, 4> secB;
+        float delayA = 0.0f;
     };
 }
