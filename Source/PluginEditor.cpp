@@ -585,6 +585,13 @@ void MiSinteEditor::rebindActiveUnit()
     wtOneShotAttach.reset();
     wtHqAttach.reset();
     unisonModeAttach.reset();
+    granShapeA.reset();
+    granDivA.reset();
+    granQuantA.reset();
+    granSyncA.reset();
+    granKeyA.reset();
+    granModeA.reset();
+    granLinkA.reset();
 
     if (! isNs)
     {
