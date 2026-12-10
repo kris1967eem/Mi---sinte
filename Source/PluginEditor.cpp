@@ -1532,7 +1532,7 @@ void MiSinteEditor::paint (juce::Graphics& g)
             g.setColour (activeOscTab == 1 ? kCyan.withAlpha (0.82f) : juce::Colours::white.withAlpha (0.42f));
             g.setFont (juce::Font (juce::FontOptions (10.5f * s)));
             const juce::String cap = (activeOscTab == 1)
-                ? (cachedWtName.isNotEmpty() ? cachedWtName : juce::String ("Default Init"))
+                ? (cachedWtName.isNotEmpty() ? cachedWtName : juce::String ("DROP WAV / AIFF"))
                 : (activeOscTab == 0 ? juce::String ("WAVEFORM") : juce::String ("FASE 2"));
             g.drawText (cap, S (22), S (204), S (294), S (14), juce::Justification::centred);
         }
