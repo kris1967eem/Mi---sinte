@@ -6,6 +6,7 @@
 #include "DistortionParameters.h"
 #include "ChorusParameters.h"
 #include "PhaserParameters.h"
+#include "FlangerParameters.h"
 #include "FM/FMAlgorithm.h"
 #include "GranularParams.h"
 #include "SynthVoice.h"
@@ -202,6 +203,9 @@ namespace diffrakt_layout
 
         // 10. Phaser
         PhaserParams::addPhaserParameters (layout);
+
+        // 11. Flanger
+        FlangerParams::addFlangerParameters (layout);
 
         return layout;
     }
