@@ -5,6 +5,9 @@
 #include <memory>
 
 #include "DelayModule.h"
+#include "ChorusModule.h"
+#include "PhaserModule.h"
+#include "FlangerModule.h"
 #include "DistortionModule.h"
 #include "EqModule.h"
 #include "EffectModule.h"
@@ -31,6 +34,9 @@ public:
     {
         modules[(size_t) EffectId::Distortion] = std::make_unique<DistortionModule> (apvts);
         modules[(size_t) EffectId::Equalizer] = std::make_unique<EqModule> (apvts);
+        modules[(size_t) EffectId::Chorus] = std::make_unique<ChorusModule> (apvts);
+        modules[(size_t) EffectId::Phaser] = std::make_unique<PhaserModule> (apvts);
+        modules[(size_t) EffectId::Flanger] = std::make_unique<FlangerModule> (apvts);
         modules[(size_t) EffectId::Delay] = std::make_unique<DelayModule> (apvts);
         modules[(size_t) EffectId::Reverb] = std::make_unique<ReverbModule> (apvts);
         orderPacked.store (EffectOrderUtil::pack (EffectOrderUtil::getDefault()));

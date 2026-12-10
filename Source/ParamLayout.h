@@ -5,6 +5,9 @@
 #include "ReverbParameters.h"
 #include "DistortionParameters.h"
 #include "EqParameters.h"
+#include "ChorusParameters.h"
+#include "PhaserParameters.h"
+#include "FlangerParameters.h"
 #include "FM/FMAlgorithm.h"
 #include "GranularParams.h"
 #include "SynthVoice.h"
@@ -198,6 +201,11 @@ namespace diffrakt_layout
 
         // 9. Equalizer
         EqParams::addEqParameters (layout);
+
+        // 10. Modulation effects already present in the project
+        ChorusParams::addChorusParameters (layout);
+        PhaserParams::addPhaserParameters (layout);
+        FlangerParams::addFlangerParameters (layout);
 
         return layout;
     }
