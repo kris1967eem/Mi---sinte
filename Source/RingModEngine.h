@@ -14,7 +14,7 @@
 
 // ============================================================================
 //  RingModEngine
-//  Motor estereo de Ring Modulation y efectos creativos de modulacion.
+//  Motor estereo de Ring Modulation, Pitch Shifter y efectos de modulacion.
 //  Cero allocaciones en tiempo real, denormal-safe, suavizado anti-clicks.
 // ============================================================================
 class RingModEngine
@@ -44,6 +44,7 @@ public:
             dcBlocker[ch].prepare (sampleRate);
             dcBlocker[ch].reset();
             hilbert[ch].reset();
+            pitchShifter[ch].prepare (sampleRate);
             fbState[ch] = 0.0f;
             holdSample[ch] = 0.0f;
             holdAccum[ch] = 0.0f;
@@ -68,18 +69,21 @@ public:
             highCutFilter[ch].reset();
             dcBlocker[ch].reset();
             hilbert[ch].reset();
+            pitchShifter[ch].reset();
             fbState[ch] = 0.0f;
             holdSample[ch] = 0.0f;
             holdAccum[ch] = 0.0f;
         }
 
         const auto cfg = raw.read();
-        smFreq      = cfg.freqHz;
-        smDepth     = cfg.depth;
-        smCharacter = cfg.character;
-        smSpread    = cfg.spread;
-        smMix       = cfg.mix;
-        smOutGain   = dbToGain (cfg.outputDb);
+        smFreq          = cfg.freqHz;
+        smDepth         = cfg.depth;
+        smCharacter     = cfg.character;
+        smSpread        = cfg.spread;
+        smMix           = cfg.mix;
+        smOutGain       = dbToGain (cfg.outputDb);
+        smPitchRatio    = computePitchTarget (cfg);
+        smWindowSamples = computePitchWindowSamples (cfg);
     }
 
     void process (juce::AudioBuffer<float>& buffer, double bpm) noexcept
@@ -103,19 +107,17 @@ public:
         }
         else if (cfg.keyTrack)
         {
-            float midiNote = 60.0f;
-            if (lastNotePtr != nullptr)
-            {
-                const float n = lastNotePtr->load (std::memory_order_relaxed);
-                if (n >= 0.0f && n <= 127.0f)
-                    midiNote = n;
-            }
+            const float midiNote = readMidiNote();
             baseHz = 440.0f * std::exp2 ((midiNote - 69.0f) / 12.0f);
         }
 
         const float targetHz      = std::clamp (baseHz * cfg.ratio, 0.05f, 0.45f * sampleRate);
         const float targetOutGain = dbToGain (cfg.outputDb);
         const float pol           = cfg.invert ? -1.0f : 1.0f;
+
+        const bool  isPitchMode        = (cfg.mode == RingModMode::PitchShifter);
+        const float pitchRatioTarget   = isPitchMode ? computePitchTarget (cfg)        : smPitchRatio;
+        const float pitchWindowTarget  = isPitchMode ? computePitchWindowSamples (cfg) : smWindowSamples;
 
         for (int ch = 0; ch < numCh; ++ch)
         {
@@ -302,6 +304,21 @@ public:
                     wetR = inR * (1.0f - smDepth) + qR * smDepth;
                     break;
                 }
+
+                case RingModMode::PitchShifter:
+                {
+                    smPitchRatio    += smoothAlpha * (pitchRatioTarget  - smPitchRatio);
+                    smWindowSamples += smoothAlpha * (pitchWindowTarget - smWindowSamples);
+
+                    const float detuneMul = 1.0f + 0.0204f * smSpread; // hasta +/-35 cents L/R
+                    const float rL = std::clamp (smPitchRatio * detuneMul, 0.125f, 8.0f);
+                    const float rR = std::clamp (smPitchRatio / detuneMul, 0.125f, 8.0f);
+                    const float fb = 0.80f * smCharacter;
+
+                    wetL = pitchShifter[0].process (inL, rL, smWindowSamples, fb);
+                    wetR = pitchShifter[1].process (inR, rR, smWindowSamples, fb);
+                    break;
+                }
             }
 
             if (cfg.mode != RingModMode::FreqShifter)
@@ -328,6 +345,44 @@ public:
     }
 
 private:
+    float readMidiNote() const noexcept
+    {
+        if (lastNotePtr != nullptr)
+        {
+            const float n = lastNotePtr->load (std::memory_order_relaxed);
+            if (n >= 0.0f && n <= 127.0f)
+                return n;
+        }
+        return 60.0f;
+    }
+
+    static float computePitchTarget (const RingModParams::Settings& cfg) noexcept
+    {
+        float baseRatio = std::clamp (cfg.ratio, 0.25f, 8.0f);
+        if (cfg.sync)
+        {
+            const float semis = std::round (12.0f * std::log2 (baseRatio));
+            baseRatio = std::exp2 (semis / 12.0f);
+        }
+        return std::clamp (std::exp2 (std::log2 (baseRatio) * cfg.depth), 0.125f, 8.0f);
+    }
+
+    float computePitchWindowSamples (const RingModParams::Settings& cfg) const noexcept
+    {
+        float ms = 32.5f;
+        if (cfg.keyTrack)
+        {
+            const float norm = std::clamp ((readMidiNote() - 36.0f) / 48.0f, 0.0f, 1.0f);
+            ms = 55.0f - norm * 37.0f; // 55 ms en graves .. 18 ms en agudos
+        }
+        else
+        {
+            const float norm = std::clamp (std::log (cfg.freqHz / 0.2f) / std::log (4000.0f / 0.2f), 0.0f, 1.0f);
+            ms = 70.0f - norm * 58.0f; // 70 ms (lento) .. 12 ms (rapido)
+        }
+        return std::clamp (ms * 0.001f * sampleRate, 128.0f, pitchShifter[0].getMaxWindow());
+    }
+
     static float dbToGain (float db) noexcept
     {
         return std::exp (db * 0.11512925465f);
@@ -369,17 +424,20 @@ private:
     float shTargetR  = 0.0f;
     std::uint32_t rngState = 0x12345678u;
 
-    float smFreq      = 120.0f;
-    float smDepth     = 1.0f;
-    float smCharacter = 0.25f;
-    float smSpread    = 0.25f;
-    float smMix       = 0.50f;
-    float smOutGain   = 1.0f;
+    float smFreq          = 120.0f;
+    float smDepth         = 1.0f;
+    float smCharacter     = 0.25f;
+    float smSpread        = 0.25f;
+    float smMix           = 0.50f;
+    float smOutGain       = 1.0f;
+    float smPitchRatio    = 1.0f;
+    float smWindowSamples = 1400.0f;
 
-    std::array<ringmod_dsp::OnePoleFilter, 2>  lowCutFilter;
-    std::array<ringmod_dsp::OnePoleFilter, 2>  highCutFilter;
-    std::array<ringmod_dsp::DcBlocker, 2>      dcBlocker;
-    std::array<ringmod_dsp::HilbertNetwork, 2> hilbert;
+    std::array<ringmod_dsp::OnePoleFilter, 2>       lowCutFilter;
+    std::array<ringmod_dsp::OnePoleFilter, 2>       highCutFilter;
+    std::array<ringmod_dsp::DcBlocker, 2>           dcBlocker;
+    std::array<ringmod_dsp::HilbertNetwork, 2>      hilbert;
+    std::array<ringmod_dsp::DualTapPitchShifter, 2> pitchShifter;
     std::array<float, 2> fbState    { 0.0f, 0.0f };
     std::array<float, 2> holdSample { 0.0f, 0.0f };
     std::array<float, 2> holdAccum  { 0.0f, 0.0f };
