@@ -2,7 +2,6 @@
 #include "PluginEditor.h"
 #include "ParamLayout.h"
 #include "SynthVoice.h"
-#include "Wavetable/WTDefault.h"
 #include "Wavetable/WTLoader.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -12,11 +11,7 @@ MiSinteProcessor::MiSinteProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, &undoManager, "STATE", createLayout())
 {
-    auto defWt = wavetable::createDefaultWavetable();
-    for (auto& wt : layerWavetables)
-        wt = defWt;
-
-    // El oscilador granular arranca vacio (nullptr), listo para cargar un sample
+    // Los osciladores Wavetable y Granular arrancan vacios (nullptr), listos para cargar archivos
 
     for (auto& t : lfoTables) t.store (0.0f);
     for (int i = 0; i < kNumLfos; ++i) {
@@ -396,6 +391,7 @@ void MiSinteProcessor::initPatch()
     const juce::ScopedLock sl (getCallbackLock());
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
     {
+        layerWavetables[(size_t) layer] = nullptr;
         granularData[(size_t) layer] = nullptr;
         granularPath[(size_t) layer].clear();
         granInfo[(size_t) layer].bpm.store (0.0f);
@@ -404,7 +400,10 @@ void MiSinteProcessor::initPatch()
         for (int i = 0; i < synth.getNumVoices(); ++i)
         {
             if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
+            {
+                voice->setWavetable (layer, nullptr);
                 voice->setGranularData (layer, nullptr);
+            }
         }
     }
 }
