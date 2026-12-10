@@ -337,6 +337,7 @@ namespace granular
         {
             if (sampleRate > 0.0)
                 sr = sampleRate;
+            fadeStep = (float) (1.0 / std::max (1.0, 0.005 * sr));
             smoothNorm.reset (sr, 0.03);
             smoothNorm.setCurrentAndTargetValue (1.0f);
             killAll();
@@ -489,23 +490,54 @@ namespace granular
                 const float wp = g.phase * (float) kWindowSize;
                 const int wi = (int) wp;
                 const float* w = tables->win[g.shape];
-                const float win = w[wi] + (w[wi + 1] - w[wi]) * (wp - (float) wi);
+                const float win = (w[wi] + (w[wi + 1] - w[wi]) * (wp - (float) wi)) * g.fade;
 
                 sumL += sL * win * g.gl;
                 sumR += sR * win * g.gr;
 
-                // En los bordes del archivo la lectura REBOTA (continuidad de amplitud) en vez de
-                // saltar al extremo opuesto: ese salto producia clics.
-                g.pos += g.inc;
-                if (g.pos >= maxPos)
+                if (g.stopping)
                 {
-                    g.pos = std::max (0.0, 2.0 * maxPos - g.pos);
-                    g.inc = -g.inc;
+                    g.fade -= fadeStep;
+                    if (g.fade <= 0.0f)
+                    {
+                        g.active = false;
+                        --activeCount;
+                        continue;
+                    }
                 }
-                else if (g.pos < 0.0)
+                else
                 {
-                    g.pos = std::min (maxPos, -g.pos);
-                    g.inc = -g.inc;
+                    // En One Shot el grano se detiene en el borde y se desvanece suavemente sin rebotar
+                    // hacia atras. En los demas modos rebota para evitar clics.
+                    g.pos += g.inc;
+                    if (g.pos >= maxPos)
+                    {
+                        if (cur.mode == kOneShot)
+                        {
+                            g.pos = maxPos;
+                            g.inc = 0.0;
+                            g.stopping = true;
+                        }
+                        else
+                        {
+                            g.pos = std::max (0.0, 2.0 * maxPos - g.pos);
+                            g.inc = -g.inc;
+                        }
+                    }
+                    else if (g.pos < 0.0)
+                    {
+                        if (cur.mode == kOneShot)
+                        {
+                            g.pos = 0.0;
+                            g.inc = 0.0;
+                            g.stopping = true;
+                        }
+                        else
+                        {
+                            g.pos = std::min (maxPos, -g.pos);
+                            g.inc = -g.inc;
+                        }
+                    }
                 }
 
                 g.phase += g.phaseInc;
@@ -536,7 +568,7 @@ namespace granular
                     const int wi = juce::jlimit (0, kWindowSize - 1, (int) wp);
                     d.gPos[(size_t) i].store ((float) (g.pos * inv), std::memory_order_relaxed);
                     d.gPan[(size_t) i].store (g.pan, std::memory_order_relaxed);
-                    d.gAlpha[(size_t) i].store (tables->win[g.shape][wi], std::memory_order_relaxed);
+                    d.gAlpha[(size_t) i].store (tables->win[g.shape][wi] * g.fade, std::memory_order_relaxed);
                     d.gRev[(size_t) i].store (g.reversed ? 1.0f : 0.0f, std::memory_order_relaxed);
                 }
                 else
@@ -554,11 +586,13 @@ namespace granular
         struct Grain
         {
             bool   active = false;
+            bool   stopping = false;
             int    shape = 0;
             double pos = 0.0;          // posicion de lectura en muestras (fraccionaria)
             double inc = 1.0;          // muestras de origen por muestra de salida (negativo = invertido)
             float  phase = 0.0f;       // fase de la ventana 0..1
             float  phaseInc = 0.0f;
+            float  fade = 1.0f;        // atenuacion al detenerse en el borde en modo One Shot
             float  gl = 0.0f, gr = 0.0f;
             float  pan = 0.0f;
             bool   reversed = false;   // solo para el visor (el rebote en bordes invierte inc)
@@ -574,8 +608,9 @@ namespace granular
             {
                 case kOneShot:
                 {
-                    if (! finished)
-                        scanAccum += headInc;
+                    if (finished)
+                        break;
+                    scanAccum += headInc;
                     double h = pos + scanAccum;
                     if (h >= 1.0)      { h = 1.0; if (headInc > 0.0) { finished = true; scanAccum = 1.0 - pos; } }
                     else if (h <= 0.0) { h = 0.0; if (headInc < 0.0) { finished = true; scanAccum = -pos; } }
@@ -681,7 +716,7 @@ namespace granular
 
         void spawnGrain()
         {
-            if (activeCount >= kMaxGrains)
+            if (activeCount >= kMaxGrains || (cur.mode == kOneShot && finished))
                 return;
 
             int slot = -1;
@@ -702,7 +737,10 @@ namespace granular
 
             // Posicion de nacimiento: cabezal + dispersion (Spray) alrededor de el
             double p01 = headNow() + (double) (rand01() * 2.0f - 1.0f) * (double) cur.spray * 0.5;
-            p01 -= std::floor (p01);
+            if (cur.mode == kOneShot)
+                p01 = juce::jlimit (0.0, 1.0, p01);
+            else
+                p01 -= std::floor (p01);
             g.pos = juce::jlimit (0.0, (double) (nSamples - 1) - 1.0e-4, p01 * (double) nSamples);
 
             // Tono: tono base * dispersion de tono (opcionalmente cuantizada)
@@ -728,6 +766,8 @@ namespace granular
             g.shape = cur.shape;
             g.phase = 0.0f;
             g.phaseInc = (float) (1.0 / sizeSamples);
+            g.stopping = false;
+            g.fade = 1.0f;
             g.active = true;
             ++activeCount;
         }
@@ -758,6 +798,7 @@ namespace granular
         float  lastGainDb = 0.0f;
         double sizeSamples = 5292.0;
         double baseRatio = 1.0;
+        float  fadeStep = (float) (1.0 / (0.005 * 44100.0));
 
         juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothNorm;
         uint32_t rng = 1u;
