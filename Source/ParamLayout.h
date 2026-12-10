@@ -8,6 +8,7 @@
 #include "ChorusParameters.h"
 #include "PhaserParameters.h"
 #include "FlangerParameters.h"
+#include "RingModParameters.h"
 #include "FM/FMAlgorithm.h"
 #include "GranularParams.h"
 #include "SynthVoice.h"
@@ -206,6 +207,7 @@ namespace diffrakt_layout
         ChorusParams::addChorusParameters (layout);
         PhaserParams::addPhaserParameters (layout);
         FlangerParams::addFlangerParameters (layout);
+        RingModParams::addRingModParameters (layout);
 
         return layout;
     }

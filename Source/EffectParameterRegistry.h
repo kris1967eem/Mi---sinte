@@ -6,6 +6,7 @@
 #include "DistortionParameters.h"
 #include "EqParameters.h"
 #include "ReverbParameters.h"
+#include "RingModParameters.h"
 #include "EffectModule.h"
 
 namespace EffectParams
@@ -54,6 +55,16 @@ namespace EffectParams
 
     inline juce::StringArray getEqIds() { return EqParams::getAllIds(); }
 
+    inline juce::StringArray getRingModIds()
+    {
+        return { RingModParams::kOn, RingModParams::kMode, RingModParams::kSync, RingModParams::kDiv,
+                 RingModParams::kKeyTrack, RingModParams::kWave, RingModParams::kInvert,
+                 RingModParams::kFreq, RingModParams::kRatio, RingModParams::kDepth,
+                 RingModParams::kCharacter, RingModParams::kSpread,
+                 RingModParams::kLowCut, RingModParams::kHighCut,
+                 RingModParams::kMix, RingModParams::kOutput };
+    }
+
     inline juce::StringArray getParameterIds (EffectId effect)
     {
         switch (effect)
@@ -62,10 +73,10 @@ namespace EffectParams
             case EffectId::Reverb:      return getReverbIds();
             case EffectId::Distortion:  return getDistortionIds();
             case EffectId::Equalizer:   return getEqIds();
+            case EffectId::RingMod:     return getRingModIds();
             case EffectId::Chorus:
             case EffectId::Phaser:
             case EffectId::Flanger:
-            case EffectId::RingMod:
             case EffectId::Compressor:  break;   // aun no implementados: sin parametros
         }
 

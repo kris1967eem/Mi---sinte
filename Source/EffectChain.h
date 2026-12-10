@@ -8,6 +8,7 @@
 #include "ChorusModule.h"
 #include "PhaserModule.h"
 #include "FlangerModule.h"
+#include "RingModModule.h"
 #include "DistortionModule.h"
 #include "EqModule.h"
 #include "EffectModule.h"
@@ -37,6 +38,7 @@ public:
         modules[(size_t) EffectId::Chorus] = std::make_unique<ChorusModule> (apvts);
         modules[(size_t) EffectId::Phaser] = std::make_unique<PhaserModule> (apvts);
         modules[(size_t) EffectId::Flanger] = std::make_unique<FlangerModule> (apvts);
+        modules[(size_t) EffectId::RingMod] = std::make_unique<RingModModule> (apvts);
         modules[(size_t) EffectId::Delay] = std::make_unique<DelayModule> (apvts);
         modules[(size_t) EffectId::Reverb] = std::make_unique<ReverbModule> (apvts);
         orderPacked.store (EffectOrderUtil::pack (EffectOrderUtil::getDefault()));
@@ -47,6 +49,12 @@ public:
     void setModule (EffectId id, std::unique_ptr<IEffect> module)
     {
         modules[(size_t) id] = std::move (module);
+    }
+
+    void setLastNotePtr (const std::atomic<float>* notePtr) noexcept
+    {
+        if (auto* rm = dynamic_cast<RingModModule*> (modules[(size_t) EffectId::RingMod].get()))
+            rm->setLastNotePtr (notePtr);
     }
 
     bool isImplemented (EffectId id) const noexcept { return modules[(size_t) id] != nullptr; }

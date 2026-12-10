@@ -174,6 +174,7 @@ MiSinteProcessor::MiSinteProcessor()
     vp.globalLfo      = &globalLfo;
 
     globalLfo.setParams (vp);
+    effectChain.setLastNotePtr (&lastNote);
 
     for (int i = 0; i < kNumVoices; ++i)
         synth.addVoice (new SynthVoice (vp));
