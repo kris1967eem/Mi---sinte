@@ -726,11 +726,6 @@ void MiSinteEditor::loadGranularFile (int layer, const juce::File& file)
         activeLayer = layer;
         activeOscTab = diffrakt::OscGRA;
 
-        // Al cargar un sample, SCAN pasa a su velocidad natural (1x) y se enlaza al tono de la nota:
-        // el sample suena tal cual, sin efecto flanger, en cualquier nota
-        setGranularParam ("scan", 1.0f);
-        setGranularParam ("link", 1.0f);
-
         rebindActiveUnit();
         updateGranularInfo();
         repaint();
