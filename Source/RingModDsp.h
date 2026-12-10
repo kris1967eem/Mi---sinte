@@ -6,19 +6,22 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <vector>
 
 #include "RingModParameters.h"
 
 // ============================================================================
 //  RingModDsp
-//  Primitivas DSP ligeras (O(1) por muestra, sin allocaciones ni pow/exp pesados):
+//  Primitivas DSP ligeras (O(1) por muestra, sin allocaciones en audio thread):
 //    - Oscilador portador con PolyBLEP minimo
 //    - Modelado rapido de puente de diodos
 //    - Transformada Hilbert IIR (Olli Niemitalo, 2x4 secciones all-pass) para SSB
+//    - Pitch Shifter Dual-Tap con interpolacion cubica Hermite
 //    - Filtros 1-polo LowCut, HighCut y DC Blocker
 // ============================================================================
 namespace ringmod_dsp
 {
+    inline constexpr float kPi    = juce::MathConstants<float>::pi;
     inline constexpr float kTwoPi = juce::MathConstants<float>::twoPi;
 
     inline float wrap01 (float p) noexcept
@@ -215,5 +218,90 @@ namespace ringmod_dsp
         std::array<AllPass2, 4> secA;
         std::array<AllPass2, 4> secB;
         float delayA = 0.0f;
+    };
+
+    // Pitch Shifter Dual-Tap en el dominio del tiempo (cero FFT, baja CPU).
+    // Dos cabezales de lectura en contrafase con ventana sinusoidal de potencia constante
+    // e interpolacion cubica Hermite de 4 puntos.
+    struct DualTapPitchShifter
+    {
+        void prepare (float sr)
+        {
+            const int minNeeded = std::max (4096, static_cast<int> (std::ceil (0.12f * std::max (8000.0f, sr))));
+            int size = 4096;
+            while (size < minNeeded)
+                size <<= 1;
+
+            buf.assign (static_cast<size_t> (size), 0.0f);
+            mask = size - 1;
+            maxWindowSamples = static_cast<float> (size) * 0.45f;
+            reset();
+        }
+
+        void reset() noexcept
+        {
+            std::fill (buf.begin(), buf.end(), 0.0f);
+            writeIdx = 0;
+            phase = 0.0f;
+            fbState = 0.0f;
+        }
+
+        float getMaxWindow() const noexcept { return maxWindowSamples; }
+
+        float process (float in, float pitchRatio, float windowSamples, float feedback) noexcept
+        {
+            if (buf.empty())
+                return in;
+
+            const float w = std::clamp (windowSamples, 128.0f, maxWindowSamples);
+            const float r = std::clamp (pitchRatio, 0.125f, 8.0f);
+
+            const float toWrite = std::clamp (in + feedback * fastTanh (fbState * 1.15f), -2.5f, 2.5f);
+            buf[static_cast<size_t> (writeIdx)] = toWrite;
+
+            const float dp = (1.0f - r) / w;
+            phase = wrap01 (phase + dp);
+            const float ph2 = wrap01 (phase + 0.5f);
+
+            const float d1 = 2.0f + phase * w;
+            const float d2 = 2.0f + ph2 * w;
+
+            const float w1 = std::sin (kPi * phase);
+            const float w2 = std::sqrt (std::max (0.0f, 1.0f - w1 * w1));
+
+            const float out = w1 * readCubic (d1) + w2 * readCubic (d2);
+            fbState = flushDenormal (out);
+
+            writeIdx = (writeIdx + 1) & mask;
+            return out;
+        }
+
+    private:
+        float readCubic (float delaySamples) const noexcept
+        {
+            const int bufLen = static_cast<int> (buf.size());
+            const float readPos = static_cast<float> (writeIdx) - delaySamples;
+            const float baseFloor = std::floor (readPos);
+            const int idx1 = static_cast<int> (baseFloor) + bufLen;
+            const float frac = readPos - baseFloor;
+
+            const float y0 = buf[static_cast<size_t> ((idx1 - 1) & mask)];
+            const float y1 = buf[static_cast<size_t> (idx1 & mask)];
+            const float y2 = buf[static_cast<size_t> ((idx1 + 1) & mask)];
+            const float y3 = buf[static_cast<size_t> ((idx1 + 2) & mask)];
+
+            const float c0 = y1;
+            const float c1 = 0.5f * (y2 - y0);
+            const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+            const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+            return ((c3 * frac + c2) * frac + c1) * frac + c0;
+        }
+
+        std::vector<float> buf;
+        int   mask             = 0;
+        int   writeIdx         = 0;
+        float maxWindowSamples = 1800.0f;
+        float phase            = 0.0f;
+        float fbState          = 0.0f;
     };
 }
