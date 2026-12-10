@@ -29,13 +29,14 @@ namespace RingModUI
     {
         switch (m)
         {
-            case RingModMode::ClassicRing: return "Bipolar carrier multiplication. CHAR adds analog drive & saturation.";
-            case RingModMode::DiodeRing:   return "4-diode bridge ring modulator. CHAR controls nonlinear diode asymmetry.";
-            case RingModMode::AmTremolo:   return "Unipolar AM / tremolo keeping fundamental weight. CHAR shapes pulse curve.";
-            case RingModMode::FreqShifter: return "Hilbert SSB Bode frequency shifter. CHAR adds feedback; INVERT flips +/-Hz.";
-            case RingModMode::SelfRing:    return "Zero-oscillator self-modulation (octave grit). CHAR morphs odd/even symmetry.";
-            case RingModMode::Wavefolder:  return "West-Coast sine wavefolder with carrier bias. CHAR increases fold stages.";
-            case RingModMode::LoFiCrush:   return "Sample-rate decimator (FREQ) & bitcrusher (CHAR) for digital grit.";
+            case RingModMode::ClassicRing:  return "Bipolar carrier multiplication. CHAR adds analog drive & saturation.";
+            case RingModMode::DiodeRing:    return "4-diode bridge ring modulator. CHAR controls nonlinear diode asymmetry.";
+            case RingModMode::AmTremolo:    return "Unipolar AM / tremolo keeping fundamental weight. CHAR shapes pulse curve.";
+            case RingModMode::FreqShifter:  return "Hilbert SSB Bode frequency shifter. CHAR adds feedback; INVERT flips +/-Hz.";
+            case RingModMode::SelfRing:     return "Zero-oscillator self-modulation (octave grit). CHAR morphs odd/even symmetry.";
+            case RingModMode::Wavefolder:   return "West-Coast sine wavefolder with carrier bias. CHAR increases fold stages.";
+            case RingModMode::LoFiCrush:    return "Sample-rate decimator (FREQ) & bitcrusher (CHAR) for digital grit.";
+            case RingModMode::PitchShifter: return "Dual-tap pitch shifter (RATIO=pitch, FREQ=grain). SYNC=semitones; CHAR=feedback.";
         }
         return "";
     }
@@ -59,8 +60,10 @@ namespace RingModUI
         void tick()
         {
             const auto cfg = raw.read();
-            const float rate = cfg.sync ? RingModParams::getSyncedRateHz (cfg.division, 120.0)
-                                        : std::clamp (cfg.freqHz * cfg.ratio, 0.2f, 4000.0f);
+            const float rate = (cfg.mode == RingModMode::PitchShifter)
+                                   ? (1.5f * cfg.ratio)
+                                   : (cfg.sync ? RingModParams::getSyncedRateHz (cfg.division, 120.0)
+                                               : std::clamp (cfg.freqHz * cfg.ratio, 0.2f, 4000.0f));
             // Velocidad visual agradable independiente de si es LFO o audio-rate
             const float visStep = std::clamp (0.015f + 0.03f * std::log10 (1.0f + rate), 0.015f, 0.14f);
             visualPhase = ringmod_dsp::wrap01 (visualPhase + visStep);
@@ -85,7 +88,12 @@ namespace RingModUI
 
             const float cycles = std::clamp (1.0f + 1.8f * std::log10 (1.0f + cached.freqHz * 0.05f), 1.0f, 6.0f);
 
-            auto drawWave = [&] (float phaseOffset, juce::Colour col, float strokeW)
+            float pitchVisRatio = std::clamp (cached.ratio, 0.25f, 8.0f);
+            if (cached.sync)
+                pitchVisRatio = std::exp2 (std::round (12.0f * std::log2 (pitchVisRatio)) / 12.0f);
+            pitchVisRatio = std::clamp (std::exp2 (std::log2 (pitchVisRatio) * cached.depth), 0.3f, 4.0f);
+
+            auto drawWave = [&] (float phaseOffset, float stereoSign, juce::Colour col, float strokeW)
             {
                 constexpr int kPoints = 140;
                 juce::Path path;
@@ -135,7 +143,19 @@ namespace RingModUI
                             yVal = testIn * (1.0f - cached.depth) + cached.depth * qS;
                             break;
                         }
+                        case RingModMode::PitchShifter:
+                        {
+                            const float detune = 1.0f + stereoSign * 0.12f * cached.spread;
+                            const float f1 = 2.0f * pitchVisRatio * detune;
+                            const float p1 = std::sin (ringmod_dsp::kTwoPi * (xNorm * f1 + visualPhase + phaseOffset));
+                            const float p2 = std::sin (ringmod_dsp::kTwoPi * (xNorm * f1 * pitchVisRatio + visualPhase * 1.3f));
+                            yVal = ringmod_dsp::fastTanh (p1 + 0.55f * cached.character * p2);
+                            break;
+                        }
                     }
+
+                    if (cached.invert && cached.mode != RingModMode::FreqShifter)
+                        yVal = -yVal;
 
                     const float wet = std::clamp (testIn * (1.0f - cached.mix) + yVal * cached.mix, -1.0f, 1.0f);
                     const float px = a.getX() + a.getWidth() * xNorm;
@@ -149,8 +169,8 @@ namespace RingModUI
                 g.strokePath (path, juce::PathStrokeType (strokeW));
             };
 
-            drawWave (0.5f * cached.spread, kCyan,  1.6f);
-            drawWave (0.0f,                  kAmber, 2.0f);
+            drawWave (0.5f * cached.spread, -1.0f, kCyan,  1.6f);
+            drawWave (0.0f,                 1.0f, kAmber, 2.0f);
         }
 
     private:
@@ -335,15 +355,16 @@ private:
         cachedKeyTrack = kt;
 
         const auto m = static_cast<RingModMode> (mode);
+        const bool isPitch     = (m == RingModMode::PitchShifter);
         const bool usesOscFreq = (m != RingModMode::SelfRing);
         const bool usesWave    = (m == RingModMode::ClassicRing || m == RingModMode::DiodeRing
                                || m == RingModMode::AmTremolo   || m == RingModMode::Wavefolder);
 
-        freq.setActive (usesOscFreq && ! sync && ! kt);
+        freq.setActive (usesOscFreq && (isPitch ? ! kt : (! sync && ! kt)));
         ratio.setActive (usesOscFreq);
         RingModUI::setEnabledDimmed (syncBtn, usesOscFreq);
-        RingModUI::setEnabledDimmed (divBox, usesOscFreq && sync);
-        RingModUI::setEnabledDimmed (keyTrackBtn, usesOscFreq && ! sync);
+        RingModUI::setEnabledDimmed (divBox, (! isPitch) && usesOscFreq && sync);
+        RingModUI::setEnabledDimmed (keyTrackBtn, usesOscFreq && (isPitch || ! sync));
         RingModUI::setEnabledDimmed (waveBox, usesWave);
         RingModUI::setEnabledDimmed (waveLabel, usesWave);
 
