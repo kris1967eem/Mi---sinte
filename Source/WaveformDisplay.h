@@ -47,8 +47,9 @@ public:
         wtWarpAmtRaw  = apvts.getRawParameterValue (p + "wtWarpAmt");
 
         lastOsc = -1;
-        setMouseCursor (activeOsc == diffrakt::OscVA ? juce::MouseCursor::PointingHandCursor
-                                                     : juce::MouseCursor::NormalCursor);
+        setMouseCursor ((activeOsc == diffrakt::OscVA || activeOsc == diffrakt::OscWT)
+                            ? juce::MouseCursor::PointingHandCursor
+                            : juce::MouseCursor::NormalCursor);
         repaint();
     }
 
@@ -85,6 +86,31 @@ public:
         const auto wt = getWavetable ? getWavetable (activeLayer) : nullptr;
         const bool isWt = (activeOsc == diffrakt::OscWT) && (wt != nullptr);
         const bool oscEnabled = (onRaw != nullptr) && (onRaw->load (std::memory_order_relaxed) > 0.5f);
+
+        if (activeOsc == diffrakt::OscWT && wt == nullptr)
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.40f));
+            g.setFont (juce::Font (juce::FontOptions (11.0f)));
+            g.drawText ("Drop a .WAV / .AIFF here or click to load",
+                        bounds.toNearestInt(), juce::Justification::centred);
+
+            if (! oscEnabled)
+            {
+                g.setColour (juce::Colours::white.withAlpha (0.45f));
+                g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
+                g.drawText ("OFF", bounds.reduced (8.0f, 5.0f).toNearestInt(), juce::Justification::topRight);
+            }
+
+            if (dragHover)
+            {
+                g.setColour (juce::Colour (0xff0f1119).withAlpha (0.82f));
+                g.fillRoundedRectangle (bounds.reduced (2.0f), 5.0f);
+                g.setColour (juce::Colour (0xff3fd0d4));
+                g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
+                g.drawText ("DROP WAVETABLE", bounds.toNearestInt(), juce::Justification::centred);
+            }
+            return;
+        }
 
         const auto area = bounds.reduced (4.0f, 14.0f);
         const float cy = area.getCentreY();
@@ -177,9 +203,39 @@ public:
     {
         if (activeOsc == diffrakt::OscVA)
             showMenu();
+        else if (activeOsc == diffrakt::OscWT && getWavetable && getWavetable (activeLayer) == nullptr)
+            chooseWavetableFile();
+    }
+
+    void mouseDoubleClick (const juce::MouseEvent&) override
+    {
+        if (activeOsc == diffrakt::OscWT)
+            chooseWavetableFile();
     }
 
 private:
+    void chooseWavetableFile()
+    {
+        chooser = std::make_unique<juce::FileChooser> (
+            "Choose a wavetable audio file",
+            juce::File(), "*.wav;*.aif;*.aiff;*.flac");
+
+        juce::Component::SafePointer<WaveformDisplay> safe (this);
+        const int layer = activeLayer;
+
+        chooser->launchAsync (juce::FileBrowserComponent::openMode
+                                  | juce::FileBrowserComponent::canSelectFiles,
+                              [safe, layer] (const juce::FileChooser& fc)
+        {
+            if (safe == nullptr)
+                return;
+
+            const auto file = fc.getResult();
+            if (file.existsAsFile() && safe->onFileDrop)
+                safe->onFileDrop (layer, file);
+        });
+    }
+
     // Serum-inspired wavetable stack. This is a display-only projection:
     // it reads the existing 256 frames and never touches the audio engine.
     static void drawWavetable3D (juce::Graphics& g,
@@ -198,33 +254,74 @@ private:
 
         const float dim = enabled ? 1.0f : 0.30f;
         const float pos = std::clamp (position, 0.0f, 1.0f);
-        const float framePosition = pos * static_cast<float> (wavetable::WavetableData::kFrames - 1);
-        const int f0 = juce::jlimit (0, wavetable::WavetableData::kFrames - 1, (int) framePosition);
-        const int f1 = juce::jmin (f0 + 1, wavetable::WavetableData::kFrames - 1);
-        const float rawFraction = framePosition - (float) f0;
 
-        float blend = 0.0f;
-        if (interpolation > 0.001f)
+        const int srcFrames = (wt.sourceNumFrames > 0)
+            ? std::clamp (wt.sourceNumFrames, 1, wavetable::WavetableData::kFrames)
+            : wavetable::WavetableData::kFrames;
+        const int minSteps = std::min (srcFrames, 16);
+        int effSteps = srcFrames;
+        if (interpolation < 0.35f)
         {
-            if (interpolation < 0.5f)
+            const float open01 = interpolation / 0.35f;
+            effSteps = std::max (1, static_cast<int> (std::lround (
+                static_cast<float> (minSteps) + static_cast<float> (srcFrames - minSteps) * open01)));
+        }
+
+        const float kpos = (effSteps > 1) ? (pos * static_cast<float> (effSteps - 1)) : 0.0f;
+        int k0 = 0, k1 = 0;
+        float blend = 0.0f;
+        float cubic = 0.0f;
+
+        if (effSteps > 1)
+        {
+            if (interpolation <= 0.001f)
             {
-                const float width = juce::jmax (0.02f, interpolation * 2.0f);
+                k0 = std::clamp (static_cast<int> (std::round (kpos)), 0, effSteps - 1);
+                k1 = k0;
+            }
+            else if (interpolation < 0.35f)
+            {
+                k0 = std::clamp (static_cast<int> (kpos), 0, effSteps - 1);
+                k1 = std::min (k0 + 1, effSteps - 1);
+                const float rawFraction = kpos - static_cast<float> (k0);
+                const float width = std::max (0.03f, interpolation / 0.35f);
                 blend = std::clamp ((rawFraction - 0.5f) / width + 0.5f, 0.0f, 1.0f);
             }
             else
             {
-                const float smooth = rawFraction * rawFraction * (3.0f - 2.0f * rawFraction);
-                blend = rawFraction + (smooth - rawFraction) * ((interpolation - 0.5f) * 2.0f);
+                k0 = std::clamp (static_cast<int> (kpos), 0, effSteps - 1);
+                k1 = std::min (k0 + 1, effSteps - 1);
+                blend = kpos - static_cast<float> (k0);
+                cubic = std::clamp ((interpolation - 0.35f) / 0.65f, 0.0f, 1.0f);
             }
         }
 
-        const float* selected0 = spectral ? wt.spectralFrame (f0, 0) : wt.frame (f0, 0);
-        const float* selected1 = spectral ? wt.spectralFrame (f1, 0) : wt.frame (f1, 0);
+        auto keyToFrame = [effSteps] (int k)
+        {
+            if (effSteps <= 1)
+                return 0;
+            const int kk = std::clamp (k, 0, effSteps - 1);
+            return std::clamp (static_cast<int> (std::lround (
+                static_cast<double> (kk) * (wavetable::WavetableData::kFrames - 1) / static_cast<double> (effSteps - 1))),
+                0, wavetable::WavetableData::kFrames - 1);
+        };
+
+        const int fm1 = keyToFrame (k0 - 1);
+        const int f0  = keyToFrame (k0);
+        const int f1  = keyToFrame (k1);
+        const int f2  = keyToFrame (k1 + 1);
+
+        const float* selectedM1 = spectral ? wt.spectralFrame (fm1, 0) : wt.frame (fm1, 0);
+        const float* selected0  = spectral ? wt.spectralFrame (f0, 0)  : wt.frame (f0, 0);
+        const float* selected1  = spectral ? wt.spectralFrame (f1, 0)  : wt.frame (f1, 0);
+        const float* selected2  = spectral ? wt.spectralFrame (f2, 0)  : wt.frame (f2, 0);
+
+        const float snappedPos = (interpolation <= 0.001f && effSteps > 1)
+            ? (static_cast<float> (k0) / static_cast<float> (effSteps - 1))
+            : pos;
+        const float framePosition = snappedPos * static_cast<float> (wavetable::WavetableData::kFrames - 1);
 
         // Panoramic centered perspective stack with DIFFRAKT cyan palette.
-        // Rear rows recede clearly in both width and amplitude while staying centered.
-        // Stronger depth: rear frames rise higher into the display, narrow more,
-        // and shrink vertically so the stack reads as a receding 3D surface.
         const float depthY = area.getHeight() * 0.46f;
         const float waveHeight = area.getHeight() * 0.275f;
         const float frontBase = area.getY() + area.getHeight() * 0.70f;
@@ -247,7 +344,7 @@ private:
 
         // Draw farthest frames first so nearer frames naturally sit in front.
         const int selectedRow = juce::jlimit (0, kRows - 1,
-                                              (int) std::round (pos * (float) (kRows - 1)));
+                                              (int) std::round (snappedPos * (float) (kRows - 1)));
         for (int row = kRows - 1; row >= 0; --row)
         {
             const float depth = (float) row / (float) (kRows - 1);
@@ -255,8 +352,6 @@ private:
                                             (int) std::round (depth * (wavetable::WavetableData::kFrames - 1)));
             const bool selected = (row == selectedRow);
 
-            // Rear rows become slightly narrower, but remain centered rather
-            // than drifting sideways and being clipped by the component edges.
             const float perspectiveScale = 1.0f - depth * 0.27f;
             const float rowWidth = fullWidth * perspectiveScale;
             const float rowX = area.getCentreX() - rowWidth * 0.5f;
@@ -280,7 +375,22 @@ private:
                 {
                     const float a = selected0[i0] + (selected0[i1] - selected0[i0]) * fraction;
                     const float b = selected1[i0] + (selected1[i1] - selected1[i0]) * fraction;
-                    sample = a + (b - a) * blend;
+                    const float sLin = a + (b - a) * blend;
+                    if (cubic > 0.001f && blend > 0.0005f)
+                    {
+                        const float sm1 = selectedM1[i0] + (selectedM1[i1] - selectedM1[i0]) * fraction;
+                        const float s2  = selected2[i0]  + (selected2[i1]  - selected2[i0])  * fraction;
+                        const float c0 = a;
+                        const float c1 = 0.5f * (b - sm1);
+                        const float c2 = sm1 - 2.5f * a + 2.0f * b - 0.5f * s2;
+                        const float c3 = 0.5f * (s2 - sm1) + 1.5f * (a - b);
+                        const float sCub = ((c3 * blend + c2) * blend + c1) * blend + c0;
+                        sample = sLin + (sCub - sLin) * cubic;
+                    }
+                    else
+                    {
+                        sample = sLin;
+                    }
                 }
 
                 sample = std::clamp (sample, -1.15f, 1.15f);
@@ -292,7 +402,6 @@ private:
 
             if (selected)
             {
-                // Selected frame: bright cyan, with a restrained halo.
                 const juce::Colour selectedCyan (0xff8cefff);
                 g.setColour (selectedCyan.withAlpha (0.24f * dim));
                 g.strokePath (wave, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved,
@@ -303,15 +412,10 @@ private:
             }
             else
             {
-                // Only the currently sounding frame is bright.
-                // Passed frames fall back to a very subdued trace; upcoming frames
-                // stay even darker so the eye follows the active cyan waveform.
-                const bool alreadyPlayed = depth < pos;
-                const float distance = std::abs (depth - pos);
+                const bool alreadyPlayed = depth < snappedPos;
+                const float distance = std::abs (depth - snappedPos);
                 const float distanceFade = 1.0f - std::clamp (distance * 0.90f, 0.0f, 0.70f);
 
-                // Keep both groups deliberately low-contrast. Previously played
-                // rows are dim, while rows still ahead are almost background-level.
                 const float alpha = alreadyPlayed
                                   ? (0.045f + 0.025f * distanceFade) * dim
                                   : (0.018f + 0.020f * distanceFade) * dim;
@@ -326,7 +430,7 @@ private:
             }
         }
 
-        // WT POS readout and position marker, following Serum's compact convention.
+        // WT POS readout and position marker.
         const int frameNumber = juce::jlimit (1, wavetable::WavetableData::kFrames,
                                               (int) std::round (framePosition) + 1);
         g.setColour (juce::Colour (0xffaebbc4).withAlpha (0.86f * dim));
@@ -335,7 +439,7 @@ private:
                     juce::Rectangle<int> ((int) area.getX() + 2, (int) area.getBottom() - 11, 28, 10),
                     juce::Justification::centredLeft, false);
 
-        const float markerX = area.getX() + 4.0f + pos * fullWidth;
+        const float markerX = area.getX() + 4.0f + snappedPos * fullWidth;
         g.setColour (juce::Colour (0xff8cefff).withAlpha (0.86f * dim));
         g.drawVerticalLine ((int) markerX, area.getBottom() - 5.0f, area.getBottom() - 1.0f);
     }
@@ -449,4 +553,5 @@ private:
     int lastWtMorph = -1, lastWtWarpMode = -1;
     const wavetable::WavetableData* lastWtPtr = nullptr;
     bool dragHover = false;
+    std::unique_ptr<juce::FileChooser> chooser;
 };
