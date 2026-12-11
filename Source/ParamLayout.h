@@ -171,7 +171,7 @@ namespace diffrakt_layout
         const StringArray lfoDestChoices {
             "Off", "Pitch", "Cutoff", "Reso", "Volume", "Detune", "PW", "Sync",
             "Rate 1", "Rate 2", "Rate 3", "Rate 4",
-            "WT/GRA Pos", "WT Warp"
+            "WT Pos", "WT Warp", "GRA Pos"
         };
 
         for (int i = 1; i <= kNumLfos; ++i) {
