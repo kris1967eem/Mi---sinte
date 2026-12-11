@@ -161,7 +161,14 @@ public:
             const int steps = juce::jmax (96, (int) area.getWidth() * 2);
             juce::Path path;
 
-            if (wave == 4)
+            if (wave == 2)
+            {
+                // Sierra descendente (+1 -> -1): entra al instante en ph = 0
+                path.startNewSubPath (area.getX(), cy + amp);
+                path.lineTo (area.getX(), cy - amp);
+                path.lineTo (area.getRight(), cy + amp);
+            }
+            else if (wave == 4)
             {
                 // Sample & Hold: escalones nitidos
                 static constexpr float kShLevels[8] = { 0.68f, -0.46f, 0.92f, -0.86f, 0.30f, -0.22f, 0.78f, -0.64f };
@@ -185,7 +192,6 @@ public:
                     {
                         case 0: v = std::sin (juce::MathConstants<float>::twoPi * ph); break;
                         case 1: v = ph < 0.25f ? 4.0f * ph : (ph < 0.75f ? 2.0f - 4.0f * ph : 4.0f * ph - 4.0f); break;
-                        case 2: v = 2.0f * ph - 1.0f; break;
                         case 3: v = ph < 0.5f ? 1.0f : -1.0f; break;
                         case 5:
                         {
