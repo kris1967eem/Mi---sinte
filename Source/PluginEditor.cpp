@@ -94,6 +94,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
                    [this] (int l, const juce::File& f) { loadGranularFile (l, f); }),
       fmAlgoPanel (p.apvts, [this] (int opIdx) { selectFmOperator (opIdx); }),
       fmOperatorsPanel (p.apvts, [this] (int opIdx) { selectFmOperator (opIdx); }),
+      pmDisplay (p.apvts),
       waveDisplay (p.apvts,
                    [this] (int layer) -> const WtDisplayState& { return proc.getWtDisplay (layer); },
                    [this] (int layer) { return proc.getWavetable (layer); },
@@ -163,14 +164,15 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     for (int k = 0; k < diffrakt::kNumOscKinds; ++k)
         addToPage (0, oscLedBtn[k]);
 
-    for (auto* b : { &oscVaBtn, &oscWtBtn, &oscFmBtn, &oscGraBtn, &oscNsBtn })
+    for (auto* b : { &oscVaBtn, &oscWtBtn, &oscFmBtn, &oscGraBtn, &oscPmBtn, &oscNsBtn })
         addToPage (0, *b);
 
     oscVaBtn.onClick  = [this] { selectOscKind (0); };
     oscWtBtn.onClick  = [this] { selectOscKind (1); };
     oscFmBtn.onClick  = [this] { selectOscKind (2); };
     oscGraBtn.onClick = [this] { selectOscKind (3); };
-    oscNsBtn.onClick  = [this] { selectOscKind (4); };
+    oscPmBtn.onClick  = [this] { selectOscKind (diffrakt::OscPM); };
+    oscNsBtn.onClick  = [this] { selectOscKind (kTabNs); };
 
     // --- Sub-conmutador N/S: NOISE / SAMPLER ---
     addToPage (0, nsNoiseLedBtn);
@@ -276,6 +278,24 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     addToPage (0, fmSubTuneBtn);
     fmSubOpsBtn.onClick  = [this] { selectFmSubTab (0); };
     fmSubTuneBtn.onClick = [this] { selectFmSubTab (1); };
+
+    // --- Motor de MODELADO FISICO ---
+    addToPage (0, pmDisplay);
+    const auto defPm = diffrakt::unitPrefix (0, diffrakt::OscPM);
+    fillCombo (proc.apvts, pmModelBox,   defPm + "pm_model");
+    fillCombo (proc.apvts, pmExciterBox, defPm + "pm_exciter");
+    addToPage (0, pmModelBox);
+    addToPage (0, pmExciterBox);
+
+    const juce::Colour kPm = diffrakt::oscAccent (diffrakt::OscPM);
+    setupKnob (pmPos,   "POSITION", defPm + "pm_pos",   KnobFormat::Percent, kPm);
+    setupKnob (pmHard,  "HARDNESS", defPm + "pm_hard",  KnobFormat::Percent, kPm);
+    setupKnob (pmForce, "FORCE",    defPm + "pm_force", KnobFormat::Percent, kPm);
+    setupKnob (pmNoise, "NOISE",    defPm + "pm_noise", KnobFormat::Percent, kPm);
+    setupKnob (pmDecay, "DECAY",    defPm + "pm_decay", KnobFormat::Percent, kPm);
+    setupKnob (pmDamp,  "DAMPING",  defPm + "pm_damp",  KnobFormat::Percent, kPm);
+    setupKnob (pmStiff, "STIFF",    defPm + "pm_stiff", KnobFormat::Percent, kPm);
+    setupKnob (pmBody,  "BODY",     defPm + "pm_body",  KnobFormat::Percent, kPm);
 
     // --- Oscilador VA / WT ---
     addToPage (0, waveDisplay);
@@ -438,7 +458,7 @@ void MiSinteEditor::selectLayer (int layer)
 
 void MiSinteEditor::selectOscKind (int oscKind)
 {
-    const int o = juce::jlimit (0, 4, oscKind);
+    const int o = juce::jlimit (0, kTabNs, oscKind);
     if (o != activeOscTab)
     {
         activeOscTab = o;
@@ -450,10 +470,10 @@ void MiSinteEditor::selectOscKind (int oscKind)
 void MiSinteEditor::selectNsSubTab (int sub)
 {
     const int s = juce::jlimit (0, 1, sub);
-    if (s != nsSubTab || activeOscTab != 4)
+    if (s != nsSubTab || activeOscTab != kTabNs)
     {
         nsSubTab = s;
-        activeOscTab = 4;
+        activeOscTab = kTabNs;
         rebindActiveUnit();
         repaint();
     }
@@ -495,7 +515,7 @@ void MiSinteEditor::selectFmOperator (int opIdx)
 
 void MiSinteEditor::rebindActiveUnit()
 {
-    const bool isNs      = (activeOscTab == 4);
+    const bool isNs      = (activeOscTab == kTabNs);
     const bool isNoise   = isNs && (nsSubTab == 0);
     const bool isSampler = isNs && (nsSubTab == 1);
     const int unitOsc    = (! isNs && activeOscTab < diffrakt::kNumOscKinds) ? activeOscTab : diffrakt::OscVA;
@@ -510,7 +530,8 @@ void MiSinteEditor::rebindActiveUnit()
     oscWtBtn.setToggleState  (activeOscTab == 1, juce::dontSendNotification);
     oscFmBtn.setToggleState  (activeOscTab == 2, juce::dontSendNotification);
     oscGraBtn.setToggleState (activeOscTab == 3, juce::dontSendNotification);
-    oscNsBtn.setToggleState  (activeOscTab == 4, juce::dontSendNotification);
+    oscPmBtn.setToggleState  (activeOscTab == diffrakt::OscPM, juce::dontSendNotification);
+    oscNsBtn.setToggleState  (activeOscTab == kTabNs, juce::dontSendNotification);
 
     nsNoiseBtn.setToggleState (nsSubTab == 0, juce::dontSendNotification);
     nsSmpBtn.setToggleState   (nsSubTab == 1, juce::dontSendNotification);
@@ -592,6 +613,8 @@ void MiSinteEditor::rebindActiveUnit()
     granKeyA.reset();
     granModeA.reset();
     granLinkA.reset();
+    pmModelA.reset();
+    pmExciterA.reset();
 
     if (! isNs)
     {
@@ -620,6 +643,20 @@ void MiSinteEditor::rebindActiveUnit()
             rebindKnob (wtWarpAmt, p + "wtWarpAmt");
             wtOneShotAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, p + "wtOneShot", wtOneShotBtn);
             wtHqAttach      = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, p + "wtHighQuality", wtHqBtn);
+        }
+        else if (unitOsc == diffrakt::OscPM)
+        {
+            rebindKnob (pmPos,   p + "pm_pos");
+            rebindKnob (pmHard,  p + "pm_hard");
+            rebindKnob (pmForce, p + "pm_force");
+            rebindKnob (pmNoise, p + "pm_noise");
+            rebindKnob (pmDecay, p + "pm_decay");
+            rebindKnob (pmDamp,  p + "pm_damp");
+            rebindKnob (pmStiff, p + "pm_stiff");
+            rebindKnob (pmBody,  p + "pm_body");
+            pmModelA   = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, p + "pm_model",   pmModelBox);
+            pmExciterA = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, p + "pm_exciter", pmExciterBox);
+            pmDisplay.setUnitPrefix (p);
         }
         else if (unitOsc == diffrakt::OscFM)
         {
@@ -668,7 +705,7 @@ void MiSinteEditor::rebindActiveUnit()
     wtWarpParam  = proc.apvts.getParameter (wtP + "wtWarpMode");
     graSyncRaw   = proc.apvts.getRawParameterValue (diffrakt::unitPrefix (activeLayer, diffrakt::OscGRA) + "sync");
 
-    if (! isNs && unitOsc != diffrakt::OscFM && unitOsc != diffrakt::OscGRA)
+    if (! isNs && unitOsc != diffrakt::OscFM && unitOsc != diffrakt::OscGRA && unitOsc != diffrakt::OscPM)
         waveDisplay.setActiveUnit (activeLayer, activeOscTab);
 
     cachedWtName = proc.getWavetableName (activeLayer);
@@ -931,7 +968,7 @@ void MiSinteEditor::updateOscVisibility()
     const bool isFm      = (activeOscTab == diffrakt::OscFM);
     const bool isFmOps   = isFm && (fmSubTab == 0);
     const bool isGra     = (activeOscTab == diffrakt::OscGRA);
-    const bool isNs      = (activeOscTab == 4);
+    const bool isNs      = (activeOscTab == kTabNs);
     const bool isNoise   = isNs && (nsSubTab == 0);
     const bool isSampler = isNs && (nsSubTab == 1);
 
@@ -941,11 +978,12 @@ void MiSinteEditor::updateOscVisibility()
     const float s = (float) getWidth() / (float) kDesignW;
     auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
 
-    const juce::Colour accent = isNs ? kAmber : diffrakt::oscAccent (juce::jmin (3, activeOscTab));
+    const juce::Colour accent = isNs ? kAmber : diffrakt::oscAccent (juce::jmin (diffrakt::kNumOscKinds - 1, activeOscTab));
     oscVolSlider.setColour (juce::Slider::trackColourId, accent);
     oscVolSlider.setAlpha (cachedUnitOn ? 1.0f : 0.45f);
     oscVolLabel.setAlpha (cachedUnitOn ? 0.85f : 0.45f);
-    const bool showVol = onOsc && (isVa || isWt || isFm || isGra || isNoise || isSampler);
+    const bool isPm = (activeOscTab == diffrakt::OscPM);
+    const bool showVol = onOsc && (isVa || isWt || isFm || isGra || isPm || isNoise || isSampler);
     oscVolLabel.setVisible (showVol);
     oscVolSlider.setVisible (showVol);
 
@@ -954,7 +992,7 @@ void MiSinteEditor::updateOscVisibility()
         oscVolLabel.setBounds  (S (22), S (198), S (30),  S (16));
         oscVolSlider.setBounds (S (54), S (197), S (262), S (18));
     }
-    else if (isSampler || isFm || isGra)
+    else if (isSampler || isFm || isGra || isPm)
     {
         oscVolLabel.setBounds  (S (22), S (344), S (30),  S (16));
         oscVolSlider.setBounds (S (54), S (343), S (262), S (18));
@@ -966,7 +1004,14 @@ void MiSinteEditor::updateOscVisibility()
     }
 
     // Visores
-    waveDisplay.setVisible (onOsc && ! isNs && ! isFm && ! isGra);
+    waveDisplay.setVisible (onOsc && ! isNs && ! isFm && ! isGra && ! isPm);
+
+    // Controles de modelado fisico
+    pmDisplay.setVisible    (onOsc && isPm);
+    pmModelBox.setVisible   (onOsc && isPm);
+    pmExciterBox.setVisible (onOsc && isPm);
+    for (auto* k : { &pmPos, &pmHard, &pmForce, &pmNoise, &pmDecay, &pmDamp, &pmStiff, &pmBody })
+        setKnobVisible (*k, onOsc && isPm);
 
     // Controles Granular
     granDisplay.setVisible (onOsc && isGra);
@@ -1054,13 +1099,35 @@ void MiSinteEditor::updateOscVisibility()
     setKnobVisible (unisonVoices, showUnison);
     setKnobVisible (unisonDetune, showUnison);
     setKnobVisible (unisonSpread, showUnison);
-    setKnobVisible (harmTilt,     showUnison);
+    setKnobVisible (harmTilt,     showUnison && ! isPm);
+
+    // En PM el Unison vive en el panel izquierdo; los knobs del modelo ocupan el derecho
+    if (isPm)
+    {
+        unisonModeBox.setBounds (S (20),  S (240), S (110), S (20));
+        captureBtn.setBounds    (S (134), S (240), S (66),  S (20));
+        loadChordBtn.setBounds  (S (204), S (240), S (44),  S (20));
+        chordLabel.setBounds    (S (252), S (240), S (66),  S (20));
+        placeKnob (unisonVoices, 38,  262, 70, 60, s);
+        placeKnob (unisonDetune, 134, 262, 70, 60, s);
+        placeKnob (unisonSpread, 230, 262, 70, 60, s);
+    }
+    else
+    {
+        unisonModeBox.setBounds (S (416), S (204), S (118), S (22));
+        captureBtn.setBounds    (S (538), S (204), S (66),  S (22));
+        loadChordBtn.setBounds  (S (608), S (204), S (44),  S (22));
+        chordLabel.setBounds    (S (655), S (204), S (48),  S (22));
+        placeKnob (unisonVoices, 352, kMidY, kKnobW, kDialH, s);
+        placeKnob (unisonDetune, 440, kMidY, kKnobW, kDialH, s);
+        placeKnob (unisonSpread, 528, kMidY, kKnobW, kDialH, s);
+    }
 }
 
 void MiSinteEditor::updateChordControls()
 {
     const bool show = (currentPage == 0)
-                   && (activeOscTab < 4)
+                   && (activeOscTab < kTabNs)
                    && (activeOscTab != diffrakt::OscGRA)
                    && ! (activeOscTab == diffrakt::OscFM && fmSubTab == 0)
                    && (cachedMode == 9);
@@ -1444,7 +1511,7 @@ void MiSinteEditor::paint (juce::Graphics& g)
     for (int layer = 0; layer < 2; ++layer)
     {
         const int baseX = (layer == 0) ? 60 : 94;
-        for (int o = 0; o < 4; ++o)
+        for (int o = 0; o < diffrakt::kNumOscKinds; ++o)
         {
             const bool on = (allOnRaws[(size_t) layer][(size_t) o] != nullptr)
                             && (allOnRaws[(size_t) layer][(size_t) o]->load (std::memory_order_relaxed) > 0.5f);
@@ -1537,7 +1604,7 @@ void MiSinteEditor::paint (juce::Graphics& g)
 
     if (currentPage == 0)
     {
-        const bool isNs      = (activeOscTab == 4);
+        const bool isNs      = (activeOscTab == kTabNs);
         const bool isNoise   = isNs && (nsSubTab == 0);
         const bool isSampler = isNs && (nsSubTab == 1);
         const bool isFm      = (activeOscTab == diffrakt::OscFM);
@@ -1576,7 +1643,8 @@ void MiSinteEditor::paint (juce::Graphics& g)
         else
         {
             drawGlassPanel (336, 82, 372, 110, "TUNING");
-            drawGlassPanel (336, 198, 372, 178, isGra ? "GRAIN ENGINE" : "UNISON");
+            drawGlassPanel (336, 198, 372, 178, isGra ? "GRAIN ENGINE"
+                                            : (activeOscTab == diffrakt::OscPM ? "PHYSICAL MODEL" : "UNISON"));
         }
 
         drawGlassPanel (716, 82, 272, 294, isNoise ? "NOISE FILTER" : (isSampler ? "SAMPLER FILTER" : "FILTER"));
@@ -1589,7 +1657,7 @@ void MiSinteEditor::paint (juce::Graphics& g)
         drawGlassPanel (336, 384, 328, 162, "VOICES & MASTER");
         drawGlassPanel (672, 384, 316, 162, isNoise ? "NOISE FILTER ENV" : (isSampler ? "SAMPLER FILTER ENV" : "FILTER ENV"));
 
-        if (! isNs && ! isFm && ! isGra)
+        if (! isNs && ! isFm && ! isGra && activeOscTab != diffrakt::OscPM)
         {
             g.setColour (activeOscTab == 1 ? kCyan.withAlpha (0.82f) : juce::Colours::white.withAlpha (0.42f));
             g.setFont (juce::Font (juce::FontOptions (10.5f * s)));
@@ -1664,15 +1732,17 @@ void MiSinteEditor::resized()
     pageArpBtn.setBounds    (S (602), S (44), S (68), S (24));
     outputVolSlider.setBounds (S (816), S (42), S (168), S (18));
 
-    oscLedBtn[0].setBounds (S (20),  S (90), S (14), S (18));
-    oscVaBtn.setBounds     (S (35),  S (89), S (38), S (20));
-    oscLedBtn[1].setBounds (S (78),  S (90), S (14), S (18));
-    oscWtBtn.setBounds     (S (93),  S (89), S (38), S (20));
-    oscLedBtn[2].setBounds (S (136), S (90), S (14), S (18));
-    oscFmBtn.setBounds     (S (151), S (89), S (38), S (20));
-    oscLedBtn[3].setBounds (S (194), S (90), S (14), S (18));
-    oscGraBtn.setBounds    (S (209), S (89), S (42), S (20));
-    oscNsBtn.setBounds     (S (258), S (89), S (58), S (20));
+    oscLedBtn[0].setBounds (S (18),  S (90), S (12), S (18));
+    oscVaBtn.setBounds     (S (30),  S (89), S (31), S (20));
+    oscLedBtn[1].setBounds (S (63),  S (90), S (12), S (18));
+    oscWtBtn.setBounds     (S (75),  S (89), S (31), S (20));
+    oscLedBtn[2].setBounds (S (108), S (90), S (12), S (18));
+    oscFmBtn.setBounds     (S (120), S (89), S (31), S (20));
+    oscLedBtn[3].setBounds (S (153), S (90), S (12), S (18));
+    oscGraBtn.setBounds    (S (165), S (89), S (37), S (20));
+    oscLedBtn[4].setBounds (S (204), S (90), S (12), S (18));
+    oscPmBtn.setBounds     (S (216), S (89), S (31), S (20));
+    oscNsBtn.setBounds     (S (252), S (89), S (66), S (20));
 
     // Sub-conmutador N/S
     nsNoiseLedBtn.setBounds (S (28),  S (115), S (14), S (18));
@@ -1732,6 +1802,19 @@ void MiSinteEditor::resized()
     placeKnob (granReverse, 484, 298, 70, 56, s);
     placeKnob (granSpread,  556, 298, 70, 56, s);
     placeKnob (granGain,    628, 298, 70, 56, s);
+
+    // Modelado fisico: visor a la izquierda, selectores y knobs en el panel derecho
+    pmDisplay.setBounds    (S (20),  S (114), S (298), S (120));
+    pmModelBox.setBounds   (S (484), S (202), S (104), S (20));
+    pmExciterBox.setBounds (S (596), S (202), S (104), S (20));
+    placeKnob (pmPos,   346, 224, 82, 54, s);
+    placeKnob (pmHard,  434, 224, 82, 54, s);
+    placeKnob (pmForce, 522, 224, 82, 54, s);
+    placeKnob (pmNoise, 610, 224, 82, 54, s);
+    placeKnob (pmDecay, 346, 298, 82, 54, s);
+    placeKnob (pmDamp,  434, 298, 82, 54, s);
+    placeKnob (pmStiff, 522, 298, 82, 54, s);
+    placeKnob (pmBody,  610, 298, 82, 54, s);
 
     waveDisplay.setBounds (S (22), S (116), S (294), S (86));
     oscVolLabel.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));

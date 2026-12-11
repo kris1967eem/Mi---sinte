@@ -12,6 +12,7 @@
 #include "CompressorParameters.h"
 #include "FM/FMAlgorithm.h"
 #include "GranularParams.h"
+#include "PM/PMParams.h"
 #include "SynthVoice.h"
 
 namespace diffrakt_layout
@@ -50,7 +51,7 @@ namespace diffrakt_layout
                 layout.add (std::make_unique<AudioParameterFloat> (ParameterID { p + "drift", 1 }, label + "Drift", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
                 layout.add (std::make_unique<AudioParameterFloat> (ParameterID { p + "glide", 1 }, label + "Glide", NormalisableRange<float> (0.0f, 5.0f, 0.0f, 0.5f), 0.0f));
 
-                layout.add (std::make_unique<AudioParameterInt>    (ParameterID { p + "unison", 1 },  label + "Voices", 1, 16, 1));
+                layout.add (std::make_unique<AudioParameterInt>    (ParameterID { p + "unison", 1 },  label + "Voices", 1, osc == diffrakt::OscPM ? pm::kMaxUnison : 16, 1));
                 layout.add (std::make_unique<AudioParameterChoice> (ParameterID { p + "umode", 1 },   label + "Mode", StringArray { "Normal", "Octavas", "Quinta", "Mayor", "Menor", "Mayor 7", "Menor 7", "Sub", "Swarm", "Chord" }, 0));
                 layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "udetune", 1 }, label + "Detune", NormalisableRange<float> (0.0f, 1200.0f, 0.0f, 0.3f), 25.0f));
                 layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "ustereo", 1 }, label + "Spread", NormalisableRange<float> (0.0f, 1.0f), 0.7f));
@@ -65,8 +66,8 @@ namespace diffrakt_layout
 
                 layout.add (std::make_unique<AudioParameterFloat> (ParameterID { p + "attack", 1 },  label + "Attack",  timeRange (10.0f), 0.01f));
                 layout.add (std::make_unique<AudioParameterFloat> (ParameterID { p + "decay", 1 },   label + "Decay",   timeRange (10.0f), 0.3f));
-                layout.add (std::make_unique<AudioParameterFloat> (ParameterID { p + "sustain", 1 }, label + "Sustain", NormalisableRange<float> (0.0f, 1.0f), 0.7f));
-                layout.add (std::make_unique<AudioParameterFloat> (ParameterID { p + "release", 1 }, label + "Release", timeRange (15.0f), 0.3f));
+                layout.add (std::make_unique<AudioParameterFloat> (ParameterID { p + "sustain", 1 }, label + "Sustain", NormalisableRange<float> (0.0f, 1.0f), osc == diffrakt::OscPM ? 1.0f : 0.7f));
+                layout.add (std::make_unique<AudioParameterFloat> (ParameterID { p + "release", 1 }, label + "Release", timeRange (15.0f), osc == diffrakt::OscPM ? 1.2f : 0.3f));
 
                 layout.add (std::make_unique<AudioParameterFloat> (ParameterID { p + "fattack", 1 },  label + "F Attack",  timeRange (10.0f), 0.01f));
                 layout.add (std::make_unique<AudioParameterFloat> (ParameterID { p + "fdecay", 1 },   label + "F Decay",   timeRange (10.0f), 0.3f));
@@ -117,6 +118,10 @@ namespace diffrakt_layout
                 else if (osc == diffrakt::OscGRA)
                 {
                     granular::addParameters (layout, p, label);
+                }
+                else if (osc == diffrakt::OscPM)
+                {
+                    pm::addParameters (layout, p, label);
                 }
             }
         }
@@ -171,7 +176,8 @@ namespace diffrakt_layout
         const StringArray lfoDestChoices {
             "Off", "Pitch", "Cutoff", "Reso", "Volume", "Detune", "PW", "Sync",
             "Rate 1", "Rate 2", "Rate 3", "Rate 4",
-            "WT Pos", "WT Warp", "GRA Pos"
+            "WT Pos", "WT Warp", "GRA Pos",
+            "PM Pos", "PM Hard", "PM Force"
         };
 
         for (int i = 1; i <= kNumLfos; ++i) {
