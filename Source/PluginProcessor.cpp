@@ -111,6 +111,8 @@ MiSinteProcessor::MiSinteProcessor()
     noiseParams.cutoff     = apvts.getRawParameterValue ("noise_cutoff");
     noiseParams.resonance  = apvts.getRawParameterValue ("noise_resonance");
     noiseParams.envamt     = apvts.getRawParameterValue ("noise_envamt");
+    noiseParams.keytrack   = apvts.getRawParameterValue ("noise_keytrack");
+    noiseParams.drive      = apvts.getRawParameterValue ("noise_drive");
     noiseParams.attack     = apvts.getRawParameterValue ("noise_attack");
     noiseParams.decay      = apvts.getRawParameterValue ("noise_decay");
     noiseParams.sustain    = apvts.getRawParameterValue ("noise_sustain");
@@ -136,6 +138,8 @@ MiSinteProcessor::MiSinteProcessor()
     vp.sampler.cutoff         = apvts.getRawParameterValue ("smp_cutoff");
     vp.sampler.resonance      = apvts.getRawParameterValue ("smp_resonance");
     vp.sampler.envamt         = apvts.getRawParameterValue ("smp_envamt");
+    vp.sampler.keytrack       = apvts.getRawParameterValue ("smp_keytrack");
+    vp.sampler.drive          = apvts.getRawParameterValue ("smp_drive");
     vp.sampler.attack         = apvts.getRawParameterValue ("smp_attack");
     vp.sampler.decay          = apvts.getRawParameterValue ("smp_decay");
     vp.sampler.sustain        = apvts.getRawParameterValue ("smp_sustain");
