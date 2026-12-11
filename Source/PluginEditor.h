@@ -5,6 +5,7 @@
 #include "WaveformDisplay.h"
 #include "SamplerWaveDisplay.h"
 #include "GranularWaveDisplay.h"
+#include "LfoWaveDisplay.h"
 #include "FilterResponseDisplay.h"
 #include "FM/FMDisplayComponents.h"
 #include "EffectsPage.h"
@@ -39,12 +40,13 @@ private:
 
     struct LfoUI
     {
-        juce::Label title, waveL, destL, syncL, waveName;
-        juce::ComboBox wave, dest, sync;
+        juce::Label title, destL, syncL, waveName;
+        LfoWaveDisplay waveDisplay;
+        juce::ComboBox dest, sync;
         juce::ToggleButton retrig, poly;
         juce::TextButton loadBtn;
         Knob rate, amt, fade, phase;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> waveA, destA, syncA;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> destA, syncA;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> retrigA, polyA;
     };
 
@@ -57,6 +59,7 @@ private:
 
     void setupLfo (LfoUI& u, int index);
     void chooseLfoWave (int index);
+    void loadLfoWaveFile (int index, const juce::File& file);
     void loadWavetableFile (int layer, const juce::File& file);
     void loadSamplerFile (const juce::File& file);
     void loadGranularFile (int layer, const juce::File& file);
