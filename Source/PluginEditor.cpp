@@ -744,7 +744,7 @@ void MiSinteEditor::loadSamplerFile (const juce::File& file)
 {
     if (proc.loadSamplerFile (file))
     {
-        activeOscTab = 4;
+        activeOscTab = kTabNs;
         nsSubTab = 1;
         rebindActiveUnit();
         repaint();
