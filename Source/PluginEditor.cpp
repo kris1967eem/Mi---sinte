@@ -835,6 +835,18 @@ void MiSinteEditor::timerCallback()
         repaint();
     }
 
+    for (int i = 0; i < kNumLfos; ++i)
+    {
+        const bool lsync = (lfoSyncRaw[(size_t) i] != nullptr)
+                        && (lfoSyncRaw[(size_t) i]->load (std::memory_order_relaxed) > 0.5f);
+        if (lsync != cachedLfoSync[(size_t) i])
+        {
+            cachedLfoSync[(size_t) i] = lsync;
+            lfoUI[i].syncBtn.setButtonText (lsync ? "SYNC" : "FREE");
+            lfoUI[i].rate.slider.updateText();
+        }
+    }
+
     if (currentPage == 0 && activeOscTab == diffrakt::OscFM)
     {
         fmAlgoPanel.refresh();
@@ -1225,7 +1237,7 @@ void MiSinteEditor::setupLfo (LfoUI& u, int index)
     addToPage (1, u.waveDisplay);
 
     u.destL.setText ("DESTINATION", juce::dontSendNotification);
-    u.syncL.setText ("SYNC", juce::dontSendNotification);
+    u.syncL.setText ("MODE", juce::dontSendNotification);
     for (auto* l : { &u.destL, &u.syncL })
     {
         l->setJustificationType (juce::Justification::centredRight);
@@ -1234,9 +1246,10 @@ void MiSinteEditor::setupLfo (LfoUI& u, int index)
     }
 
     fillCombo (proc.apvts, u.dest, "lfo" + n + "dest");
-    fillCombo (proc.apvts, u.sync, "lfo" + n + "sync");
     addToPage (1, u.dest);
-    addToPage (1, u.sync);
+
+    u.syncBtn.setClickingTogglesState (true);
+    addToPage (1, u.syncBtn);
 
     u.retrig.setButtonText ("RETRIG");
     addToPage (1, u.retrig);
@@ -1255,16 +1268,50 @@ void MiSinteEditor::setupLfo (LfoUI& u, int index)
     u.waveName.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.55f));
     addToPage (1, u.waveName);
 
+    lfoSyncRaw[(size_t) index] = proc.apvts.getRawParameterValue ("lfo" + n + "sync");
+    cachedLfoSync[(size_t) index] = (lfoSyncRaw[(size_t) index] != nullptr)
+                                 && (lfoSyncRaw[(size_t) index]->load (std::memory_order_relaxed) > 0.5f);
+    u.syncBtn.setButtonText (cachedLfoSync[(size_t) index] ? "SYNC" : "FREE");
+
     u.destA = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
         proc.apvts, "lfo" + n + "dest", u.dest);
-    u.syncA = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
-        proc.apvts, "lfo" + n + "sync", u.sync);
+    u.syncA = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+        proc.apvts, "lfo" + n + "sync", u.syncBtn);
     u.retrigA = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
         proc.apvts, "lfo" + n + "retrig", u.retrig);
     u.polyA = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
         proc.apvts, "lfo" + n + "poly", u.poly);
 
     setupKnob (u.rate,  "RATE",    "lfo" + n + "rate",  KnobFormat::Percent, kCyan, 1);
+    u.rate.slider.textFromValueFunction = [this, index, &s = u.rate.slider] (double val)
+    {
+        if (cachedLfoSync[(size_t) index])
+        {
+            const double norm = s.valueToProportionOfLength (val);
+            const int divIdx = juce::jlimit (0, kNumLfoSyncDivs - 1,
+                                             juce::roundToInt (norm * (double) (kNumLfoSyncDivs - 1)));
+            return juce::String (kLfoSyncNames[divIdx]);
+        }
+        return juce::String (val, val >= 10.0 ? 1 : 2) + " Hz";
+    };
+    u.rate.slider.valueFromTextFunction = [this, index, &s = u.rate.slider] (const juce::String& str)
+    {
+        if (cachedLfoSync[(size_t) index])
+        {
+            const auto trimmed = str.trim();
+            for (int d = 0; d < kNumLfoSyncDivs; ++d)
+            {
+                if (trimmed.equalsIgnoreCase (kLfoSyncNames[d]))
+                {
+                    const double norm = (double) d / (double) (kNumLfoSyncDivs - 1);
+                    return s.proportionOfLengthToValue (norm);
+                }
+            }
+        }
+        return (double) juce::jlimit (0.01f, 20.0f, str.getFloatValue());
+    };
+    u.rate.slider.updateText();
+
     setupKnob (u.amt,   "AMOUNT",  "lfo" + n + "amt",   KnobFormat::Bipolar, kCyan, 1);
     setupKnob (u.fade,  "FADE IN", "lfo" + n + "fade",  KnobFormat::Percent, kCyan, 1);
     setupKnob (u.phase, "PHASE",   "lfo" + n + "phase", KnobFormat::Percent, kCyan, 1);
@@ -1350,10 +1397,10 @@ void MiSinteEditor::layoutLfo (LfoUI& u, int index, float s)
     scaleLabel (u.syncL, s);
     u.waveName.setFont (juce::Font (juce::FontOptions (12.0f * s)));
 
-    u.destL.setBounds (S (bx), S (by + 110), S (88), S (24));
-    u.dest.setBounds (S (bx + 92), S (by + 110), S (102), S (24));
-    u.syncL.setBounds (S (bx), S (by + 140), S (88), S (24));
-    u.sync.setBounds (S (bx + 92), S (by + 140), S (102), S (24));
+    u.destL.setBounds   (S (bx),      S (by + 110), S (88),  S (24));
+    u.dest.setBounds    (S (bx + 92), S (by + 110), S (102), S (24));
+    u.syncL.setBounds   (S (bx),      S (by + 140), S (88),  S (24));
+    u.syncBtn.setBounds (S (bx + 92), S (by + 140), S (102), S (24));
     u.waveName.setBounds (S (bx), S (by + 172), S (200), S (20));
 
     int x = bx + 200;
