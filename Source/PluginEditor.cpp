@@ -1215,20 +1215,26 @@ void MiSinteEditor::setupLfo (LfoUI& u, int index)
     u.title.setText ("LFO " + n, juce::dontSendNotification);
     addToPage (1, u.title);
 
-    u.waveL.setText ("WAVE", juce::dontSendNotification);
+    u.waveDisplay.setup (
+        proc.apvts, index,
+        [this] (int idx) { return proc.getLfoTable (idx); },
+        [this] (int idx) { return proc.isLfoWaveLoaded (idx); },
+        [this] (int idx) { return proc.getLfoWaveName (idx); },
+        [this] (int idx, const juce::File& file) { loadLfoWaveFile (idx, file); },
+        [this] (int idx) { chooseLfoWave (idx); });
+    addToPage (1, u.waveDisplay);
+
     u.destL.setText ("DESTINATION", juce::dontSendNotification);
     u.syncL.setText ("SYNC", juce::dontSendNotification);
-    for (auto* l : { &u.waveL, &u.destL, &u.syncL })
+    for (auto* l : { &u.destL, &u.syncL })
     {
         l->setJustificationType (juce::Justification::centredRight);
         l->setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.75f));
         addToPage (1, *l);
     }
 
-    fillCombo (proc.apvts, u.wave, "lfo" + n + "wave");
     fillCombo (proc.apvts, u.dest, "lfo" + n + "dest");
     fillCombo (proc.apvts, u.sync, "lfo" + n + "sync");
-    addToPage (1, u.wave);
     addToPage (1, u.dest);
     addToPage (1, u.sync);
 
@@ -1249,8 +1255,6 @@ void MiSinteEditor::setupLfo (LfoUI& u, int index)
     u.waveName.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.55f));
     addToPage (1, u.waveName);
 
-    u.waveA = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
-        proc.apvts, "lfo" + n + "wave", u.wave);
     u.destA = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
         proc.apvts, "lfo" + n + "dest", u.dest);
     u.syncA = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
@@ -1264,6 +1268,30 @@ void MiSinteEditor::setupLfo (LfoUI& u, int index)
     setupKnob (u.amt,   "AMOUNT",  "lfo" + n + "amt",   KnobFormat::Bipolar, kCyan, 1);
     setupKnob (u.fade,  "FADE IN", "lfo" + n + "fade",  KnobFormat::Percent, kCyan, 1);
     setupKnob (u.phase, "PHASE",   "lfo" + n + "phase", KnobFormat::Percent, kCyan, 1);
+}
+
+void MiSinteEditor::loadLfoWaveFile (int index, const juce::File& file)
+{
+    if (index < 0 || index >= kNumLfos || ! file.existsAsFile())
+        return;
+
+    auto& ui = lfoUI[index];
+    if (proc.loadLfoWave (index, file))
+    {
+        ui.waveName.setText ("USER WAVE: " + proc.getLfoWaveName (index),
+                             juce::dontSendNotification);
+        if (auto* param = proc.apvts.getParameter ("lfo" + juce::String (index + 1) + "wave"))
+        {
+            param->beginChangeGesture();
+            param->setValueNotifyingHost (param->convertTo0to1 (5.0f));
+            param->endChangeGesture();
+        }
+        ui.waveDisplay.refresh();
+    }
+    else
+    {
+        ui.waveName.setText ("COULD NOT LOAD FILE", juce::dontSendNotification);
+    }
 }
 
 void MiSinteEditor::chooseLfoWave (int index)
@@ -1282,20 +1310,8 @@ void MiSinteEditor::chooseLfoWave (int index)
             return;
 
         const auto file = fc.getResult();
-        if (! file.existsAsFile())
-            return;
-
-        auto& ui = safe->lfoUI[index];
-        if (safe->proc.loadLfoWave (index, file))
-        {
-            ui.waveName.setText ("USER WAVE: " + safe->proc.getLfoWaveName (index),
-                                 juce::dontSendNotification);
-            ui.wave.setSelectedId (6, juce::sendNotificationSync);
-        }
-        else
-        {
-            ui.waveName.setText ("COULD NOT LOAD FILE", juce::dontSendNotification);
-        }
+        if (file.existsAsFile())
+            safe->loadLfoWaveFile (index, file);
     });
 }
 
@@ -1328,23 +1344,22 @@ void MiSinteEditor::layoutLfo (LfoUI& u, int index, float s)
     u.poly.setBounds (S (bx + 154), S (by), S (68), S (26));
     u.loadBtn.setBounds (S (bx + 228), S (by), S (70), S (26));
 
-    scaleLabel (u.waveL, s);
+    u.waveDisplay.setBounds (S (bx), S (by + 34), S (194), S (68));
+
     scaleLabel (u.destL, s);
     scaleLabel (u.syncL, s);
     u.waveName.setFont (juce::Font (juce::FontOptions (12.0f * s)));
 
-    u.waveL.setBounds (S (bx), S (by + 38), S (88), S (26));
-    u.wave.setBounds (S (bx + 92), S (by + 38), S (100), S (26));
-    u.destL.setBounds (S (bx), S (by + 74), S (88), S (26));
-    u.dest.setBounds (S (bx + 92), S (by + 74), S (100), S (26));
-    u.syncL.setBounds (S (bx), S (by + 110), S (88), S (26));
-    u.sync.setBounds (S (bx + 92), S (by + 110), S (100), S (26));
-    u.waveName.setBounds (S (bx), S (by + 152), S (200), S (20));
+    u.destL.setBounds (S (bx), S (by + 110), S (88), S (24));
+    u.dest.setBounds (S (bx + 92), S (by + 110), S (102), S (24));
+    u.syncL.setBounds (S (bx), S (by + 140), S (88), S (24));
+    u.sync.setBounds (S (bx + 92), S (by + 140), S (102), S (24));
+    u.waveName.setBounds (S (bx), S (by + 172), S (200), S (20));
 
     int x = bx + 200;
     for (auto* k : { &u.rate, &u.amt, &u.fade, &u.phase })
     {
-        placeKnob (*k, x, by + 38, 66, 120, s);
+        placeKnob (*k, x, by + 34, 66, 124, s);
         x += 66;
     }
 }
