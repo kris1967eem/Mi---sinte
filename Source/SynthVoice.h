@@ -149,7 +149,7 @@ inline double lfoShape (int wave, double ph, double hold, const std::atomic<floa
     {
         case 0:  return std::sin (juce::MathConstants<double>::twoPi * ph);
         case 1:  return ph < 0.25 ? 4.0 * ph : (ph < 0.75 ? 2.0 - 4.0 * ph : 4.0 * ph - 4.0);
-        case 2:  return 2.0 * ph - 1.0;
+        case 2:  return 1.0 - 2.0 * ph;
         case 3:  return ph < 0.5 ? 1.0 : -1.0;
         case 5:  return readLfoTable (table, ph);
         default: return hold;
@@ -555,7 +555,7 @@ public:
         }
         lfoAge = 0.0;
         lfoPitch = lfoCut = lfoDetune = lfoPw = lfoReso = lfoSyncSemis = 0.0;
-        lfoWtPos = lfoWtWarp = 0.0;
+        lfoWtPos = lfoWtWarp = lfoGraPos = 0.0;
         lfoVol = 1.0f;
     }
 
@@ -783,6 +783,7 @@ private:
     static constexpr int kDestLfoRate  = kLfoDestFirstRate;
     static constexpr int kDestWtPos    = 12;
     static constexpr int kDestWtWarp   = 13;
+    static constexpr int kDestGraPos   = 14;
 
     struct OscUnitRuntime
     {
@@ -827,7 +828,7 @@ private:
         lfoAge += (double) spanSamples / sr;
 
         double pitch = 0.0, cut = 0.0, vol = 0.0, det = 0.0, pwMod = 0.0;
-        double reso = 0.0, syncSt = 0.0, wtPosMod = 0.0, wtWarpMod = 0.0;
+        double reso = 0.0, syncSt = 0.0, wtPosMod = 0.0, wtWarpMod = 0.0, graPosMod = 0.0;
         double rateNew[kNumLfos] = {};
 
         for (int l = 0; l < kNumLfos; ++l)
@@ -870,6 +871,7 @@ private:
                 case kDestSyncFreq: syncSt    += v * c.amt * 36.0; break;
                 case kDestWtPos:    wtPosMod  += v * c.amt; break;
                 case kDestWtWarp:   wtWarpMod += v * c.amt; break;
+                case kDestGraPos:   graPosMod += v * c.amt; break;
                 default:
                     if (c.dest >= kDestLfoRate && c.dest < kDestLfoRate + kNumLfos)
                         rateNew[c.dest - kLfoDestFirstRate] += v * c.amt * 3.0;
@@ -885,6 +887,7 @@ private:
         lfoSyncSemis = syncSt;
         lfoWtPos = wtPosMod;
         lfoWtWarp = wtWarpMod;
+        lfoGraPos = graPosMod;
         for (int l = 0; l < kNumLfos; ++l)
             lfoRateOct[l] = rateNew[l];
         lfoVol = (float) juce::jlimit (0.0, 2.0, 1.0 + vol);
@@ -1056,7 +1059,7 @@ private:
             const double semis = (double) bendSemitones + rt.tuneOffset + lfoPitch
                                + (gp.keyTrack ? (rt.glideNote - 60.0) : 0.0);
             const double sampleBpm = (up.infoGra != nullptr) ? (double) up.infoGra->bpm.load (std::memory_order_relaxed) : 0.0;
-            granEngines[(size_t) layer].updateControl (gp, std::exp2 (semis / 12.0), bpm, (float) lfoWtPos, sampleBpm);
+            granEngines[(size_t) layer].updateControl (gp, std::exp2 (semis / 12.0), bpm, (float) lfoGraPos, sampleBpm);
         }
 
         const double resoEff = juce::jlimit (0.0, 1.0, resoBase + lfoReso);
@@ -1264,7 +1267,7 @@ private:
     double lfoAge = 0.0;
     double lfoPitch = 0.0, lfoCut = 0.0, lfoDetune = 0.0, lfoPw = 0.0;
     double lfoReso = 0.0, lfoSyncSemis = 0.0;
-    double lfoWtPos = 0.0, lfoWtWarp = 0.0;
+    double lfoWtPos = 0.0, lfoWtWarp = 0.0, lfoGraPos = 0.0;
     float lfoVol = 1.0f;
     double bpm = 120.0;
 
