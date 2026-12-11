@@ -106,7 +106,15 @@ public:
     void cancelChordCapture() { chordCapture.cancel(); }
     bool loadChordFromMidi (const juce::File& f);
 
-    juce::String getLfoWaveName (int index) const { return lfoWaveLoaded[index] ? lfoWaveName[index] : juce::String(); }
+    juce::String getLfoWaveName (int index) const
+    {
+        return (index >= 0 && index < kNumLfos && lfoWaveLoaded[(size_t) index]) ? lfoWaveName[(size_t) index] : juce::String();
+    }
+    bool isLfoWaveLoaded (int index) const { return (index >= 0 && index < kNumLfos) && lfoWaveLoaded[(size_t) index]; }
+    const std::atomic<float>* getLfoTable (int index) const
+    {
+        return (index >= 0 && index < kNumLfos) ? &lfoTables[(size_t) index * (size_t) kLfoTableSize] : nullptr;
+    }
     bool loadLfoWave (int index, const juce::File& file);
 
 private:
