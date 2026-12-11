@@ -149,7 +149,7 @@ inline double lfoShape (int wave, double ph, double hold, const std::atomic<floa
     {
         case 0:  return std::sin (juce::MathConstants<double>::twoPi * ph);
         case 1:  return ph < 0.25 ? 4.0 * ph : (ph < 0.75 ? 2.0 - 4.0 * ph : 4.0 * ph - 4.0);
-        case 2:  return 1.0 - 2.0 * ph;
+        case 2:  return 2.0 * ph - 1.0;
         case 3:  return ph < 0.5 ? 1.0 : -1.0;
         case 5:  return readLfoTable (table, ph);
         default: return hold;
