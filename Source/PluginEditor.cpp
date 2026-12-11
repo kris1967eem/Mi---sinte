@@ -556,13 +556,8 @@ void MiSinteEditor::rebindActiveUnit()
     rebindKnob (cutoff, p + "cutoff");
     rebindKnob (reso,   p + "resonance");
     rebindKnob (envAmt, p + "envamt");
-    if (! isNs)
-    {
-        rebindKnob (keyTrack, p + "keytrack");
-        rebindKnob (filterDrive, p + "drive");
-    }
-    setKnobVisible (keyTrack, ! isNs);
-    setKnobVisible (filterDrive, ! isNs);
+    rebindKnob (keyTrack, p + "keytrack");
+    rebindKnob (filterDrive, p + "drive");
 
     if (isFm)
     {
@@ -972,8 +967,8 @@ void MiSinteEditor::updateOscVisibility()
     const bool isNoise   = isNs && (nsSubTab == 0);
     const bool isSampler = isNs && (nsSubTab == 1);
 
-    setKnobVisible (keyTrack, onOsc && ! isNs);
-    setKnobVisible (filterDrive, onOsc && ! isNs);
+    setKnobVisible (keyTrack, onOsc);
+    setKnobVisible (filterDrive, onOsc);
 
     const float s = (float) getWidth() / (float) kDesignW;
     auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
