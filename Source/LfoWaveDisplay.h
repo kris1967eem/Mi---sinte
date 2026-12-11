@@ -163,9 +163,9 @@ public:
 
             if (wave == 2)
             {
-                // Sierra descendente (+1 -> -1): entra al instante en ph = 0
+                // Sierra ascendente (-1 -> +1): empieza abajo y cae verticalmente al final del ciclo
                 path.startNewSubPath (area.getX(), cy + amp);
-                path.lineTo (area.getX(), cy - amp);
+                path.lineTo (area.getRight(), cy - amp);
                 path.lineTo (area.getRight(), cy + amp);
             }
             else if (wave == 4)
