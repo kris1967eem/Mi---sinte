@@ -134,6 +134,11 @@ MiSinteProcessor::MiSinteProcessor()
     vp.sampler.dirMode        = apvts.getRawParameterValue ("smp_dir");
     vp.sampler.loopOn         = apvts.getRawParameterValue ("smp_loop");
     vp.sampler.oneShot        = apvts.getRawParameterValue ("smp_oneshot");
+    vp.sampler.warpOn         = apvts.getRawParameterValue ("smp_warp");
+    vp.sampler.warpMode       = apvts.getRawParameterValue ("smp_wmode");
+    vp.sampler.formants       = apvts.getRawParameterValue ("smp_formants");
+    vp.sampler.bpmSync        = apvts.getRawParameterValue ("smp_sync");
+    vp.sampler.hostBpm        = &hostBpm;
     vp.sampler.ftype          = apvts.getRawParameterValue ("smp_ftype");
     vp.sampler.cutoff         = apvts.getRawParameterValue ("smp_cutoff");
     vp.sampler.resonance      = apvts.getRawParameterValue ("smp_resonance");
@@ -499,6 +504,10 @@ bool MiSinteProcessor::loadSamplerFile (const juce::File& file)
     auto loaded = loader.loadFromFile (file);
     if (loaded == nullptr)
         return false;
+
+    const auto tempo = granular::analyzeTempo (*loaded);
+    loaded->detectedBpm   = (float) tempo.bpm;
+    loaded->detectedBeats = tempo.beats;
 
     {
         const juce::ScopedLock sl (getCallbackLock());
