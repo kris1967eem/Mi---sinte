@@ -64,7 +64,7 @@ public:
 
     void setParams (int mode, double fcHz, double reso01) noexcept
     {
-        curMode = std::clamp (mode, 0, NumModes - 1);
+        curMode = std::clamp (mode, 0, (int) LoFiSH);
         curReso = std::clamp (reso01, 0.0, 1.0);
         curFc   = std::clamp (fcHz, 20.0, 0.45 * sampleRate);
 

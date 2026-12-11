@@ -6,15 +6,14 @@
 namespace diffrakt
 {
     inline constexpr int kNumLayers = 2;
-    inline constexpr int kNumOscKinds = 5;
+    inline constexpr int kNumOscKinds = 4;
 
     enum OscKind
     {
         OscVA  = 0,
         OscWT  = 1,
         OscFM  = 2,
-        OscGRA = 3,
-        OscPM  = 4   // modelado fisico
+        OscGRA = 3
     };
 
     inline juce::StringArray getFilterModeNames()
@@ -23,7 +22,7 @@ namespace diffrakt
             "LP 12", "HP 12", "BP 12", "Notch",
             "LP 24", "HP 24", "Acid",
             "Comb +", "Comb -", "Formants AEIOU", "Phaser",
-            "Flanger", "DJ Filter", "Lo-Fi S&H", "Resonator 5-Band"
+            "Flanger", "DJ Filter", "Lo-Fi S&H"
         };
     }
 
@@ -36,7 +35,6 @@ namespace diffrakt
             case OscWT:  oStr = "wt_";  break;
             case OscFM:  oStr = "fm_";  break;
             case OscGRA: oStr = "gra_"; break;
-            case OscPM:  oStr = "pm_";  break;
             default:     oStr = "va_";  break;
         }
         return juce::String (lStr) + oStr;
@@ -51,7 +49,6 @@ namespace diffrakt
             case OscWT:  oStr = "WT";  break;
             case OscFM:  oStr = "FM";  break;
             case OscGRA: oStr = "GRA"; break;
-            case OscPM:  oStr = "PM";  break;
             default:     oStr = "VA";  break;
         }
         return juce::String (lStr) + " · " + oStr;
@@ -70,7 +67,6 @@ namespace diffrakt
             case OscWT:  return juce::Colour (0xff36d8e6);
             case OscFM:  return juce::Colour (0xff8be04e);
             case OscGRA: return juce::Colour (0xffe85ca8);
-            case OscPM:  return juce::Colour (0xffffd24a);
             default:     return juce::Colour (0xff36d8e6);
         }
     }
