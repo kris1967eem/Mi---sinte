@@ -98,6 +98,8 @@ struct NoiseParams
     std::atomic<float>* cutoff    = nullptr;
     std::atomic<float>* resonance = nullptr;
     std::atomic<float>* envamt    = nullptr;
+    std::atomic<float>* keytrack  = nullptr;
+    std::atomic<float>* drive     = nullptr;
 
     std::atomic<float>* attack  = nullptr;
     std::atomic<float>* decay   = nullptr;
@@ -134,6 +136,7 @@ public:
         filtEnv.reset();
         filter.reset();
         heldNotes = 0;
+        lastMidiNote = 60;
 
         for (auto& c : ch)
             c = ChannelState();
@@ -148,6 +151,7 @@ public:
             const auto msg = meta.getMessage();
             if (msg.isNoteOn())
             {
+                lastMidiNote = msg.getNoteNumber();
                 if (heldNotes == 0 && isOn)
                 {
                     ampEnv.noteOn();
@@ -196,15 +200,18 @@ public:
         if (n <= 0 || numCh < 1)
             return;
 
-        const int type       = (int) p.type->load();
-        const float lpHz     = p.lp->load();
-        const float hpHz     = p.hp->load();
-        const float width    = std::clamp (p.width->load(), 0.0f, 1.0f) * 1.4f;
-        const float rateHz   = p.rate->load();
-        const int ftype      = (int) p.ftype->load();
-        const double cutBase = (double) p.cutoff->load();
-        const double reso    = (double) p.resonance->load();
-        const double envAmt  = (double) p.envamt->load();
+        const int type        = (int) p.type->load();
+        const float lpHz      = p.lp->load();
+        const float hpHz      = p.hp->load();
+        const float width     = std::clamp (p.width->load(), 0.0f, 1.0f) * 1.4f;
+        const float rateHz    = p.rate->load();
+        const int ftype       = (int) p.ftype->load();
+        const double cutBase  = (double) p.cutoff->load();
+        const double reso     = (double) p.resonance->load();
+        const double envAmt   = (double) p.envamt->load();
+        const double keyTrack = (p.keytrack != nullptr) ? (double) p.keytrack->load (std::memory_order_relaxed) : 0.0;
+        const double driveDb  = (p.drive != nullptr)    ? (double) p.drive->load (std::memory_order_relaxed)    : 0.0;
+        filter.setDrive (driveDb);
 
         updateToneFilters (lpHz, hpHz);
 
@@ -224,7 +231,8 @@ public:
             if ((i & 15) == 0)
             {
                 const double mod = std::pow (2.0, envAmt * 7.0 * (double) fenv);
-                const double fc = std::clamp (cutBase * mod, 20.0, 0.45 * sampleRate);
+                const double keyOctaves = (((double) lastMidiNote - 60.0) / 12.0) * keyTrack;
+                const double fc = std::clamp (cutBase * mod * std::exp2 (keyOctaves), 20.0, 0.45 * sampleRate);
                 filter.setParams (ftype, fc, reso);
 
                 if (i == 0 && p.dispFilter != nullptr)
@@ -369,6 +377,7 @@ private:
     float shValL = 0.0f, shValR = 0.0f;
     float lpG = 0.9f, hpG = 0.01f;
     int heldNotes = 0;
+    int lastMidiNote = 60;
 };
 
 struct SamplerData
@@ -460,6 +469,8 @@ struct SamplerParams
     std::atomic<float>* cutoff    = nullptr;
     std::atomic<float>* resonance = nullptr;
     std::atomic<float>* envamt    = nullptr;
+    std::atomic<float>* keytrack  = nullptr;
+    std::atomic<float>* drive     = nullptr;
 
     std::atomic<float>* attack  = nullptr;
     std::atomic<float>* decay   = nullptr;
@@ -589,10 +600,13 @@ public:
         const bool loopOn    = p.loopOn->load() > 0.5f;
         const bool oneShot   = p.oneShot->load() > 0.5f;
 
-        const int ftype      = (int) p.ftype->load();
-        const double cutBase = (double) p.cutoff->load();
-        const double reso    = (double) p.resonance->load();
-        const double envAmt  = (double) p.envamt->load();
+        const int ftype       = (int) p.ftype->load();
+        const double cutBase  = (double) p.cutoff->load();
+        const double reso     = (double) p.resonance->load();
+        const double envAmt   = (double) p.envamt->load();
+        const double keyTrack = (p.keytrack != nullptr) ? (double) p.keytrack->load (std::memory_order_relaxed) : 0.0;
+        const double driveDb  = (p.drive != nullptr)    ? (double) p.drive->load (std::memory_order_relaxed)    : 0.0;
+        filter.setDrive (driveDb);
 
         const double maxIdx = (double) (data->numSamples - 1);
         const double sIdx   = std::clamp ((double) p.start->load(), 0.0, 0.98) * maxIdx;
@@ -622,7 +636,8 @@ public:
             if (i == 0)
             {
                 const double mod = std::pow (2.0, envAmt * 7.0 * (double) fenv);
-                const double fc = std::clamp (cutBase * mod, 20.0, 0.45 * hostSr);
+                const double keyOctaves = (((double) baseNote - 60.0) / 12.0) * keyTrack;
+                const double fc = std::clamp (cutBase * mod * std::exp2 (keyOctaves), 20.0, 0.45 * hostSr);
                 filter.setParams (ftype, fc, reso);
 
                 if (publishDisplays && p.dispFilter != nullptr)
