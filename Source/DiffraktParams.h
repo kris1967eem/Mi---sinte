@@ -23,7 +23,7 @@ namespace diffrakt
             "LP 12", "HP 12", "BP 12", "Notch",
             "LP 24", "HP 24", "Acid",
             "Comb +", "Comb -", "Formants AEIOU", "Phaser",
-            "Flanger", "DJ Filter", "Lo-Fi S&H", "Resonator 5-Band"
+            "Flanger", "DJ Filter", "Lo-Fi S&H"
         };
     }
 

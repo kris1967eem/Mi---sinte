@@ -1851,16 +1851,14 @@ void MiSinteEditor::resized()
 
     filterBox.setBounds     (S (784), S (88),  S (126), S (22));
     filterDisplay.setBounds (S (728), S (116), S (248), S (86));
-    // FILTER: disposición y proporciones tomadas de la referencia aprobada.
-    // Los dos controles superiores son medianos; los tres inferiores son mayores.
-    // No mostramos valores numéricos debajo: así se evita comprimir y desordenar
-    // las etiquetas y se conserva la composición limpia de la referencia.
+    // FILTER: disposición y proporciones tomadas de FILTER Definitivo.
+    // Los valores numéricos se muestran debajo de cada knob, como en la referencia.
     auto placeFilterKnob = [&] (Knob& k, int x, int labelY, int w, int dialH)
     {
         scaleLabel (k.label, s);
         k.label.setJustificationType (juce::Justification::centred);
         k.label.setBounds (S (x), S (labelY), S (w), S (18));
-        k.slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, S (w - 6), S (16));
         k.slider.setBounds (S (x), S (labelY + 18), S (w), S (dialH));
     };
 
@@ -1869,9 +1867,10 @@ void MiSinteEditor::resized()
     placeFilterKnob (filterDrive, 852, 204, 76, 62);
 
     // Fila inferior: CUTOFF, RESO y ENV AMT, con knobs de mayor tamaño.
-    placeFilterKnob (cutoff, 716, 282, 88, 76);
-    placeFilterKnob (reso,   808, 282, 88, 76);
-    placeFilterKnob (envAmt, 900, 282, 88, 76);
+    // Se baja ligeramente para dejar espacio a los valores de la fila superior.
+    placeFilterKnob (cutoff, 716, 286, 88, 76);
+    placeFilterKnob (reso,   808, 286, 88, 76);
+    placeFilterKnob (envAmt, 900, 286, 88, 76);
 
     placeKnob (attack,  20,  kBottomY, 72, 92, s);
     placeKnob (decay,   96,  kBottomY, 72, 92, s);
