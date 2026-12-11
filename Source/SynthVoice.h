@@ -12,7 +12,7 @@
 #include "FM/FMAlgorithm.h"
 #include "FM/FMOscillator.h"
 #include "GranularParams.h"
-#include "PM/PMParams.h"
+#include "PMParams.h"
 
 constexpr int kLfoTableSize = 2048;
 constexpr int kNumLfos = 4;
