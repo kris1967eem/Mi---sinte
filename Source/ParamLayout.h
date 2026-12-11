@@ -161,6 +161,10 @@ namespace diffrakt_layout
         layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "smp_dir", 1 },       "Sampler Mode", StringArray { "Forward", "Backward", "Ping-Pong" }, 0));
         layout.add (std::make_unique<AudioParameterBool>   (ParameterID { "smp_loop", 1 },      "Sampler Loop", false));
         layout.add (std::make_unique<AudioParameterBool>   (ParameterID { "smp_oneshot", 1 },   "Sampler One Shot", false));
+        layout.add (std::make_unique<AudioParameterBool>   (ParameterID { "smp_warp", 1 },      "Sampler Warp", false));
+        layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "smp_wmode", 1 },     "Sampler Warp Mode", StringArray { "Beats", "Tones", "Pro" }, 2));
+        layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_formants", 1 },  "Sampler Formants", NormalisableRange<float> (0.0f, 1.0f), 1.0f));
+        layout.add (std::make_unique<AudioParameterBool>   (ParameterID { "smp_sync", 1 },      "Sampler BPM Sync", false));
         layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "smp_ftype", 1 },     "Sampler Filter", filterModes, 0));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_cutoff", 1 },    "Sampler Cutoff", NormalisableRange<float> (20.0f, 20000.0f, 0.0f, 0.3f), 20000.0f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_resonance", 1 }, "Sampler Reso", NormalisableRange<float> (0.0f, 1.0f), 0.1f));
