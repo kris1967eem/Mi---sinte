@@ -9,7 +9,7 @@
 #include "FilterResponseDisplay.h"
 #include "FM/FMDisplayComponents.h"
 #include "EffectsPage.h"
-#include "PM/PMDisplay.h"
+#include "PMDisplay.h"
 
 class MiSinteEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
