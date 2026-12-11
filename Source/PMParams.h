@@ -6,7 +6,8 @@
 // slot: basta con pasar otro prefijo para reutilizarlos.
 namespace pm
 {
-inline juce::StringArray getModelNames()   { return { "String", "Tube", "Bar", "Membrane", "Plate", "Bell" }; }
+inline juce::StringArray getModelNames()   { return { "String", "Tube", "Bar", "Membrane", "Plate", "Bell",
+                                                     "Marimba", "Vibraphone", "Xylophone", "Glockenspiel" }; }
 inline juce::StringArray getExciterNames() { return { "Pluck", "Strike", "Bow", "Blow" }; }
 
 inline void addParameters (juce::AudioProcessorValueTreeState::ParameterLayout& layout,
@@ -76,6 +77,7 @@ struct UnitParamPtrs
         r.decay     = get (decay);
         r.damping   = get (damping);
         r.stiffness = get (stiffness);
+        r.body      = get (body);
         return r;
     }
 };

@@ -1092,7 +1092,8 @@ private:
             pp.position = juce::jlimit (0.0f, 1.0f, pp.position + (float) lfoPmPos);
             pp.hardness = juce::jlimit (0.0f, 1.0f, pp.hardness + (float) lfoPmHard);
             pp.force    = juce::jlimit (0.0f, 1.0f, pp.force + (float) lfoPmForce);
-            pmBodyAmt = (up.pmod.body != nullptr) ? up.pmod.body->load (std::memory_order_relaxed) : 0.0f;
+            // En las mazas BODY controla el tubo resonador (dentro del motor), no la caja
+            pmBodyAmt = pm::isMallet (pp.model) ? 0.0f : pp.body;
 
             for (int u = 0; u < n; ++u)
                 if (rt.dt[u] > 0.0)

@@ -61,6 +61,13 @@ public:
             g.drawEllipse (top.getCentreX() - h * 2.4f, cy - h, h * 4.8f, h * 2.0f, 1.5f);
         else if (prm.model == pm::ModelPlate)
             g.drawRect (top.getCentreX() - h * 2.4f, cy - h, h * 4.8f, h * 2.0f, 1.5f);
+        else if (pm::isMallet (prm.model))
+        {
+            // lamina con su tubo resonador
+            g.drawRoundedRectangle (top.getX(), cy - h, top.getWidth(), h * 0.7f, 3.0f, 1.5f);
+            if (prm.model != pm::ModelGlockenspiel)
+                g.drawRect (top.getCentreX() - 9.0f, cy, 18.0f, h * 1.25f, 1.5f);
+        }
         else
         {
             juce::Path b;
@@ -80,13 +87,17 @@ public:
         g.setColour (accent.withAlpha (0.85f));
         const bool modal = prm.model >= pm::ModelBar;
 
-        for (int m = 0; m < pm::kNumModes; ++m)
+        const int count = pm::modeCount (prm.model);
+
+        for (int m = 0; m < count; ++m)
         {
             float ratio, amp;
             if (modal)
             {
                 ratio = pm::stretchedRatio (pm::modeRatios (prm.model)[m], prm.stiffness);
                 amp = pm::modeWeight (m, prm.position);
+                if (pm::isMallet (prm.model))
+                    amp *= pm::malletSpec (prm.model).amp[m];
             }
             else
             {

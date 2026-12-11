@@ -14,7 +14,7 @@ namespace diffrakt
         OscWT  = 1,
         OscFM  = 2,
         OscGRA = 3,
-        OscPM  = 4
+        OscPM  = 4   // modelado fisico
     };
 
     inline juce::StringArray getFilterModeNames()
@@ -23,7 +23,7 @@ namespace diffrakt
             "LP 12", "HP 12", "BP 12", "Notch",
             "LP 24", "HP 24", "Acid",
             "Comb +", "Comb -", "Formants AEIOU", "Phaser",
-            "Flanger", "DJ Filter", "Lo-Fi S&H"
+            "Flanger", "DJ Filter", "Lo-Fi S&H", "Resonator 5-Band"
         };
     }
 

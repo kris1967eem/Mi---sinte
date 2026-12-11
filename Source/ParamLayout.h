@@ -12,7 +12,7 @@
 #include "CompressorParameters.h"
 #include "FM/FMAlgorithm.h"
 #include "GranularParams.h"
-#include "PM/PMParams.h"
+#include "PMParams.h"
 #include "SynthVoice.h"
 
 namespace diffrakt_layout

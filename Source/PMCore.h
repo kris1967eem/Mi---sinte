@@ -20,7 +20,11 @@ inline constexpr int kNumModes  = 16;
 inline constexpr int kDispStages = 4;
 inline constexpr double kPi = 3.14159265358979323846;
 
-enum Model   { ModelString = 0, ModelTube, ModelBar, ModelMembrane, ModelPlate, ModelBell, kNumModels };
+enum Model   { ModelString = 0, ModelTube, ModelBar, ModelMembrane, ModelPlate, ModelBell,
+               ModelMarimba, ModelVibraphone, ModelXylophone, ModelGlockenspiel, kNumModels };
+
+// Mazas: laminas afinadas con tubo resonador (el glockenspiel apenas lo usa)
+inline bool isMallet (int model) noexcept { return model >= ModelMarimba && model < kNumModels; }
 enum Exciter { ExcPluck = 0, ExcStrike, ExcBow, ExcBlow, kNumExciters };
 
 struct Params
@@ -34,7 +38,39 @@ struct Params
     float decay     = 3.0f;    // segundos (T60)
     float damping   = 0.3f;    // 0..1  perdida de agudos
     float stiffness = 0.1f;    // 0..1  rigidez / inarmonicidad
+    float body      = 0.0f;    // 0..1  en las mazas: nivel del tubo resonador
 };
+
+// Datos de cada lamina afinada: frecuencia, amplitud y duracion relativas
+struct MalletSpec
+{
+    int count;
+    float ratio[6], amp[6], decay[6];
+    float sustain;   // multiplicador de la duracion general
+};
+
+inline const MalletSpec& malletSpec (int model) noexcept
+{
+    static const MalletSpec specs[4] =
+    {
+        // Marimba: lamina vaciada, parciales 1 : 4 : 10, madera (agudos muy cortos)
+        { 5, { 1.0f, 3.99f, 9.9f, 16.9f, 24.2f, 0.0f },  { 1.0f, 0.55f, 0.30f, 0.12f, 0.06f, 0.0f },
+             { 1.0f, 0.22f, 0.08f, 0.05f, 0.03f, 0.0f }, 0.8f },
+        // Vibrafono: aluminio, 1 : 4 : 10, resonancia larga
+        { 5, { 1.0f, 3.99f, 10.0f, 17.9f, 27.0f, 0.0f }, { 1.0f, 0.45f, 0.20f, 0.08f, 0.04f, 0.0f },
+             { 1.0f, 0.35f, 0.14f, 0.08f, 0.05f, 0.0f }, 2.2f },
+        // Xilofono: 1 : 3 (duodecima), seco y brillante
+        { 5, { 1.0f, 3.0f, 6.1f, 10.2f, 15.1f, 0.0f },   { 1.0f, 0.75f, 0.40f, 0.20f, 0.10f, 0.0f },
+             { 1.0f, 0.40f, 0.16f, 0.09f, 0.06f, 0.0f }, 0.3f },
+        // Glockenspiel: barra de acero libre
+        { 5, { 1.0f, 2.756f, 5.404f, 8.933f, 13.344f, 0.0f }, { 1.0f, 0.60f, 0.40f, 0.22f, 0.10f, 0.0f },
+             { 1.0f, 0.50f, 0.28f, 0.16f, 0.10f, 0.0f }, 1.6f }
+    };
+    const int i = model - ModelMarimba;
+    return specs[i < 0 ? 0 : (i > 3 ? 3 : i)];
+}
+
+inline int modeCount (int model) noexcept { return isMallet (model) ? malletSpec (model).count : kNumModes; }
 
 // Relaciones de frecuencia de los modos (respecto a la nota tocada)
 inline const float* modeRatios (int model) noexcept
@@ -51,6 +87,9 @@ inline const float* modeRatios (int model) noexcept
     static const float bell[kNumModes] =       // campana (hum, prima, tercera, quinta, nominal...)
         { 0.5f, 1.0f, 1.183f, 1.506f, 2.0f, 2.514f, 2.662f, 3.011f,
           4.166f, 5.433f, 6.796f, 8.215f, 9.68f, 11.18f, 12.70f, 14.25f };
+
+    if (isMallet (model))
+        return malletSpec (model).ratio;
 
     switch (model)
     {
@@ -141,6 +180,7 @@ public:
         lpState = dcX = dcY = excLp = 0.0f;
         for (int i = 0; i < kDispStages; ++i) apX[i] = apY[i] = 0.0f;
         for (int i = 0; i < kNumModes; ++i) re[i] = im[i] = 0.0f;
+        tubeRe = tubeIm = 0.0f;
         env = 0.0f;
         gate = 1.0f;
         age = 0;
@@ -189,7 +229,7 @@ public:
         if (model == ModelString || model == ModelTube)
             updateWaveguide (f0, t60, damping, std::clamp (p.stiffness, 0.0f, 1.0f), numSamples);
         else
-            updateModal (f0, t60, damping, std::clamp (p.stiffness, 0.0f, 1.0f));
+            updateModal (f0, t60, damping, std::clamp (p.stiffness, 0.0f, 1.0f), std::clamp (p.body, 0.0f, 1.0f));
 
         first = false;
     }
@@ -430,26 +470,33 @@ private:
     }
 
     // -------------------------------------------------------------- modal
-    void updateModal (float f0, float t60, float damping, float stiffness) noexcept
+    void updateModal (float f0, float t60, float damping, float stiffness, float body) noexcept
     {
         const float sr = (float) sampleRate;
         const float* ratios = modeRatios (model);
         activeModes = 0;
         float slowest = 0.999f;
+        const bool mallets = isMallet (model);
+        const int count = modeCount (model);
 
-        for (int m = 0; m < kNumModes; ++m)
+        // En las mazas las notas graves duran mas que las agudas
+        if (mallets)
+            t60 *= malletSpec (model).sustain * std::clamp (std::sqrt (262.0f / f0), 0.35f, 2.0f);
+
+        for (int m = 0; m < count; ++m)
         {
             const float ratio = stretchedRatio (ratios[m], stiffness);
             const float f = f0 * ratio;
             if (f >= 0.45f * sr) break;
 
-            const float t = t60 / (1.0f + 1.5f * damping * std::max (0.0f, ratio - 1.0f));
+            const float loss = (mallets ? 0.25f : 1.5f) * damping * std::max (0.0f, ratio - 1.0f);
+            const float t = t60 * (mallets ? malletSpec (model).decay[m] : 1.0f) / (1.0f + loss);
             const float r = std::pow (10.0f, -3.0f / (std::max (0.02f, t) * sr));
             const float w = 2.0f * (float) kPi * f / sr;
             cs[m] = r * std::cos (w);
             sn[m] = r * std::sin (w);
             radius[m] = r;
-            weight[m] = modeWeight (m, position);
+            weight[m] = modeWeight (m, position) * (mallets ? malletSpec (model).amp[m] : 1.0f);
             if (m == 0 || r > slowest) slowest = r;
             ++activeModes;
         }
@@ -457,12 +504,25 @@ private:
         // Los modos que quedan por encima de Nyquist se silencian
         for (int m = activeModes; m < kNumModes; ++m) re[m] = im[m] = 0.0f;
 
+        // Tubo resonador: afinado a la fundamental, aparece de forma progresiva
+        tubeAmt = mallets && model != ModelGlockenspiel ? body : 0.0f;
+        if (tubeAmt > 0.0f)
+        {
+            const float r = std::pow (10.0f, -3.0f / (0.35f * std::clamp (std::sqrt (262.0f / f0), 0.5f, 2.0f) * sr));
+            const float w = 2.0f * (float) kPi * f0 * stretchedRatio (1.0f, stiffness) / sr;
+            tubeCs = r * std::cos (w);
+            tubeSn = r * std::sin (w);
+            tubeIn = 1.0f - r;
+        }
+
         dcR = 1.0f - 2.0f * (float) kPi * std::min (20.0f, f0 * 0.4f) / sr;
         bowGain = std::clamp (400.0f * (1.0f - slowest), 0.008f, 0.25f);
         blowScale = std::sqrt (std::max (1.0e-6f, 1.0f - slowest * slowest));
         mallet = std::max (3.0f, sr * 0.006f * std::pow (0.03f, hard));
         outGain = exciter == ExcBow ? 0.9f : (exciter == ExcBlow ? 0.55f : 0.6f);
         if (model == ModelBar && exciter == ExcBow) outGain = 2.0f;
+        if (mallets)
+            outGain = exciter == ExcBow ? 1.0f : (exciter == ExcBlow ? 2.2f : 2.6f);
     }
 
     float processModal() noexcept
@@ -503,6 +563,15 @@ private:
             im[m] = std::abs (ni) < 1.0e-15f ? 0.0f : ni;
             sum += im[m] * weight[m];
         }
+
+        if (tubeAmt > 0.0f)
+        {
+            const float nr = tubeCs * tubeRe - tubeSn * tubeIm + sum * tubeIn;
+            const float ni = tubeSn * tubeRe + tubeCs * tubeIm;
+            tubeRe = std::abs (nr) < 1.0e-15f ? 0.0f : nr;
+            tubeIm = std::abs (ni) < 1.0e-15f ? 0.0f : ni;
+            sum += tubeRe * tubeAmt * 1.2f;
+        }
         return sum;
     }
 
@@ -519,6 +588,7 @@ private:
     float apCoef = 0.0f, apX[kDispStages] {}, apY[kDispStages] {};
     float dBridge = 10.0f, dNeck = 40.0f, stepBridge = 0.0f, stepNeck = 0.0f;
     float dcX = 0.0f, dcY = 0.0f, dcR = 0.995f, outGain = 1.0f, bowGain = 0.01f, mallet = 50.0f;
+    float tubeAmt = 0.0f, tubeRe = 0.0f, tubeIm = 0.0f, tubeCs = 0.0f, tubeSn = 0.0f, tubeIn = 0.0f;
     float re[kNumModes] {}, im[kNumModes] {}, cs[kNumModes] {}, sn[kNumModes] {};
     float radius[kNumModes] {}, weight[kNumModes] {};
 };
