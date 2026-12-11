@@ -2,6 +2,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <functional>
 #include <memory>
 #include "DiffraktParams.h"
@@ -11,6 +12,7 @@
 //   - Drag & Drop de WAV y MP3 (mono o estereo)
 //   - Marcadores arrastrables de Sample Start (S), Loop Start (L1) y Loop End (L2)
 //   - Barra superior integrada: FWD / BWD / P-P, LOOP, 1-SHOT
+//   - Rejilla de tiempo / beats cuando WARP esta activo
 //   - Cabezal de reproduccion en vivo
 class SamplerWaveDisplay final : public juce::Component,
                                  public juce::FileDragAndDropTarget,
@@ -32,6 +34,8 @@ public:
         lEndRaw    = apvts.getRawParameterValue ("smp_lend");
         dirRaw     = apvts.getRawParameterValue ("smp_dir");
         loopOnRaw  = apvts.getRawParameterValue ("smp_loop");
+        warpOnRaw  = apvts.getRawParameterValue ("smp_warp");
+        bpmSyncRaw = apvts.getRawParameterValue ("smp_sync");
 
         startParam  = apvts.getParameter ("smp_start");
         lStartParam = apvts.getParameter ("smp_lstart");
@@ -89,12 +93,13 @@ public:
         g.setColour (dragHover ? juce::Colour (0xff36d8e6) : juce::Colour (0xff2b466b));
         g.drawRoundedRectangle (bounds, 6.0f, dragHover ? 2.2f : 1.1f);
 
-        const auto data = getSamplerData ? getSamplerData() : nullptr;
-        const bool isOn = (onRaw != nullptr) && (onRaw->load (std::memory_order_relaxed) > 0.5f);
-        const float s01 = (startRaw != nullptr)  ? startRaw->load() : 0.0f;
-        const float ls  = (lStartRaw != nullptr) ? lStartRaw->load() : 0.0f;
-        const float le  = (lEndRaw != nullptr)   ? lEndRaw->load() : 1.0f;
-        const bool loop = (loopOnRaw != nullptr) && (loopOnRaw->load() > 0.5f);
+        const auto data    = getSamplerData ? getSamplerData() : nullptr;
+        const bool isOn    = (onRaw != nullptr) && (onRaw->load (std::memory_order_relaxed) > 0.5f);
+        const float s01    = (startRaw != nullptr)  ? startRaw->load() : 0.0f;
+        const float ls     = (lStartRaw != nullptr) ? lStartRaw->load() : 0.0f;
+        const float le     = (lEndRaw != nullptr)   ? lEndRaw->load() : 1.0f;
+        const bool loop    = (loopOnRaw != nullptr) && (loopOnRaw->load() > 0.5f);
+        const bool warpOn  = (warpOnRaw != nullptr) && (warpOnRaw->load (std::memory_order_relaxed) > 0.5f);
 
         // Nombre del sample arriba a la izquierda dentro del visor
         g.setColour (juce::Colours::white.withAlpha (data != nullptr ? 0.85f : 0.45f));
@@ -121,6 +126,60 @@ public:
                 const float lx1 = waveArea.getX() + le * waveArea.getWidth();
                 g.setColour (juce::Colour (0xff36d8e6).withAlpha (0.12f));
                 g.fillRect (lx0, waveArea.getY(), std::max (2.0f, lx1 - lx0), waveArea.getHeight());
+            }
+
+            // Rejilla de tiempo / beats cuando WARP esta activado
+            if (warpOn)
+            {
+                const double lenSec = (data->lengthSec > 0.0)
+                                        ? data->lengthSec
+                                        : ((double) data->numSamples / std::max (1.0, data->sampleRate));
+
+                g.setFont (juce::Font (juce::FontOptions (8.0f, juce::Font::bold)));
+
+                if (data->detectedBeats >= 2)
+                {
+                    const int totalBeats = data->detectedBeats;
+                    const int step = (totalBeats > 32) ? 4 : ((totalBeats > 16) ? 2 : 1);
+
+                    for (int b = 0; b <= totalBeats; ++b)
+                    {
+                        const float gx = waveArea.getX() + ((float) b / (float) totalBeats) * waveArea.getWidth();
+                        const bool isBar = (b % 4 == 0);
+                        g.setColour (juce::Colour (0xff36d8e6).withAlpha (isBar ? 0.34f : 0.14f));
+                        g.drawVerticalLine (juce::roundToInt (gx), waveArea.getY(), waveArea.getBottom());
+
+                        if (b > 0 && b < totalBeats && (b % step == 0))
+                        {
+                            g.setColour (juce::Colour (0xff36d8e6).withAlpha (isBar ? 0.85f : 0.55f));
+                            g.drawText (juce::String (b + 1), juce::roundToInt (gx + 2.0f),
+                                        juce::roundToInt (waveArea.getY() + 1.0f), 20, 10, juce::Justification::left);
+                        }
+                    }
+                }
+                else
+                {
+                    static constexpr double kSteps[] = { 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0 };
+                    double dt = 1.0;
+                    for (double cand : kSteps)
+                    {
+                        dt = cand;
+                        if (lenSec / cand <= 12.0)
+                            break;
+                    }
+
+                    for (double t = dt; t < lenSec - dt * 0.15; t += dt)
+                    {
+                        const float gx = waveArea.getX() + (float) (t / lenSec) * waveArea.getWidth();
+                        g.setColour (juce::Colour (0xff36d8e6).withAlpha (0.20f));
+                        g.drawVerticalLine (juce::roundToInt (gx), waveArea.getY(), waveArea.getBottom());
+
+                        g.setColour (juce::Colour (0xff36d8e6).withAlpha (0.65f));
+                        const juce::String lbl = (dt < 1.0) ? (juce::String (t, 2) + "s") : (juce::String (t, 1) + "s");
+                        g.drawText (lbl, juce::roundToInt (gx + 2.0f),
+                                    juce::roundToInt (waveArea.getY() + 1.0f), 32, 10, juce::Justification::left);
+                    }
+                }
             }
 
             // Forma de onda desde picos precalculados
@@ -296,10 +355,12 @@ private:
         const float le = (lEndRaw != nullptr) ? lEndRaw->load() : 1.0f;
         const bool lo  = (loopOnRaw != nullptr) && (loopOnRaw->load() > 0.5f);
         const bool on  = (onRaw != nullptr) && (onRaw->load (std::memory_order_relaxed) > 0.5f);
+        const bool wp  = (warpOnRaw != nullptr) && (warpOnRaw->load (std::memory_order_relaxed) > 0.5f);
+        const bool sy  = (bpmSyncRaw != nullptr) && (bpmSyncRaw->load (std::memory_order_relaxed) > 0.5f);
         const auto* dp = getSamplerData ? getSamplerData().get() : nullptr;
 
         if (std::abs (ph - lastPh) > 0.002f || s != lastS || ls != lastLs || le != lastLe
-            || lo != lastLoop || on != lastOn || dp != lastDataPtr)
+            || lo != lastLoop || on != lastOn || wp != lastWarp || sy != lastSync || dp != lastDataPtr)
         {
             lastPh = ph;
             lastS = s;
@@ -307,6 +368,8 @@ private:
             lastLe = le;
             lastLoop = lo;
             lastOn = on;
+            lastWarp = wp;
+            lastSync = sy;
             lastDataPtr = dp;
             repaint();
         }
@@ -328,6 +391,8 @@ private:
     std::atomic<float>* lEndRaw = nullptr;
     std::atomic<float>* dirRaw = nullptr;
     std::atomic<float>* loopOnRaw = nullptr;
+    std::atomic<float>* warpOnRaw = nullptr;
+    std::atomic<float>* bpmSyncRaw = nullptr;
 
     juce::RangedAudioParameter* startParam = nullptr;
     juce::RangedAudioParameter* lStartParam = nullptr;
@@ -339,6 +404,6 @@ private:
 
     int lastDir = -1;
     float lastPh = -1.0f, lastS = -1.0f, lastLs = -1.0f, lastLe = -1.0f;
-    bool lastLoop = false, lastOn = false;
+    bool lastLoop = false, lastOn = false, lastWarp = false, lastSync = false;
     const SamplerData* lastDataPtr = nullptr;
 };
