@@ -168,11 +168,6 @@ namespace diffrakt_layout
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_frelease", 1 },  "Sampler F Release", timeRange (15.0f), 0.3f));
 
         // 5. LFOs
-        const StringArray lfoSyncChoices {
-            "Free",
-            "8/1", "4/1", "2/1", "1/1", "1/2", "1/4", "1/8", "1/16", "1/32",
-            "8/1T", "4/1T", "2/1T", "1/1T", "1/2T", "1/4T", "1/8T", "1/16T", "1/32T"
-        };
         const StringArray lfoDestChoices {
             "Off", "Pitch", "Cutoff", "Reso", "Volume", "Detune", "PW", "Sync",
             "Rate 1", "Rate 2", "Rate 3", "Rate 4",
@@ -183,7 +178,7 @@ namespace diffrakt_layout
             String n (i);
             layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "lfo" + n + "wave", 1 }, "LFO" + n + " Wave", StringArray { "Sin", "Tri", "Saw", "Sqr", "S&H", "Custom" }, 0));
             layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "lfo" + n + "rate", 1 }, "LFO" + n + " Rate", NormalisableRange<float> (0.01f, 20.0f, 0.0f, 0.3f), 2.0f));
-            layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "lfo" + n + "sync", 1 }, "LFO" + n + " Sync", lfoSyncChoices, 0));
+            layout.add (std::make_unique<AudioParameterBool>   (ParameterID { "lfo" + n + "sync", 1 }, "LFO" + n + " Sync", false));
             layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "lfo" + n + "amt", 1 },  "LFO" + n + " Amt", NormalisableRange<float> (-1.0f, 1.0f), 0.0f));
             layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "lfo" + n + "dest", 1 }, "LFO" + n + " Dest", lfoDestChoices, 0));
             layout.add (std::make_unique<AudioParameterBool>   (ParameterID { "lfo" + n + "retrig", 1 }, "LFO" + n + " Retrig", false));
