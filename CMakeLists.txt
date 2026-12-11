@@ -13,6 +13,21 @@ FetchContent_Declare(
     GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(JUCE)
 
+FetchContent_Declare(
+    signalsmith-linear
+    GIT_REPOSITORY https://github.com/Signalsmith-Audio/linear.git
+    GIT_TAG main
+    GIT_SHALLOW TRUE
+    SOURCE_DIR "${CMAKE_BINARY_DIR}/_deps/signalsmith-inc/signalsmith-linear")
+FetchContent_MakeAvailable(signalsmith-linear)
+
+FetchContent_Declare(
+    signalsmith-stretch
+    GIT_REPOSITORY https://github.com/Signalsmith-Audio/signalsmith-stretch.git
+    GIT_TAG main
+    GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(signalsmith-stretch)
+
 juce_add_plugin(MiSinte
     COMPANY_NAME "Emilio"
     PRODUCT_NAME "MiSinte"
@@ -59,6 +74,10 @@ target_link_libraries(MiSinte
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags)
+
+target_include_directories(MiSinte SYSTEM PRIVATE
+    ${signalsmith-stretch_SOURCE_DIR}
+    "${CMAKE_BINARY_DIR}/_deps/signalsmith-inc")
 
 add_executable(WavetableTest
     Source/Wavetable/Test/main.cpp
