@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -17,14 +18,26 @@ constexpr int kNumLfos = 4;
 constexpr int kLfoControlRate = 16;
 constexpr int kMaxGlobalSteps = 2048;
 
-inline constexpr int kNumLfoSyncs = 19;
-inline constexpr double kLfoBeats[kNumLfoSyncs] =
+inline constexpr int kNumLfoSyncDivs = 18;
+inline constexpr const char* kLfoSyncNames[kNumLfoSyncDivs] =
 {
-    1.0,
-    32.0, 16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 0.25, 0.125,
-    64.0 / 3.0, 32.0 / 3.0, 16.0 / 3.0, 8.0 / 3.0, 4.0 / 3.0,
-    2.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0, 1.0 / 12.0
+    "8/1", "8/1T", "4/1", "4/1T", "2/1", "2/1T",
+    "1/1", "1/1T", "1/2", "1/2T", "1/4", "1/4T",
+    "1/8", "1/8T", "1/16", "1/16T", "1/32", "1/32T"
 };
+inline constexpr double kLfoSyncBeats[kNumLfoSyncDivs] =
+{
+    32.0, 64.0 / 3.0, 16.0, 32.0 / 3.0, 8.0, 16.0 / 3.0,
+    4.0,  8.0 / 3.0,  2.0,  4.0 / 3.0,  1.0, 2.0 / 3.0,
+    0.5,  1.0 / 3.0,  0.25, 1.0 / 6.0,  0.125, 1.0 / 12.0
+};
+
+inline int lfoSyncIndexFromRate (double rateHz) noexcept
+{
+    const double norm = std::pow (std::clamp ((rateHz - 0.01) / (20.0 - 0.01), 0.0, 1.0), 0.3);
+    return std::clamp (static_cast<int> (std::lround (norm * static_cast<double> (kNumLfoSyncDivs - 1))),
+                       0, kNumLfoSyncDivs - 1);
+}
 
 inline constexpr int kLfoDestFirstRate = 8;
 
@@ -170,14 +183,14 @@ struct GlobalLfoBank
         const double hostBpm = (double) params.bpm->load();
         const double bpm = hostBpm > 1.0 ? hostBpm : 120.0;
 
-        struct Cfg { bool global; bool retrig; int wave, sync, dest; double rate, amt, startPhase; };
+        struct Cfg { bool global; bool retrig; bool sync; int wave, dest; double rate, amt, startPhase; };
         Cfg cfg[kNumLfos];
         for (int l = 0; l < kNumLfos; ++l)
         {
             cfg[l].global     = params.lfoPoly[l]->load() < 0.5f;
             cfg[l].retrig     = params.lfoRetrig[l]->load() > 0.5f;
+            cfg[l].sync       = params.lfoSync[l]->load() > 0.5f;
             cfg[l].wave       = (int) params.lfoWave[l]->load();
-            cfg[l].sync       = juce::jlimit (0, kNumLfoSyncs - 1, (int) params.lfoSync[l]->load());
             cfg[l].dest       = (int) params.lfoDest[l]->load();
             cfg[l].rate       = (double) params.lfoRate[l]->load();
             cfg[l].amt        = (double) params.lfoAmt[l]->load();
@@ -212,8 +225,8 @@ struct GlobalLfoBank
                 values[l][(size_t) s] = (float) v;
 
                 double hz = c.rate;
-                if (c.sync > 0)
-                    hz = (bpm / 60.0) / kLfoBeats[c.sync];
+                if (c.sync)
+                    hz = (bpm / 60.0) / kLfoSyncBeats[lfoSyncIndexFromRate (c.rate)];
                 hz *= std::exp2 (rateOct[l]);
 
                 phase[l] += hz * dtSec;
@@ -613,7 +626,7 @@ public:
         {
             auto& c = lfo[l];
             c.wave = (int) params.lfoWave[l]->load();
-            c.sync = juce::jlimit (0, kNumLfoSyncs - 1, (int) params.lfoSync[l]->load());
+            c.sync = params.lfoSync[l]->load() > 0.5f;
             c.dest = (int) params.lfoDest[l]->load();
             c.rate = (double) params.lfoRate[l]->load();
             c.amt  = (double) params.lfoAmt[l]->load();
@@ -825,8 +838,8 @@ private:
             if (c.poly)
             {
                 double hz = c.rate;
-                if (c.sync > 0)
-                    hz = (bpm / 60.0) / kLfoBeats[c.sync];
+                if (c.sync)
+                    hz = (bpm / 60.0) / kLfoSyncBeats[lfoSyncIndexFromRate (c.rate)];
                 hz *= std::exp2 (lfoRateOct[l]);
 
                 lfoPhase[l] += hz * (double) spanSamples / sr;
@@ -1230,9 +1243,9 @@ private:
 
     struct LfoCfg
     {
-        int wave = 0, sync = 0, dest = 0;
+        int wave = 0, dest = 0;
         double rate = 1.0, amt = 0.0, fade = 0.0;
-        bool poly = true;
+        bool sync = false, poly = true;
     };
 
     VoiceParams params;
