@@ -9,6 +9,7 @@
 #include <vector>
 #include "CreativeFilter.h"
 #include "FilterResponseDisplay.h"
+#include "signalsmith-stretch.h"
 
 namespace ns_dsp
 {
@@ -391,6 +392,11 @@ struct SamplerData
     double sampleRate = 44100.0;
     juce::String name;
 
+    // Analisis de tempo y duracion para el modo WARP y la rejilla visual
+    float detectedBpm = 0.0f;
+    int detectedBeats = 0;
+    double lengthSec = 0.0;
+
     std::array<float, kPeakBuckets> peaksMin {};
     std::array<float, kPeakBuckets> peaksMax {};
 };
@@ -422,6 +428,7 @@ public:
         data->sampleRate = reader->sampleRate > 0.0 ? reader->sampleRate : 44100.0;
         data->numChannels = ch;
         data->numSamples = len;
+        data->lengthSec = (double) len / data->sampleRate;
 
         data->ch0.assign (buf.getReadPointer (0), buf.getReadPointer (0) + len);
         if (ch > 1)
@@ -465,6 +472,12 @@ struct SamplerParams
     std::atomic<float>* loopOn    = nullptr;
     std::atomic<float>* oneShot   = nullptr;
 
+    std::atomic<float>* warpOn    = nullptr;
+    std::atomic<float>* warpMode  = nullptr;
+    std::atomic<float>* formants  = nullptr;
+    std::atomic<float>* bpmSync   = nullptr;
+    std::atomic<float>* hostBpm   = nullptr;
+
     std::atomic<float>* ftype     = nullptr;
     std::atomic<float>* cutoff    = nullptr;
     std::atomic<float>* resonance = nullptr;
@@ -498,6 +511,7 @@ public:
             ampEnv.setSampleRate (sr);
             filtEnv.setSampleRate (sr);
             filter.prepare (sr);
+            prepareWarpBuffers (sr);
         }
     }
 
@@ -526,20 +540,44 @@ public:
         const double lEnd01   = (p.loopEnd != nullptr)   ? (double) p.loopEnd->load() : 1.0;
         const int dir         = (p.dirMode != nullptr)   ? (int) p.dirMode->load() : 0;
         const bool isLoop     = (p.loopOn != nullptr)    && (p.loopOn->load() > 0.5f);
+        const bool oneShot    = (p.oneShot != nullptr)   && (p.oneShot->load() > 0.5f);
 
         const double maxIdx = (double) (data->numSamples - 1);
-        const double sIdx = std::clamp (start01, 0.0, 0.98) * maxIdx;
-        const double eIdx = isLoop ? (std::clamp (std::max (lEnd01, lStart01 + 0.01), 0.01, 1.0) * maxIdx) : maxIdx;
+        const double sIdx   = std::clamp (start01, 0.0, 0.98) * maxIdx;
+        double lStart       = std::clamp (lStart01, 0.0, 0.98) * maxIdx;
+        double lEnd         = std::clamp (lEnd01, 0.02, 1.0) * maxIdx;
+        if (lEnd < lStart + 64.0)
+            lEnd = std::min (maxIdx, lStart + 64.0);
 
         if (dir == 1)
         {
-            pos = eIdx;
+            pos = isLoop ? lEnd : maxIdx;
             movingForward = false;
         }
         else
         {
             pos = sIdx;
             movingForward = true;
+        }
+
+        const bool warpActive = (p.warpOn != nullptr) && (p.warpOn->load (std::memory_order_relaxed) > 0.5f);
+        const int warpMode    = (p.warpMode != nullptr) ? (int) p.warpMode->load (std::memory_order_relaxed) : 2;
+        wasWarpActive = warpActive;
+        lastWarpMode = warpMode;
+        stretchInputEnded = false;
+        stretchTailRemaining = 0;
+
+        if (warpActive)
+        {
+            if (warpMode == 2)
+            {
+                const double speedRate = computeWarpSpeedRate (p);
+                primeProStretch (speedRate, dir, sIdx, lStart, lEnd, maxIdx, isLoop, oneShot);
+            }
+            else
+            {
+                resetWsolaState();
+            }
         }
     }
 
@@ -566,6 +604,9 @@ public:
     void reset()
     {
         active = false;
+        wasWarpActive = false;
+        stretchInputEnded = false;
+        stretchTailRemaining = 0;
         ampEnv.reset();
         filtEnv.reset();
         filter.reset();
@@ -615,113 +656,129 @@ public:
         if (lEnd < lStart + 64.0)
             lEnd = std::min (maxIdx, lStart + 64.0);
 
-        const double semis = ((double) baseNote - 60.0) + oct * 12.0 + semi + fine / 100.0;
-        const double inc = std::exp2 (semis / 12.0) * (data->sampleRate / hostSr);
+        const double semis = std::clamp (((double) baseNote - 60.0) + oct * 12.0 + semi + fine / 100.0, -48.0, 48.0);
+        const bool warpActive = (p.warpOn != nullptr) && (p.warpOn->load (std::memory_order_relaxed) > 0.5f);
+        const int warpMode    = (p.warpMode != nullptr) ? std::clamp ((int) p.warpMode->load (std::memory_order_relaxed), 0, 2) : 2;
 
         const float* src0 = data->ch0.data();
         const float* src1 = (data->numChannels > 1) ? data->ch1.data() : src0;
         float* outL = out.getWritePointer (0);
         float* outR = (out.getNumChannels() > 1) ? out.getWritePointer (1) : nullptr;
 
-        for (int i = 0; i < chunk; ++i)
+        if (! warpActive)
         {
-            const float env  = ampEnv.getNextSample();
-            const float fenv = filtEnv.getNextSample();
-            if (! ampEnv.isActive())
-            {
-                reset();
-                break;
-            }
+            wasWarpActive = false;
+            const double inc = std::exp2 (semis / 12.0) * (data->sampleRate / hostSr);
 
-            if (i == 0)
+            for (int i = 0; i < chunk; ++i)
             {
-                const double mod = std::pow (2.0, envAmt * 7.0 * (double) fenv);
-                const double keyOctaves = (((double) baseNote - 60.0) / 12.0) * keyTrack;
-                const double fc = std::clamp (cutBase * mod * std::exp2 (keyOctaves), 20.0, 0.45 * hostSr);
-                filter.setParams (ftype, fc, reso);
-
-                if (publishDisplays && p.dispFilter != nullptr)
+                const float env  = ampEnv.getNextSample();
+                const float fenv = filtEnv.getNextSample();
+                if (! ampEnv.isActive())
                 {
-                    p.dispFilter->cutoff.store ((float) fc, std::memory_order_relaxed);
-                    p.dispFilter->reso.store ((float) reso, std::memory_order_relaxed);
-                    p.dispFilter->writes.fetch_add (1, std::memory_order_relaxed);
+                    reset();
+                    break;
                 }
-            }
 
-            const int i0 = std::clamp ((int) pos, 0, data->numSamples - 1);
-            const int i1 = std::min (i0 + 1, data->numSamples - 1);
-            const float fr = (float) (pos - (double) i0);
+                if (i == 0)
+                    updateFilterAndDisplay (ftype, cutBase, reso, envAmt, keyTrack, fenv, publishDisplays, p.dispFilter);
 
-            const float sL = src0[i0] + (src0[i1] - src0[i0]) * fr;
-            const float sR = src1[i0] + (src1[i1] - src1[i0]) * fr;
+                const int i0 = std::clamp ((int) pos, 0, data->numSamples - 1);
+                const int i1 = std::min (i0 + 1, data->numSamples - 1);
+                const float fr = (float) (pos - (double) i0);
 
-            float fL = 0.0f, fR = 0.0f;
-            filter.processStereo ((double) sL, (double) sR, fL, fR);
+                const float sL = src0[i0] + (src0[i1] - src0[i0]) * fr;
+                const float sR = src1[i0] + (src1[i1] - src1[i0]) * fr;
 
-            const float g = env * velGain * vol;
-            outL[startPos + i] += fL * g;
-            if (outR != nullptr)
-                outR[startPos + i] += fR * g;
+                float fL = 0.0f, fR = 0.0f;
+                filter.processStereo ((double) sL, (double) sR, fL, fR);
 
-            if (dir == 1)
-            {
-                pos -= inc;
-                if (loopOn && ! oneShot)
-                {
-                    if (pos < lStart)
-                        pos = lEnd - std::fmod (lStart - pos, std::max (1.0, lEnd - lStart));
-                }
-                else if (pos <= sIdx)
+                const float g = env * velGain * vol;
+                outL[startPos + i] += fL * g;
+                if (outR != nullptr)
+                    outR[startPos + i] += fR * g;
+
+                if (stepSamplePos (pos, inc, movingForward, dir, loopOn, oneShot, sIdx, lStart, lEnd, maxIdx))
                 {
                     reset();
                     break;
                 }
             }
-            else if (dir == 2)
-            {
-                const double boundMin = (loopOn && ! oneShot) ? lStart : sIdx;
-                const double boundMax = (loopOn && ! oneShot) ? lEnd   : maxIdx;
+        }
+        else
+        {
+            if (preparedSr != hostSr)
+                prepareWarpBuffers (hostSr);
 
-                if (movingForward)
+            const double speedRate = computeWarpSpeedRate (p);
+
+            if (! wasWarpActive || lastWarpMode != warpMode)
+            {
+                wasWarpActive = true;
+                lastWarpMode = warpMode;
+                stretchInputEnded = false;
+                stretchTailRemaining = 0;
+
+                if (warpMode == 2)
+                    primeProStretch (speedRate, dir, sIdx, lStart, lEnd, maxIdx, loopOn, oneShot);
+                else
+                    resetWsolaState();
+            }
+
+            const double formAmt = (p.formants != nullptr)
+                                       ? std::clamp ((double) p.formants->load (std::memory_order_relaxed), 0.0, 1.0)
+                                       : 1.0;
+
+            int offset = 0;
+            while (offset < chunk && isActive())
+            {
+                const int sub = std::min (chunk - offset, kMaxWarpOut);
+                bool finishedAfterChunk = false;
+                int produced = sub;
+
+                if (warpMode == 2)
                 {
-                    pos += inc;
-                    if (pos >= boundMax)
-                    {
-                        pos = boundMax - (pos - boundMax);
-                        movingForward = false;
-                    }
+                    produced = renderProSubChunk (sub, speedRate, semis, formAmt,
+                                                  dir, loopOn, oneShot, sIdx, lStart, lEnd, maxIdx,
+                                                  src0, src1, finishedAfterChunk);
                 }
                 else
                 {
-                    pos -= inc;
-                    if (pos <= boundMin)
-                    {
-                        if (loopOn && ! oneShot)
-                        {
-                            pos = boundMin + (boundMin - pos);
-                            movingForward = true;
-                        }
-                        else
-                        {
-                            reset();
-                            break;
-                        }
-                    }
+                    const double pitchRatio = std::exp2 (semis / 12.0);
+                    produced = renderWsolaSubChunk (sub, warpMode, speedRate, pitchRatio,
+                                                    dir, loopOn, oneShot, sIdx, lStart, lEnd, maxIdx,
+                                                    src0, src1, finishedAfterChunk);
                 }
-            }
-            else
-            {
-                pos += inc;
-                if (loopOn && ! oneShot)
+
+                for (int i = 0; i < produced; ++i)
                 {
-                    if (pos >= lEnd)
-                        pos = lStart + std::fmod (pos - lStart, std::max (1.0, lEnd - lStart));
+                    const float env  = ampEnv.getNextSample();
+                    const float fenv = filtEnv.getNextSample();
+                    if (! ampEnv.isActive())
+                    {
+                        reset();
+                        break;
+                    }
+
+                    if (offset == 0 && i == 0)
+                        updateFilterAndDisplay (ftype, cutBase, reso, envAmt, keyTrack, fenv, publishDisplays, p.dispFilter);
+
+                    float fL = 0.0f, fR = 0.0f;
+                    filter.processStereo ((double) outBufL[(size_t) i], (double) outBufR[(size_t) i], fL, fR);
+
+                    const float g = env * velGain * vol;
+                    outL[startPos + offset + i] += fL * g;
+                    if (outR != nullptr)
+                        outR[startPos + offset + i] += fR * g;
                 }
-                else if (pos >= maxIdx)
+
+                if (finishedAfterChunk)
                 {
                     reset();
                     break;
                 }
+
+                offset += sub;
             }
         }
 
@@ -730,8 +787,353 @@ public:
     }
 
 private:
+    static constexpr int kMaxWarpOut = 256;
+    static constexpr int kMaxWarpIn  = 2048;
+
+    void prepareWarpBuffers (double sr)
+    {
+        preparedSr = sr;
+        stretch.presetCheaper (2, static_cast<float> (sr));
+        stretchInLatency = stretch.inputLatency();
+
+        inBufL.assign (kMaxWarpIn, 0.0f);
+        inBufR.assign (kMaxWarpIn, 0.0f);
+        outBufL.assign (kMaxWarpOut, 0.0f);
+        outBufR.assign (kMaxWarpOut, 0.0f);
+
+        const int maxSeek = std::max (8192, stretch.outputSeekLength (4.0f) + 256);
+        seekBufL.assign ((size_t) maxSeek, 0.0f);
+        seekBufR.assign ((size_t) maxSeek, 0.0f);
+    }
+
+    double computeWarpSpeedRate (const SamplerParams& p) const noexcept
+    {
+        double tempoRatio = 1.0;
+        const bool syncOn = (p.bpmSync != nullptr) && (p.bpmSync->load (std::memory_order_relaxed) > 0.5f);
+        if (syncOn && data != nullptr && data->detectedBpm > 1.0f && p.hostBpm != nullptr)
+        {
+            const double dawBpm = std::clamp ((double) p.hostBpm->load (std::memory_order_relaxed), 20.0, 300.0);
+            tempoRatio = dawBpm / (double) data->detectedBpm;
+        }
+        return std::clamp (tempoRatio * (data->sampleRate / hostSr), 0.05, 4.0);
+    }
+
+    void updateFilterAndDisplay (int ftype, double cutBase, double reso, double envAmt, double keyTrack,
+                                 float fenv, bool publishDisplays, FilterDisplayState* dispFilter) noexcept
+    {
+        const double mod = std::pow (2.0, envAmt * 7.0 * (double) fenv);
+        const double keyOctaves = (((double) baseNote - 60.0) / 12.0) * keyTrack;
+        const double fc = std::clamp (cutBase * mod * std::exp2 (keyOctaves), 20.0, 0.45 * hostSr);
+        filter.setParams (ftype, fc, reso);
+
+        if (publishDisplays && dispFilter != nullptr)
+        {
+            dispFilter->cutoff.store ((float) fc, std::memory_order_relaxed);
+            dispFilter->reso.store ((float) reso, std::memory_order_relaxed);
+            dispFilter->writes.fetch_add (1, std::memory_order_relaxed);
+        }
+    }
+
+    static bool stepSamplePos (double& p, double step, bool& fwd, int dir, bool loopOn, bool oneShot,
+                               double sIdx, double lStart, double lEnd, double maxIdx) noexcept
+    {
+        if (dir == 1)
+        {
+            p -= step;
+            if (loopOn && ! oneShot)
+            {
+                if (p < lStart)
+                    p = lEnd - std::fmod (lStart - p, std::max (1.0, lEnd - lStart));
+            }
+            else if (p <= sIdx)
+            {
+                return true;
+            }
+        }
+        else if (dir == 2)
+        {
+            const double boundMin = (loopOn && ! oneShot) ? lStart : sIdx;
+            const double boundMax = (loopOn && ! oneShot) ? lEnd   : maxIdx;
+
+            if (fwd)
+            {
+                p += step;
+                if (p >= boundMax)
+                {
+                    p = boundMax - (p - boundMax);
+                    fwd = false;
+                }
+            }
+            else
+            {
+                p -= step;
+                if (p <= boundMin)
+                {
+                    if (loopOn && ! oneShot)
+                    {
+                        p = boundMin + (boundMin - p);
+                        fwd = true;
+                    }
+                    else
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        else
+        {
+            p += step;
+            if (loopOn && ! oneShot)
+            {
+                if (p >= lEnd)
+                    p = lStart + std::fmod (p - lStart, std::max (1.0, lEnd - lStart));
+            }
+            else if (p >= maxIdx)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    inline void readInterpolated (double idx, const float* src0, const float* src1, float& outL, float& outR) const noexcept
+    {
+        const int i0 = std::clamp ((int) idx, 0, data->numSamples - 1);
+        const int i1 = std::min (i0 + 1, data->numSamples - 1);
+        const float fr = (float) std::clamp (idx - (double) i0, 0.0, 1.0);
+        outL = src0[i0] + (src0[i1] - src0[i0]) * fr;
+        outR = src1[i0] + (src1[i1] - src1[i0]) * fr;
+    }
+
+    void resetWsolaState() noexcept
+    {
+        grainPhase = 0.0;
+        grainReadA = pos;
+        grainReadB = pos;
+    }
+
+    double wrapGrainCursor (double idx, double sIdx, double lStart, double lEnd, double maxIdx,
+                            int dir, bool loopOn, bool oneShot) const noexcept
+    {
+        if (loopOn && ! oneShot)
+        {
+            const double span = std::max (1.0, lEnd - lStart);
+            while (idx >= lEnd)   idx -= span;
+            while (idx < lStart)  idx += span;
+            return idx;
+        }
+        const double minB = (dir == 1 || dir == 2) ? sIdx : 0.0;
+        return std::clamp (idx, minB, maxIdx);
+    }
+
+    double findBestWsolaOffset (double anchorPos, double otherPos,
+                                const float* src0, const float* src1,
+                                double sIdx, double lStart, double lEnd, double maxIdx,
+                                int dir, bool loopOn, bool oneShot) const noexcept
+    {
+        if (data->numSamples < 256)
+            return anchorPos;
+
+        const double minB = (loopOn && ! oneShot) ? lStart : ((dir == 1 || dir == 2) ? sIdx : 0.0);
+        const double maxB = (loopOn && ! oneShot) ? lEnd   : maxIdx;
+        if (maxB - minB < 128.0)
+            return anchorPos;
+
+        const int anchorI = std::clamp ((int) anchorPos, 0, data->numSamples - 1);
+        const int otherI  = std::clamp ((int) otherPos, 0, data->numSamples - 1);
+        const bool stereo = (data->numChannels > 1);
+
+        int bestDelta = 0;
+        float bestCorr = -1.0e30f;
+
+        for (int delta = -48; delta <= 48; delta += 4)
+        {
+            const int baseA = anchorI + delta;
+            if (baseA < (int) minB || baseA + 20 >= (int) maxB || otherI + 20 >= data->numSamples)
+                continue;
+
+            float corr = 0.0f;
+            for (int k = 0; k <= 20; k += 4)
+            {
+                float a = src0[baseA + k];
+                float b = src0[otherI + k];
+                if (stereo)
+                {
+                    a = 0.5f * (a + src1[baseA + k]);
+                    b = 0.5f * (b + src1[otherI + k]);
+                }
+                corr += a * b;
+            }
+            if (corr > bestCorr)
+            {
+                bestCorr = corr;
+                bestDelta = delta;
+            }
+        }
+
+        return std::clamp (anchorPos + (double) bestDelta, minB, maxB);
+    }
+
+    int renderWsolaSubChunk (int sub, int warpMode, double speedRate, double pitchRatio,
+                            int dir, bool loopOn, bool oneShot,
+                            double sIdx, double lStart, double lEnd, double maxIdx,
+                            const float* src0, const float* src1, bool& finishedAfterChunk) noexcept
+    {
+        const double grainMs = (warpMode == 0) ? 24.0 : 56.0;
+        const double grainLen = std::max (64.0, hostSr * (grainMs / 1000.0));
+        const double phaseInc = 1.0 / grainLen;
+        const double pitchStep = speedRate * pitchRatio;
+        const bool useCorrelation = (warpMode == 1);
+
+        finishedAfterChunk = false;
+
+        for (int i = 0; i < sub; ++i)
+        {
+            const float pA = (float) grainPhase;
+            const float pB = (pA >= 0.5f) ? (pA - 0.5f) : (pA + 0.5f);
+            const float wA = 0.5f * (1.0f - std::cos (6.28318530718f * pA));
+            const float wB = 0.5f * (1.0f - std::cos (6.28318530718f * pB));
+
+            float aL = 0.0f, aR = 0.0f, bL = 0.0f, bR = 0.0f;
+            readInterpolated (grainReadA, src0, src1, aL, aR);
+            readInterpolated (grainReadB, src0, src1, bL, bR);
+
+            outBufL[(size_t) i] = aL * wA + bL * wB;
+            outBufR[(size_t) i] = aR * wA + bR * wB;
+
+            const double dirSign = (dir == 1 || (dir == 2 && ! movingForward)) ? -1.0 : 1.0;
+            grainReadA = wrapGrainCursor (grainReadA + dirSign * pitchStep, sIdx, lStart, lEnd, maxIdx, dir, loopOn, oneShot);
+            grainReadB = wrapGrainCursor (grainReadB + dirSign * pitchStep, sIdx, lStart, lEnd, maxIdx, dir, loopOn, oneShot);
+
+            if (stepSamplePos (pos, speedRate, movingForward, dir, loopOn, oneShot, sIdx, lStart, lEnd, maxIdx))
+            {
+                finishedAfterChunk = true;
+                return i + 1;
+            }
+
+            const double prevPh = grainPhase;
+            grainPhase += phaseInc;
+
+            if (prevPh < 0.5 && grainPhase >= 0.5)
+            {
+                grainReadB = useCorrelation
+                                 ? findBestWsolaOffset (pos, grainReadA, src0, src1, sIdx, lStart, lEnd, maxIdx, dir, loopOn, oneShot)
+                                 : pos;
+            }
+
+            if (grainPhase >= 1.0)
+            {
+                grainPhase -= 1.0;
+                grainReadA = useCorrelation
+                                 ? findBestWsolaOffset (pos, grainReadB, src0, src1, sIdx, lStart, lEnd, maxIdx, dir, loopOn, oneShot)
+                                 : pos;
+            }
+        }
+        return sub;
+    }
+
+    void primeProStretch (double speedRate, int dir, double sIdx, double lStart, double lEnd,
+                          double maxIdx, bool loopOn, bool oneShot) noexcept
+    {
+        stretch.reset();
+        stretchInAccum = 0.0;
+        stretchInputEnded = false;
+        stretchTailRemaining = 0;
+
+        if (data == nullptr || data->numSamples < 8 || seekBufL.empty())
+            return;
+
+        int seekLen = stretch.outputSeekLength (static_cast<float> (speedRate));
+        seekLen = std::clamp (seekLen, 0, (int) seekBufL.size());
+        if (seekLen <= 0)
+            return;
+
+        const float* src0 = data->ch0.data();
+        const float* src1 = (data->numChannels > 1) ? data->ch1.data() : src0;
+        const int preRoll = std::min (stretchInLatency, seekLen);
+        const double dirSign = (dir == 1) ? -1.0 : 1.0;
+
+        for (int k = 0; k < preRoll; ++k)
+        {
+            const double idx = pos - dirSign * (double) (preRoll - k);
+            if (idx >= 0.0 && idx <= maxIdx)
+                readInterpolated (idx, src0, src1, seekBufL[(size_t) k], seekBufR[(size_t) k]);
+            else
+                seekBufL[(size_t) k] = seekBufR[(size_t) k] = 0.0f;
+        }
+
+        for (int k = preRoll; k < seekLen; ++k)
+        {
+            if (! stretchInputEnded)
+            {
+                readInterpolated (pos, src0, src1, seekBufL[(size_t) k], seekBufR[(size_t) k]);
+                if (stepSamplePos (pos, 1.0, movingForward, dir, loopOn, oneShot, sIdx, lStart, lEnd, maxIdx))
+                {
+                    stretchInputEnded = true;
+                    stretchTailRemaining = stretch.outputLatency() + 64;
+                }
+            }
+            else
+            {
+                seekBufL[(size_t) k] = seekBufR[(size_t) k] = 0.0f;
+            }
+        }
+
+        float* seekPtrs[2] = { seekBufL.data(), seekBufR.data() };
+        stretch.outputSeek (seekPtrs, seekLen);
+    }
+
+    int renderProSubChunk (int sub, double speedRate, double semis, double formAmt,
+                           int dir, bool loopOn, bool oneShot,
+                           double sIdx, double lStart, double lEnd, double maxIdx,
+                           const float* src0, const float* src1, bool& finishedAfterChunk) noexcept
+    {
+        finishedAfterChunk = false;
+
+        stretch.setTransposeSemitones (static_cast<float> (semis));
+        stretch.setFormantBase (0.0f);
+        stretch.setFormantSemitones (static_cast<float> (semis * (1.0 - formAmt)), true);
+
+        stretchInAccum += (double) sub * speedRate;
+        const int inCount = std::clamp ((int) std::floor (stretchInAccum), 0, kMaxWarpIn);
+        stretchInAccum -= (double) inCount;
+
+        for (int k = 0; k < inCount; ++k)
+        {
+            if (! stretchInputEnded)
+            {
+                readInterpolated (pos, src0, src1, inBufL[(size_t) k], inBufR[(size_t) k]);
+                if (stepSamplePos (pos, 1.0, movingForward, dir, loopOn, oneShot, sIdx, lStart, lEnd, maxIdx))
+                {
+                    stretchInputEnded = true;
+                    stretchTailRemaining = stretch.outputLatency() + 64;
+                }
+            }
+            else
+            {
+                inBufL[(size_t) k] = 0.0f;
+                inBufR[(size_t) k] = 0.0f;
+            }
+        }
+
+        float* inPtrs[2]  = { inBufL.data(), inBufR.data() };
+        float* outPtrs[2] = { outBufL.data(), outBufR.data() };
+        stretch.process (inPtrs, inCount, outPtrs, sub);
+
+        if (stretchInputEnded)
+        {
+            stretchTailRemaining -= sub;
+            if (stretchTailRemaining <= 0)
+                finishedAfterChunk = true;
+        }
+
+        return sub;
+    }
+
     std::shared_ptr<const SamplerData> data;
     double hostSr = 44100.0;
+    double preparedSr = 0.0;
     double pos = 0.0;
     int baseNote = 60;
     float velGain = 0.0f;
@@ -739,4 +1141,20 @@ private:
     CreativeFilter filter;
     bool active = false;
     bool movingForward = true;
+
+    bool wasWarpActive = false;
+    int lastWarpMode = -1;
+
+    // Estado ligero para modos Beats / Tones (WSOLA sin FFT)
+    double grainPhase = 0.0;
+    double grainReadA = 0.0;
+    double grainReadB = 0.0;
+
+    // Estado SignalsmithStretch para modo Pro
+    signalsmith::stretch::SignalsmithStretch<float> stretch;
+    int stretchInLatency = 0;
+    double stretchInAccum = 0.0;
+    bool stretchInputEnded = false;
+    int stretchTailRemaining = 0;
+    std::vector<float> inBufL, inBufR, outBufL, outBufR, seekBufL, seekBufR;
 };
