@@ -42,12 +42,13 @@ private:
     {
         juce::Label title, destL, syncL, waveName;
         LfoWaveDisplay waveDisplay;
-        juce::ComboBox dest, sync;
+        juce::ComboBox dest;
+        FlatPillButton syncBtn { "FREE", juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
         juce::ToggleButton retrig, poly;
         juce::TextButton loadBtn;
         Knob rate, amt, fade, phase;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> destA, syncA;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> retrigA, polyA;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> destA;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> syncA, retrigA, polyA;
     };
 
     void timerCallback() override;
@@ -227,6 +228,9 @@ private:
     std::atomic<float>* noiseOnRaw = nullptr;
     std::atomic<float>* smpOnRaw = nullptr;
     std::atomic<float>* graSyncRaw = nullptr;
+
+    std::array<std::atomic<float>*, kNumLfos> lfoSyncRaw {};
+    std::array<bool, kNumLfos> cachedLfoSync {};
 
     std::array<std::array<std::atomic<float>*, diffrakt::kNumOscKinds>, diffrakt::kNumLayers> allOnRaws {};
     int lastMidiPulse = 0;
