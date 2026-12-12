@@ -91,11 +91,6 @@ MiSinteProcessor::MiSinteProcessor()
                 u.infoGra  = &granInfo[(size_t) layer];
             }
 
-            else if (osc == diffrakt::OscPM)
-            {
-                u.pmod.bind (apvts, p);
-            }
-
             u.dispFilter = &filterDisplays[(size_t) layer][(size_t) osc];
         }
     }

@@ -12,7 +12,6 @@
 #include "FM/FMAlgorithm.h"
 #include "FM/FMOscillator.h"
 #include "GranularParams.h"
-#include "PMParams.h"
 
 constexpr int kLfoTableSize = 2048;
 constexpr int kNumLfos = 4;
@@ -99,8 +98,6 @@ struct OscUnitParams
     std::shared_ptr<const SamplerData> granData = nullptr;
     granular::GranularDisplayState*    dispGra  = nullptr;
     granular::GranularSampleInfo*      infoGra  = nullptr;
-
-    pm::UnitParamPtrs pmod;
 
     FilterDisplayState* dispFilter = nullptr;
     WtDisplayState*     dispWt     = nullptr;
@@ -451,10 +448,6 @@ public:
                 for (auto& fm : fmOscs[(size_t) layer])
                     fm.prepare (newRate);
 
-                for (auto& res : pmOscs[(size_t) layer])
-                    res.prepare (newRate);
-                pmBody[(size_t) layer].prepare (newRate);
-
                 granEngines[(size_t) layer].prepare (newRate);
             }
         }
@@ -479,7 +472,7 @@ public:
                 const auto& up = params.units[layer][osc];
                 auto& rt = units[(size_t) layer][(size_t) osc];
 
-                const bool isImplemented = (osc == diffrakt::OscVA || osc == diffrakt::OscWT || osc == diffrakt::OscFM || osc == diffrakt::OscGRA || osc == diffrakt::OscPM);
+                const bool isImplemented = (osc == diffrakt::OscVA || osc == diffrakt::OscWT || osc == diffrakt::OscFM || osc == diffrakt::OscGRA);
                 const bool isOn = isImplemented && (up.on != nullptr) && (up.on->load (std::memory_order_relaxed) > 0.5f);
 
                 rt.activeInNote = isOn;
@@ -538,8 +531,6 @@ public:
                 {
                     if (osc == diffrakt::OscGRA)
                         granEngines[(size_t) layer].startNote();
-                    if (osc == diffrakt::OscPM)
-                        startPm (layer);
 
                     updateUnitEnvelopes (up, rt);
                     rt.adsr.noteOn();
@@ -565,7 +556,6 @@ public:
         lfoAge = 0.0;
         lfoPitch = lfoCut = lfoDetune = lfoPw = lfoReso = lfoSyncSemis = 0.0;
         lfoWtPos = lfoWtWarp = lfoGraPos = 0.0;
-        lfoPmPos = lfoPmHard = lfoPmForce = 0.0;
         lfoVol = 1.0f;
     }
 
@@ -590,9 +580,6 @@ public:
                             rt.adsr.noteOff();
                         }
                         rt.filterAdsr.noteOff();
-                        if (osc == diffrakt::OscPM)
-                            for (auto& res : pmOscs[(size_t) layer])
-                                res.release();
                     }
                 }
             samplerEngine.noteOff (true, params.sampler);
@@ -658,6 +645,9 @@ public:
             {
                 for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
                 {
+                    if (osc != diffrakt::OscVA && osc != diffrakt::OscWT && osc != diffrakt::OscFM && osc != diffrakt::OscGRA)
+                        continue;
+
                     const auto& up = params.units[layer][osc];
                     auto& rt = units[(size_t) layer][(size_t) osc];
 
@@ -707,8 +697,6 @@ public:
                             }
                             if (osc == diffrakt::OscGRA)
                                 granEngines[(size_t) layer].startNote();
-                            if (osc == diffrakt::OscPM)
-                                startPm (layer);
                             updateUnitEnvelopes (up, rt);
                             rt.adsr.noteOn();
                             rt.filterAdsr.noteOn();
@@ -796,9 +784,6 @@ private:
     static constexpr int kDestWtPos    = 12;
     static constexpr int kDestWtWarp   = 13;
     static constexpr int kDestGraPos   = 14;
-    static constexpr int kDestPmPos    = 15;
-    static constexpr int kDestPmHard   = 16;
-    static constexpr int kDestPmForce  = 17;
 
     struct OscUnitRuntime
     {
@@ -844,7 +829,6 @@ private:
 
         double pitch = 0.0, cut = 0.0, vol = 0.0, det = 0.0, pwMod = 0.0;
         double reso = 0.0, syncSt = 0.0, wtPosMod = 0.0, wtWarpMod = 0.0, graPosMod = 0.0;
-        double pmPosMod = 0.0, pmHardMod = 0.0, pmForceMod = 0.0;
         double rateNew[kNumLfos] = {};
 
         for (int l = 0; l < kNumLfos; ++l)
@@ -888,9 +872,6 @@ private:
                 case kDestWtPos:    wtPosMod  += v * c.amt; break;
                 case kDestWtWarp:   wtWarpMod += v * c.amt; break;
                 case kDestGraPos:   graPosMod += v * c.amt; break;
-                case kDestPmPos:    pmPosMod  += v * c.amt; break;
-                case kDestPmHard:   pmHardMod += v * c.amt; break;
-                case kDestPmForce:  pmForceMod += v * c.amt; break;
                 default:
                     if (c.dest >= kDestLfoRate && c.dest < kDestLfoRate + kNumLfos)
                         rateNew[c.dest - kLfoDestFirstRate] += v * c.amt * 3.0;
@@ -907,9 +888,6 @@ private:
         lfoWtPos = wtPosMod;
         lfoWtWarp = wtWarpMod;
         lfoGraPos = graPosMod;
-        lfoPmPos = pmPosMod;
-        lfoPmHard = pmHardMod;
-        lfoPmForce = pmForceMod;
         for (int l = 0; l < kNumLfos; ++l)
             lfoRateOct[l] = rateNew[l];
         lfoVol = (float) juce::jlimit (0.0, 2.0, 1.0 + vol);
@@ -1008,8 +986,7 @@ private:
                           bool publishDisplay)
     {
         const bool isGra = (osc == diffrakt::OscGRA);
-        const bool isPm = (osc == diffrakt::OscPM);
-        const int n = isGra ? 1 : juce::jlimit (1, isPm ? pm::kMaxUnison : kMaxUnison, (int) up.unison->load());
+        const int n = isGra ? 1 : juce::jlimit (1, kMaxUnison, (int) up.unison->load());
         controlUpdateUnit (up, rt, sr, n, chunk, isGra);
 
         const double unitVol    = (double) up.vol->load (std::memory_order_relaxed);
@@ -1085,21 +1062,6 @@ private:
             granEngines[(size_t) layer].updateControl (gp, std::exp2 (semis / 12.0), bpm, (float) lfoGraPos, sampleBpm);
         }
 
-        float pmBodyAmt = 0.0f;
-        if (isPm)
-        {
-            auto pp = up.pmod.read();
-            pp.position = juce::jlimit (0.0f, 1.0f, pp.position + (float) lfoPmPos);
-            pp.hardness = juce::jlimit (0.0f, 1.0f, pp.hardness + (float) lfoPmHard);
-            pp.force    = juce::jlimit (0.0f, 1.0f, pp.force + (float) lfoPmForce);
-            // En las mazas BODY controla el tubo resonador (dentro del motor), no la caja
-            pmBodyAmt = pm::isMallet (pp.model) ? 0.0f : pp.body;
-
-            for (int u = 0; u < n; ++u)
-                if (rt.dt[u] > 0.0)
-                    pmOscs[(size_t) layer][(size_t) u].updateControl (pp, rt.dt[u] * sr, chunk);
-        }
-
         const double resoEff = juce::jlimit (0.0, 1.0, resoBase + lfoReso);
 
         float* outL = out.getWritePointer (0);
@@ -1143,20 +1105,6 @@ private:
                     sumL += o * static_cast<double> (rt.gainL[u]);
                     sumR += o * static_cast<double> (rt.gainR[u]);
                 }
-            }
-            else if (isPm)
-            {
-                for (int u = 0; u < n; ++u)
-                {
-                    if (rt.dt[u] <= 0.0)
-                        continue;
-
-                    const double o = (double) pmOscs[(size_t) layer][(size_t) u].process();
-                    sumL += o * (double) rt.gainL[u];
-                    sumR += o * (double) rt.gainR[u];
-                }
-
-                pmBody[(size_t) layer].process (sumL, sumR, pmBodyAmt);
             }
             else if (isGra)
             {
@@ -1244,13 +1192,6 @@ private:
             granEngines[(size_t) layer].publish (*up.dispGra);
     }
 
-    void startPm (int layer)
-    {
-        for (auto& res : pmOscs[(size_t) layer])
-            res.start (level * 5.0f, (uint32_t) random.nextInt());
-        pmBody[(size_t) layer].reset();
-    }
-
     static float polyBlep (float t, float dt)
     {
         if (t < dt)
@@ -1317,8 +1258,6 @@ private:
     std::array<std::array<wavetable::WTOscillator, kMaxUnison>, diffrakt::kNumLayers> wtOscs;
     std::array<std::array<fm_synth::FMOscillator, kMaxUnison>, diffrakt::kNumLayers> fmOscs;
     std::array<granular::GranularEngine, diffrakt::kNumLayers> granEngines;
-    std::array<std::array<pm::Resonator, pm::kMaxUnison>, diffrakt::kNumLayers> pmOscs;
-    std::array<pm::Body, diffrakt::kNumLayers> pmBody;
     SamplerVoiceEngine samplerEngine;
 
     LfoCfg lfo[kNumLfos];
@@ -1329,7 +1268,6 @@ private:
     double lfoPitch = 0.0, lfoCut = 0.0, lfoDetune = 0.0, lfoPw = 0.0;
     double lfoReso = 0.0, lfoSyncSemis = 0.0;
     double lfoWtPos = 0.0, lfoWtWarp = 0.0, lfoGraPos = 0.0;
-    double lfoPmPos = 0.0, lfoPmHard = 0.0, lfoPmForce = 0.0;
     float lfoVol = 1.0f;
     double bpm = 120.0;
 
