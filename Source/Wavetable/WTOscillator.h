@@ -1,8 +1,8 @@
 #pragma once
 
-#include <memory>
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <cmath>
 #include <algorithm>
 #include "WTData.h"
@@ -13,7 +13,7 @@ namespace wavetable
 class WTOscillator
 {
 public:
-    enum WarpMode
+    enum WarpMode : int
     {
         WarpOff = 0,
         WarpBendPlus = 1,
@@ -27,8 +27,6 @@ public:
         WarpPhasePM = 9,
         kNumWarpModes = 10
     };
-
-    static constexpr int kModalHarmonics = 48;
 
     WTOscillator() = default;
     ~WTOscillator() = default;
@@ -55,9 +53,9 @@ public:
 
     void resetPhase(float phase01 = 0.0f);
 
-    static inline float warpPhase(float p, int mode, float amt) noexcept
+    static inline float warpPhase(float p, int mode, float amt, float pmFeedback = 0.0f) noexcept
     {
-        if (mode == 0 || amt <= 0.001f)
+        if (mode == WarpOff || amt <= 0.001f)
             return p;
 
         p = std::clamp(p, 0.0f, 0.9999999f);
@@ -86,12 +84,14 @@ public:
             }
             case WarpMirror:
             {
-                const float t = 1.0f - 0.85f * amt;
-                return p < t ? (p / t) : (1.0f - (p - t) / (1.0f - t));
+                const float t = std::max(0.15f, 1.0f - 0.85f * amt);
+                const float res = (p < t) ? (p / t)
+                                          : (1.0f - (p - t) / std::max(0.001f, 1.0f - t));
+                return std::clamp(res, 0.0f, 0.9999999f);
             }
             case WarpPhasePM:
             {
-                const float q = p + 0.35f * amt * std::sin(6.283185307f * 2.0f * p);
+                const float q = p + 0.65f * amt * pmFeedback;
                 return q - std::floor(q);
             }
             default:
@@ -111,17 +111,16 @@ public:
         return s;
     }
 
-    // Genera una previsualizacion fiel de los modos modales (Inharmonic / Freq Shift) para el visor
-    static void renderModalPreview(const float* mip4Frame0,
-                                   const float* mip4Frame1,
-                                   float blend,
-                                   float* outSamples,
-                                   int numOutSamples,
+    static void renderModalPreview(const float* frameSamples,
+                                   int numFrameSamples,
                                    int mode,
                                    float amt,
-                                   float refHz = 220.0f) noexcept;
+                                   float* outSamples,
+                                   int outCount) noexcept;
 
 private:
+    static constexpr int kModalHarmonics = 48;
+
     static inline float hermite4(float xm1, float x0, float x1, float x2, float t) noexcept
     {
         const float c0 = x0;
@@ -154,7 +153,7 @@ private:
     bool spectralMode = false;
     bool oneShot = false;
     bool oneShotFinished = false;
-    int warpMode = 0;
+    int warpMode = WarpOff;
     float warpAmount = 0.0f;
     bool highQuality = true;
     int currentMip = 0;
@@ -170,11 +169,11 @@ private:
     float pmPrev0 = 0.0f;
     float pmPrev1 = 0.0f;
 
-    // Banco modal/inarmonico (48 parciales con acumuladores enteros de fase)
+    // Banco modal sin aliasing para Inharmonic y Freq Shift
+    std::array<float, kModalHarmonics> modalAmp {};
+    std::array<uint32_t, kModalHarmonics> modalPhaseOff {};
     std::array<uint32_t, kModalHarmonics> modalPhase {};
     std::array<uint32_t, kModalHarmonics> modalInc {};
-    std::array<uint32_t, kModalHarmonics> modalPhaseOff {};
-    std::array<float, kModalHarmonics> modalAmp {};
     int modalMaxHarmonic = 0;
     bool modalIncsDirty = true;
 
