@@ -30,6 +30,7 @@ MiSinteProcessor::MiSinteProcessor()
 
             u.on       = apvts.getRawParameterValue (p + "on");
             u.vol      = apvts.getRawParameterValue (p + "vol");
+            u.pan      = apvts.getRawParameterValue (p + "pan");
             u.reset    = apvts.getRawParameterValue (p + "reset");
             u.octave   = apvts.getRawParameterValue (p + "oct");
             u.semi     = apvts.getRawParameterValue (p + "semi");
@@ -102,6 +103,7 @@ MiSinteProcessor::MiSinteProcessor()
 
     noiseParams.on         = apvts.getRawParameterValue ("noise_on");
     noiseParams.vol        = apvts.getRawParameterValue ("noise_vol");
+    noiseParams.pan        = apvts.getRawParameterValue ("noise_pan");
     noiseParams.type       = apvts.getRawParameterValue ("noise_type");
     noiseParams.lp         = apvts.getRawParameterValue ("noise_lp");
     noiseParams.hp         = apvts.getRawParameterValue ("noise_hp");
@@ -125,6 +127,7 @@ MiSinteProcessor::MiSinteProcessor()
 
     vp.sampler.on             = apvts.getRawParameterValue ("smp_on");
     vp.sampler.vol            = apvts.getRawParameterValue ("smp_vol");
+    vp.sampler.pan            = apvts.getRawParameterValue ("smp_pan");
     vp.sampler.oct            = apvts.getRawParameterValue ("smp_oct");
     vp.sampler.semi           = apvts.getRawParameterValue ("smp_semi");
     vp.sampler.fine           = apvts.getRawParameterValue ("smp_fine");

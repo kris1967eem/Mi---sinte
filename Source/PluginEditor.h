@@ -196,9 +196,9 @@ private:
     // --- Pagina OSC comun ---
     WaveformDisplay waveDisplay;
     FilterResponseDisplay filterDisplay;
-    juce::Slider oscVolSlider;
-    juce::Label oscVolLabel;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> oscVolAttach;
+    juce::Slider oscVolSlider, oscPanSlider;
+    juce::Label  oscVolLabel,  oscPanLabel;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> oscVolAttach, oscPanAttach;
 
     FlatPillButton syncBtn  { "SYNC",  juce::Colour (0xfff5842a), juce::Colour (0xff1a1006) };
     FlatPillButton resetBtn { "RESET", juce::Colour (0xfff5842a), juce::Colour (0xff1a1006) };

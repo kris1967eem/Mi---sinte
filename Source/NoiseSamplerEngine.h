@@ -83,12 +83,37 @@ namespace ns_dsp
         float attack = 0.01f, decay = 0.3f, sustain = 0.7f, release = 0.3f;
         float attackInc = 0.01f, decayCoef = 0.99f, releaseCoef = 0.99f, sustainSmooth = 0.01f;
     };
+
+    inline void computeStereoPanMatrix (float pan, float& gLL, float& gLR, float& gRL, float& gRR) noexcept
+    {
+        const float p = std::clamp (pan, -1.0f, 1.0f);
+        const float angle = (p + 1.0f) * 0.7853981633974483f; // (p + 1) * pi / 4
+        constexpr float kSqrt2 = 1.4142135623730951f;
+        const float cL = std::cos (angle) * kSqrt2;
+        const float cR = std::sin (angle) * kSqrt2;
+
+        if (p <= 0.0f)
+        {
+            gRR = cR;
+            gRL = 0.0f;
+            gLR = 0.7071067811865475f * (1.0f - cR);
+            gLL = cL - gLR;
+        }
+        else
+        {
+            gLL = cL;
+            gLR = 0.0f;
+            gRL = 0.7071067811865475f * (1.0f - cL);
+            gRR = cR - gRL;
+        }
+    }
 }
 
 struct NoiseParams
 {
     std::atomic<float>* on     = nullptr;
     std::atomic<float>* vol    = nullptr;
+    std::atomic<float>* pan    = nullptr;
     std::atomic<float>* type   = nullptr;
     std::atomic<float>* lp     = nullptr;
     std::atomic<float>* hp     = nullptr;
@@ -143,6 +168,9 @@ public:
             c = ChannelState();
         shPhase = 0.0;
         shValL = shValR = 0.0f;
+        panInitialized = false;
+        panSmooth = 0.0f;
+        panGLL = 1.0f; panGLR = 0.0f; panGRL = 0.0f; panGRR = 1.0f;
     }
 
     void processMidi (const juce::MidiBuffer& midi, bool isOn) noexcept
@@ -201,6 +229,15 @@ public:
         if (n <= 0 || numCh < 1)
             return;
 
+        const float targetPan = (p.pan != nullptr) ? p.pan->load (std::memory_order_relaxed) : 0.0f;
+        if (! panInitialized)
+        {
+            panSmooth = targetPan;
+            ns_dsp::computeStereoPanMatrix (panSmooth, panGLL, panGLR, panGRL, panGRR);
+            panInitialized = true;
+        }
+        const float panStepAlpha = 1.0f - std::exp (-16.0f / (0.012f * (float) sampleRate));
+
         const int type        = (int) p.type->load();
         const float lpHz      = p.lp->load();
         const float hpHz      = p.hp->load();
@@ -241,6 +278,14 @@ public:
                     p.dispFilter->cutoff.store ((float) fc, std::memory_order_relaxed);
                     p.dispFilter->reso.store ((float) reso, std::memory_order_relaxed);
                     p.dispFilter->writes.fetch_add (1, std::memory_order_relaxed);
+                }
+
+                if (std::abs (targetPan - panSmooth) > 1.0e-4f)
+                {
+                    panSmooth += (targetPan - panSmooth) * panStepAlpha;
+                    if (std::abs (targetPan - panSmooth) < 1.0e-4f)
+                        panSmooth = targetPan;
+                    ns_dsp::computeStereoPanMatrix (panSmooth, panGLL, panGLR, panGRL, panGRR);
                 }
             }
 
@@ -305,10 +350,12 @@ public:
             float outLVal = 0.0f, outRVal = 0.0f;
             filter.processStereo ((double) l, (double) r, outLVal, outRVal);
 
+            const float panL = panGLL * outLVal + panGLR * outRVal;
+            const float panR = panGRL * outLVal + panGRR * outRVal;
             const float g = env * vol * 0.42f;
-            outL[i] += outLVal * g;
+            outL[i] += panL * g;
             if (outR != nullptr)
-                outR[i] += outRVal * g;
+                outR[i] += panR * g;
         }
     }
 
@@ -379,6 +426,9 @@ private:
     float lpG = 0.9f, hpG = 0.01f;
     int heldNotes = 0;
     int lastMidiNote = 60;
+    bool panInitialized = false;
+    float panSmooth = 0.0f;
+    float panGLL = 1.0f, panGLR = 0.0f, panGRL = 0.0f, panGRR = 1.0f;
 };
 
 struct SamplerData
@@ -462,6 +512,7 @@ struct SamplerParams
 {
     std::atomic<float>* on        = nullptr;
     std::atomic<float>* vol       = nullptr;
+    std::atomic<float>* pan       = nullptr;
     std::atomic<float>* oct       = nullptr;
     std::atomic<float>* semi      = nullptr;
     std::atomic<float>* fine      = nullptr;
@@ -529,6 +580,9 @@ public:
         velGain = velocity * 0.45f;
         active = true;
         filter.reset();
+
+        panSmooth = (p.pan != nullptr) ? p.pan->load (std::memory_order_relaxed) : 0.0f;
+        ns_dsp::computeStereoPanMatrix (panSmooth, panGLL, panGLR, panGRL, panGRR);
 
         ampEnv.setParameters (p.attack->load(), p.decay->load(), p.sustain->load(), p.release->load());
         filtEnv.setParameters (p.fattack->load(), p.fdecay->load(), p.fsustain->load(), p.frelease->load());
@@ -610,6 +664,8 @@ public:
         ampEnv.reset();
         filtEnv.reset();
         filter.reset();
+        panSmooth = 0.0f;
+        panGLL = 1.0f; panGLR = 0.0f; panGRL = 0.0f; panGRR = 1.0f;
     }
 
     bool isActive() const noexcept { return active && ampEnv.isActive(); }
@@ -648,6 +704,21 @@ public:
         const double keyTrack = (p.keytrack != nullptr) ? (double) p.keytrack->load (std::memory_order_relaxed) : 0.0;
         const double driveDb  = (p.drive != nullptr)    ? (double) p.drive->load (std::memory_order_relaxed)    : 0.0;
         filter.setDrive (driveDb);
+
+        const float targetPan = (p.pan != nullptr) ? p.pan->load (std::memory_order_relaxed) : 0.0f;
+        const float panAlpha = 1.0f - std::exp (-(float) chunk / (0.012f * (float) hostSr));
+        panSmooth += (targetPan - panSmooth) * panAlpha;
+        if (std::abs (targetPan - panSmooth) < 1.0e-4f)
+            panSmooth = targetPan;
+
+        float tGLL = 1.0f, tGLR = 0.0f, tGRL = 0.0f, tGRR = 1.0f;
+        ns_dsp::computeStereoPanMatrix (panSmooth, tGLL, tGLR, tGRL, tGRR);
+        const float invChunk = 1.0f / (float) std::max (1, chunk);
+        const float dGLL = (tGLL - panGLL) * invChunk;
+        const float dGLR = (tGLR - panGLR) * invChunk;
+        const float dGRL = (tGRL - panGRL) * invChunk;
+        const float dGRR = (tGRR - panGRR) * invChunk;
+        float curGLL = panGLL, curGLR = panGLR, curGRL = panGRL, curGRR = panGRR;
 
         const double maxIdx = (double) (data->numSamples - 1);
         const double sIdx   = std::clamp ((double) p.start->load(), 0.0, 0.98) * maxIdx;
@@ -693,10 +764,14 @@ public:
                 float fL = 0.0f, fR = 0.0f;
                 filter.processStereo ((double) sL, (double) sR, fL, fR);
 
+                curGLL += dGLL; curGLR += dGLR; curGRL += dGRL; curGRR += dGRR;
+                const float panL = curGLL * fL + curGLR * fR;
+                const float panR = curGRL * fL + curGRR * fR;
+
                 const float g = env * velGain * vol;
-                outL[startPos + i] += fL * g;
+                outL[startPos + i] += panL * g;
                 if (outR != nullptr)
-                    outR[startPos + i] += fR * g;
+                    outR[startPos + i] += panR * g;
 
                 if (stepSamplePos (pos, inc, movingForward, dir, loopOn, oneShot, sIdx, lStart, lEnd, maxIdx))
                 {
@@ -766,10 +841,14 @@ public:
                     float fL = 0.0f, fR = 0.0f;
                     filter.processStereo ((double) outBufL[(size_t) i], (double) outBufR[(size_t) i], fL, fR);
 
+                    curGLL += dGLL; curGLR += dGLR; curGRL += dGRL; curGRR += dGRR;
+                    const float panL = curGLL * fL + curGLR * fR;
+                    const float panR = curGRL * fL + curGRR * fR;
+
                     const float g = env * velGain * vol;
-                    outL[startPos + offset + i] += fL * g;
+                    outL[startPos + offset + i] += panL * g;
                     if (outR != nullptr)
-                        outR[startPos + offset + i] += fR * g;
+                        outR[startPos + offset + i] += panR * g;
                 }
 
                 if (finishedAfterChunk)
@@ -780,6 +859,14 @@ public:
 
                 offset += sub;
             }
+        }
+
+        if (isActive())
+        {
+            panGLL = tGLL;
+            panGLR = tGLR;
+            panGRL = tGRL;
+            panGRR = tGRR;
         }
 
         if (publishDisplays && p.dispPlayhead01 != nullptr)
@@ -1157,4 +1244,7 @@ private:
     bool stretchInputEnded = false;
     int stretchTailRemaining = 0;
     std::vector<float> inBufL, inBufR, outBufL, outBufR, seekBufL, seekBufR;
+
+    float panSmooth = 0.0f;
+    float panGLL = 1.0f, panGLR = 0.0f, panGRL = 0.0f, panGRR = 1.0f;
 };

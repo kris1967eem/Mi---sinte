@@ -361,6 +361,53 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     oscVolSlider.setColour (juce::Slider::trackColourId, kOrange);
     addToPage (0, oscVolSlider);
 
+    oscPanLabel.setText ("PAN", juce::dontSendNotification);
+    oscPanLabel.setJustificationType (juce::Justification::centredLeft);
+    oscPanLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.75f));
+    oscPanLabel.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+    addToPage (0, oscPanLabel);
+
+    oscPanSlider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
+    oscPanSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 30, 16);
+    oscPanSlider.setColour (juce::Slider::rotarySliderFillColourId, kOrange);
+    oscPanSlider.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff23293a));
+    oscPanSlider.setColour (juce::Slider::thumbColourId, kOrange.brighter (0.5f));
+    oscPanSlider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+    oscPanSlider.setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
+    oscPanSlider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white.withAlpha (0.85f));
+    oscPanSlider.setDoubleClickReturnValue (true, 0.0);
+    oscPanSlider.getProperties().set ("bipolarArc", true);
+    oscPanSlider.textFromValueFunction = [] (double val)
+    {
+        const int pct = juce::roundToInt (val * 100.0);
+        if (pct == 0)
+            return juce::String ("C");
+        return (pct < 0) ? (juce::String (-pct) + "L") : (juce::String (pct) + "R");
+    };
+    oscPanSlider.valueFromTextFunction = [] (const juce::String& str)
+    {
+        auto t = str.trim().toUpperCase();
+        if (t == "C" || t == "CENTER" || t == "0")
+            return 0.0;
+
+        double sign = 1.0;
+        if (t.endsWithChar ('L') || t.startsWithChar ('L'))
+        {
+            sign = -1.0;
+            t = t.removeCharacters ("L");
+        }
+        else if (t.endsWithChar ('R') || t.startsWithChar ('R'))
+        {
+            sign = 1.0;
+            t = t.removeCharacters ("R");
+        }
+
+        const double v = t.getDoubleValue();
+        const double signedVal = (v < 0.0) ? v : sign * v;
+        return juce::jlimit (-1.0, 1.0, signedVal / 100.0);
+    };
+    addToPage (0, oscPanSlider);
+
     syncBtn.setClickingTogglesState (true);
     resetBtn.setClickingTogglesState (true);
     addToPage (0, syncBtn);
@@ -593,10 +640,14 @@ void MiSinteEditor::rebindActiveUnit()
             proc.apvts, diffrakt::unitPrefix (activeLayer, k) + "on", oscLedBtn[k]);
     }
 
-    // Volumen independiente (oscilador activo, Noise o Sampler)
+    // Volumen y Panorama independientes (oscilador activo, Noise o Sampler)
     oscVolAttach.reset();
     oscVolAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
         proc.apvts, p + "vol", oscVolSlider);
+
+    oscPanAttach.reset();
+    oscPanAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+        proc.apvts, p + "pan", oscPanSlider);
 
     // Filtro, Amp Env y Filter Env propios del motor activo (incluidos Noise y Sampler)
     filterAttach.reset();
@@ -645,7 +696,7 @@ void MiSinteEditor::rebindActiveUnit()
         rebindKnob (fine,   p + "fine");
     }
 
-    // Controles exclusivos de los 8 osciladores (VA/WT/FM/GRA)
+    // Controles exclusivos de los 8 osciladores (VA/WT/FM/GRA/SP)
     syncA.reset();
     resetA.reset();
     wtOneShotAttach.reset();
@@ -1051,6 +1102,7 @@ void MiSinteEditor::applyEnabledStates()
     updateOscVisibility();
     updateChordControls();
 }
+
 void MiSinteEditor::updateOscVisibility()
 {
     const bool onOsc     = (currentPage == 0);
@@ -1073,26 +1125,32 @@ void MiSinteEditor::updateOscVisibility()
     oscVolSlider.setColour (juce::Slider::trackColourId, accent);
     oscVolSlider.setAlpha (cachedUnitOn ? 1.0f : 0.45f);
     oscVolLabel.setAlpha (cachedUnitOn ? 0.85f : 0.45f);
+    oscVolLabel.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
+
+    oscPanSlider.setColour (juce::Slider::rotarySliderFillColourId, accent);
+    oscPanSlider.setColour (juce::Slider::thumbColourId, accent.brighter (0.5f));
+    oscPanSlider.setAlpha (cachedUnitOn ? 1.0f : 0.45f);
+    oscPanLabel.setAlpha (cachedUnitOn ? 0.85f : 0.45f);
+    oscPanLabel.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
+    oscPanSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, S (30), S (16));
+
     const bool isSp = (activeOscTab == diffrakt::OscSP);
     const bool showVol = onOsc && (isVa || isWt || isFm || isGra || isSp || isNoise || isSampler);
     oscVolLabel.setVisible (showVol);
     oscVolSlider.setVisible (showVol);
+    oscPanLabel.setVisible (showVol);
+    oscPanSlider.setVisible (showVol);
 
+    int volLabelY = 221;
     if (isNoise)
-    {
-        oscVolLabel.setBounds  (S (22), S (198), S (30),  S (16));
-        oscVolSlider.setBounds (S (54), S (197), S (262), S (18));
-    }
+        volLabelY = 198;
     else if (isSampler || isFm || isGra || isSp)
-    {
-        oscVolLabel.setBounds  (S (22), S (344), S (30),  S (16));
-        oscVolSlider.setBounds (S (54), S (343), S (262), S (18));
-    }
-    else
-    {
-        oscVolLabel.setBounds  (S (22), S (221), S (30),  S (16));
-        oscVolSlider.setBounds (S (54), S (220), S (262), S (18));
-    }
+        volLabelY = 345;
+
+    oscVolLabel.setBounds  (S (22),  S (volLabelY),     S (28),  S (16));
+    oscVolSlider.setBounds (S (52),  S (volLabelY - 1), S (172), S (18));
+    oscPanLabel.setBounds  (S (230), S (volLabelY),     S (26),  S (16));
+    oscPanSlider.setBounds (S (256), S (volLabelY - 5), S (60),  S (26));
 
     // Visores
     waveDisplay.setVisible (onOsc && ! isNs && ! isFm && ! isGra && ! isSp);
@@ -1956,8 +2014,8 @@ void MiSinteEditor::resized()
 
     filterBox.setBounds     (S (784), S (88),  S (126), S (22));
     filterDisplay.setBounds (S (728), S (116), S (248), S (86));
-    // FILTER: disposición y proporciones tomadas de FILTER Definitivo.
-    // Los valores numéricos se muestran debajo de cada knob, como en la referencia.
+    // FILTER: disposicion y proporciones tomadas de FILTER Definitivo.
+    // Los valores numericos se muestran debajo de cada knob, como en la referencia.
     auto placeFilterKnob = [&] (Knob& k, int x, int labelY, int w, int dialH)
     {
         scaleLabel (k.label, s);
@@ -1967,11 +2025,11 @@ void MiSinteEditor::resized()
         k.slider.setBounds (S (x), S (labelY + 18), S (w), S (dialH));
     };
 
-    // Fila superior: KEY TRACK y DRIVE, simétricos y centrados.
+    // Fila superior: KEY TRACK y DRIVE, simetricos y centrados.
     placeFilterKnob (keyTrack,    776, 204, 76, 62);
     placeFilterKnob (filterDrive, 852, 204, 76, 62);
 
-    // Fila inferior: CUTOFF, RESO y ENV AMT, con knobs de mayor tamaño.
+    // Fila inferior: CUTOFF, RESO y ENV AMT, con knobs de mayor tamano.
     // Se baja ligeramente para dejar espacio a los valores de la fila superior.
     placeFilterKnob (cutoff, 716, 286, 88, 76);
     placeFilterKnob (reso,   808, 286, 88, 76);
