@@ -1,13 +1,19 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "SpectralParams.h"
+#include <functional>
 
 // Editor del espectro: barras de armonicos 1..128. Arrastra para dibujar, clic derecho
 // o Alt para borrar. Muestra tenue el espectro que estas editando (A o B) y brillante
 // el resultado final tras MORPH, TILT, FORMANT, COMB, BLUR y SHIFT.
-class SpectralDisplay : public juce::Component, private juce::Timer
+class SpectralDisplay : public juce::Component,
+                        public juce::FileDragAndDropTarget,
+                        private juce::Timer
 {
 public:
+    // Se llama al soltar un archivo de audio sobre el visor
+    std::function<void (const juce::File&)> onAudioFile;
+
     explicit SpectralDisplay (juce::AudioProcessorValueTreeState& state) : apvts (state)
     {
         startTimerHz (20);
@@ -98,8 +104,46 @@ public:
         g.drawText (title, juce::roundToInt (bounds.getX()) + 8,
                     juce::roundToInt (bounds.getY()) + 3, 150, 12, juce::Justification::left);
         g.setColour (juce::Colours::white.withAlpha (0.35f));
-        g.drawText ("drag = draw   right-click = erase", juce::roundToInt (bounds.getRight()) - 190,
-                    juce::roundToInt (bounds.getY()) + 3, 184, 12, juce::Justification::right);
+        g.drawText (store->hasAudio() ? "right-click = erase   |   drop audio to replace"
+                                      : "drag = draw   |   drop an audio file here",
+                    juce::roundToInt (bounds.getRight()) - 250, juce::roundToInt (bounds.getY()) + 3,
+                    244, 12, juce::Justification::right);
+
+        // marca de version: permite saber que compilacion se esta ejecutando
+        g.setFont (juce::Font (juce::FontOptions (8.5f)));
+        g.setColour (juce::Colours::white.withAlpha (0.22f));
+        g.drawText ("SP v3", juce::roundToInt (bounds.getRight()) - 40, juce::roundToInt (bounds.getBottom()) - 11,
+                    36, 10, juce::Justification::right);
+
+        if (dragHover)
+        {
+            g.setColour (accent.withAlpha (0.22f));
+            g.fillRoundedRectangle (bounds, 6.0f);
+            g.setColour (accent);
+            g.drawRoundedRectangle (bounds, 6.0f, 2.0f);
+            g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
+            g.drawText ("DROP AUDIO TO ANALYSE", juce::roundToInt (bounds.getX()), juce::roundToInt (bounds.getY()),
+                        juce::roundToInt (bounds.getWidth()), juce::roundToInt (bounds.getHeight()),
+                        juce::Justification::centred);
+        }
+    }
+
+    // --- Arrastrar y soltar audio para analizarlo ---
+    bool isInterestedInFileDrag (const juce::StringArray& files) override
+    {
+        if (files.isEmpty())
+            return false;
+        const auto ext = juce::File (files[0]).getFileExtension().toLowerCase();
+        return ext == ".wav" || ext == ".aif" || ext == ".aiff" || ext == ".flac" || ext == ".mp3";
+    }
+    void fileDragEnter (const juce::StringArray&, int, int) override { dragHover = true; repaint(); }
+    void fileDragExit (const juce::StringArray&) override            { dragHover = false; repaint(); }
+    void filesDropped (const juce::StringArray& files, int, int) override
+    {
+        dragHover = false;
+        if (! files.isEmpty() && onAudioFile)
+            onAudioFile (juce::File (files[0]));
+        repaint();
     }
 
     void mouseDown (const juce::MouseEvent& e) override { lastIndex = -1; paintAt (e); }
@@ -167,5 +211,6 @@ private:
     spectral::SpectrumStore* store = nullptr;
     spectral::UnitParamPtrs ptrs;
     int editSlot = 0, lastIndex = -1;
+    bool dragHover = false;
     float lastValue = 0.0f, lastKey = -1.0f;
 };
