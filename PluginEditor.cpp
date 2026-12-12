@@ -302,10 +302,17 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
 
     // --- Oscilador ESPECTRAL ---
     addToPage (0, spDisplay);
+    spDisplay.onAudioFile = [this] (const juce::File& f) { proc.loadSpectralFile (activeLayer, f); };
     addToPage (0, spABtn);
     addToPage (0, spBBtn);
     addToPage (0, spRndBtn);
     spAudioBtn.setClickingTogglesState (true);
+    // Si se activa AUDIO sin tener nada cargado, se abre directamente el selector de archivos
+    spAudioBtn.onClick = [this]
+    {
+        if (spAudioBtn.getToggleState() && ! proc.getSpectrumStore (activeLayer).hasAudio())
+            chooseSpectralFile();
+    };
     addToPage (0, spAudioBtn);
     addToPage (0, spPresetBox);
 
