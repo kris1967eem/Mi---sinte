@@ -86,7 +86,7 @@ public:
             }
             case WarpMirror:
             {
-                const float t = 1.0f - 0.5f * amt;
+                const float t = 1.0f - 0.85f * amt;
                 return p < t ? (p / t) : (1.0f - (p - t) / (1.0f - t));
             }
             case WarpPhasePM:
@@ -98,6 +98,28 @@ public:
                 return p;
         }
     }
+
+    static inline float applySampleWarp(float s, int mode, float amt) noexcept
+    {
+        if (mode == WarpFold && amt > 0.001f)
+        {
+            const float drive = 1.0f + 6.0f * amt;
+            const float u = 0.25f * (s * drive) + 0.25f;
+            const float fracU = u - std::floor(u);
+            return 1.0f - 4.0f * std::abs(fracU - 0.5f);
+        }
+        return s;
+    }
+
+    // Genera una previsualizacion fiel de los modos modales (Inharmonic / Freq Shift) para el visor
+    static void renderModalPreview(const float* mip4Frame0,
+                                   const float* mip4Frame1,
+                                   float blend,
+                                   float* outSamples,
+                                   int numOutSamples,
+                                   int mode,
+                                   float amt,
+                                   float refHz = 220.0f) noexcept;
 
 private:
     static inline float hermite4(float xm1, float x0, float x1, float x2, float t) noexcept

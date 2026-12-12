@@ -5,6 +5,7 @@
 #include <cmath>
 #include <functional>
 #include <memory>
+#include <vector>
 #include "DiffraktParams.h"
 #include "Wavetable/WTData.h"
 #include "Wavetable/WTOscillator.h"
@@ -316,6 +317,19 @@ private:
         const float* selected1  = spectral ? wt.spectralFrame (f1, 0)  : wt.frame (f1, 0);
         const float* selected2  = spectral ? wt.spectralFrame (f2, 0)  : wt.frame (f2, 0);
 
+        const bool isModal = (warpMode == wavetable::WTOscillator::WarpInharmonic
+                              || warpMode == wavetable::WTOscillator::WarpFreqShift)
+                             && (warpAmount > 0.001f);
+        float modalPreview[kColumns + 1] {};
+        if (isModal)
+        {
+            const float* mip4_0 = spectral ? wt.spectralFrame (f0, 4) : wt.frame (f0, 4);
+            const float* mip4_1 = spectral ? wt.spectralFrame (f1, 4) : wt.frame (f1, 4);
+            wavetable::WTOscillator::renderModalPreview (mip4_0, mip4_1, blend,
+                                                         modalPreview, kColumns + 1,
+                                                         warpMode, warpAmount);
+        }
+
         const float snappedPos = (interpolation <= 0.001f && effSteps > 1)
             ? (static_cast<float> (k0) / static_cast<float> (effSteps - 1))
             : pos;
@@ -345,6 +359,8 @@ private:
         // Draw farthest frames first so nearer frames naturally sit in front.
         const int selectedRow = juce::jlimit (0, kRows - 1,
                                               (int) std::round (snappedPos * (float) (kRows - 1)));
+        const bool isSelfPm = (warpMode == wavetable::WTOscillator::WarpPhasePM) && (warpAmount > 0.001f);
+
         for (int row = kRows - 1; row >= 0; --row)
         {
             const float depth = (float) row / (float) (kRows - 1);
@@ -359,38 +375,68 @@ private:
             const float rowWaveHeight = waveHeight * (1.0f - depth * 0.38f);
 
             const float* data = spectral ? wt.spectralFrame (frame, 0) : wt.frame (frame, 0);
+            float pmPrev0 = 0.0f;
+            float pmPrev1 = 0.0f;
             juce::Path wave;
+
             for (int column = 0; column <= kColumns; ++column)
             {
                 const float phase0 = (float) column / (float) kColumns;
-                const float phase = wavetable::WTOscillator::warpPhase (phase0, warpMode, warpAmount);
-                const float sampleIndex = phase * (float) N;
-                const int i0 = ((int) sampleIndex) & (N - 1);
-                const int i1 = (i0 + 1) & (N - 1);
-                const float fraction = sampleIndex - std::floor (sampleIndex);
-                float sample = data[i0] + (data[i1] - data[i0]) * fraction;
+                float sample = 0.0f;
 
-                // Replace the selected row with the exact interpolated WT POS frame.
-                if (selected)
+                if (selected && isModal)
                 {
-                    const float a = selected0[i0] + (selected0[i1] - selected0[i0]) * fraction;
-                    const float b = selected1[i0] + (selected1[i1] - selected1[i0]) * fraction;
-                    const float sLin = a + (b - a) * blend;
-                    if (cubic > 0.001f && blend > 0.0005f)
+                    sample = modalPreview[column];
+                }
+                else
+                {
+                    float phase = phase0;
+                    if (isSelfPm)
                     {
-                        const float sm1 = selectedM1[i0] + (selectedM1[i1] - selectedM1[i0]) * fraction;
-                        const float s2  = selected2[i0]  + (selected2[i1]  - selected2[i0])  * fraction;
-                        const float c0 = a;
-                        const float c1 = 0.5f * (b - sm1);
-                        const float c2 = sm1 - 2.5f * a + 2.0f * b - 0.5f * s2;
-                        const float c3 = 0.5f * (s2 - sm1) + 1.5f * (a - b);
-                        const float sCub = ((c3 * blend + c2) * blend + c1) * blend + c0;
-                        sample = sLin + (sCub - sLin) * cubic;
+                        const float fb = 0.5f * (pmPrev0 + pmPrev1);
+                        phase = phase0 + 0.65f * warpAmount * fb;
+                        phase -= std::floor (phase);
                     }
-                    else
+                    else if (warpMode != wavetable::WTOscillator::WarpOff
+                             && warpMode != wavetable::WTOscillator::WarpFold
+                             && ! isModal
+                             && warpAmount > 0.001f)
                     {
-                        sample = sLin;
+                        phase = wavetable::WTOscillator::warpPhase (phase0, warpMode, warpAmount);
                     }
+
+                    const float sampleIndex = phase * (float) N;
+                    const int i0 = ((int) sampleIndex) & (N - 1);
+                    const int i1 = (i0 + 1) & (N - 1);
+                    const float fraction = sampleIndex - std::floor (sampleIndex);
+                    sample = data[i0] + (data[i1] - data[i0]) * fraction;
+
+                    // Replace the selected row with the exact interpolated WT POS frame.
+                    if (selected)
+                    {
+                        const float a = selected0[i0] + (selected0[i1] - selected0[i0]) * fraction;
+                        const float b = selected1[i0] + (selected1[i1] - selected1[i0]) * fraction;
+                        const float sLin = a + (b - a) * blend;
+                        if (cubic > 0.001f && blend > 0.0005f)
+                        {
+                            const float sm1 = selectedM1[i0] + (selectedM1[i1] - selectedM1[i0]) * fraction;
+                            const float s2  = selected2[i0]  + (selected2[i1]  - selected2[i0])  * fraction;
+                            const float c0 = a;
+                            const float c1 = 0.5f * (b - sm1);
+                            const float c2 = sm1 - 2.5f * a + 2.0f * b - 0.5f * s2;
+                            const float c3 = 0.5f * (s2 - sm1) + 1.5f * (a - b);
+                            const float sCub = ((c3 * blend + c2) * blend + c1) * blend + c0;
+                            sample = sLin + (sCub - sLin) * cubic;
+                        }
+                        else
+                        {
+                            sample = sLin;
+                        }
+                    }
+
+                    sample = wavetable::WTOscillator::applySampleWarp (sample, warpMode, warpAmount);
+                    pmPrev1 = pmPrev0;
+                    pmPrev0 = sample;
                 }
 
                 sample = std::clamp (sample, -1.15f, 1.15f);
