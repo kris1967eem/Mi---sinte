@@ -52,8 +52,14 @@ public:
             g.drawText (juce::String (h), juce::roundToInt (area.getX() + colW * (float) (h - 1)) - 2,
                         juce::roundToInt (area.getBottom()) + 1, 26, 11, juce::Justification::left);
 
+        const auto prm = ptrs.read();
+        const bool audioA = prm.audio && store->hasAudio();
+
         float a[spectral::kSrcHarm], b[spectral::kSrcHarm];
-        store->copy (0, a);
+        if (audioA)
+            store->getFrame (prm.scan, a);
+        else
+            store->copy (0, a);
         store->copy (1, b);
 
         // espectro en edicion (tenue)
@@ -67,7 +73,7 @@ public:
 
         // resultado final (brillante)
         float amp[spectral::kMaxHarm + 2];
-        spectral::shapeSpectrum (a, b, ptrs.read(), spectral::kSrcHarm, amp);
+        spectral::shapeSpectrum (a, b, prm, spectral::kSrcHarm, amp);
 
         float peak = 1.0e-6f;
         for (int h = 1; h <= spectral::kSrcHarm; ++h)
@@ -86,8 +92,11 @@ public:
 
         g.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)));
         g.setColour (accent.withAlpha (0.9f));
-        g.drawText (editSlot == 0 ? "EDITING A" : "EDITING B", juce::roundToInt (bounds.getX()) + 8,
-                    juce::roundToInt (bounds.getY()) + 3, 90, 12, juce::Justification::left);
+        juce::String title = (editSlot == 0) ? "EDITING A" : "EDITING B";
+        if (editSlot == 0 && audioA)
+            title = "A = AUDIO  (root " + juce::String (juce::roundToInt (store->getRootHz())) + " Hz)";
+        g.drawText (title, juce::roundToInt (bounds.getX()) + 8,
+                    juce::roundToInt (bounds.getY()) + 3, 150, 12, juce::Justification::left);
         g.setColour (juce::Colours::white.withAlpha (0.35f));
         g.drawText ("drag = draw   right-click = erase", juce::roundToInt (bounds.getRight()) - 190,
                     juce::roundToInt (bounds.getY()) + 3, 184, 12, juce::Justification::right);
@@ -106,6 +115,10 @@ private:
     void paintAt (const juce::MouseEvent& e)
     {
         if (store == nullptr)
+            return;
+
+        // Con el audio activo, el espectro A lo marca el audio: no se dibuja encima
+        if (editSlot == 0 && ptrs.audio != nullptr && ptrs.audio->load (std::memory_order_relaxed) > 0.5f && store->hasAudio())
             return;
 
         const auto area = plotArea();
@@ -141,7 +154,7 @@ private:
 
         const auto p = ptrs.read();
         const float key = p.morph * 3.0f + p.tilt * 5.0f + p.formPos * 7.0f + p.formAmt * 11.0f
-                        + p.comb * 13.0f + p.blur * 17.0f + p.shift * 19.0f
+                        + p.comb * 13.0f + p.blur * 17.0f + p.shift * 19.0f + p.scan * 23.0f + (p.audio ? 29.0f : 0.0f)
                         + (float) store->getVersion() * 0.001f + (float) editSlot * 100.0f;
         if (key != lastKey)
         {

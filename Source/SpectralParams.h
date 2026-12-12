@@ -25,6 +25,8 @@ inline void addParameters (juce::AudioProcessorValueTreeState::ParameterLayout& 
     add ("sp_blur",   "SP Blur",     0.0f, 1.0f, 0.0f);
     add ("sp_shift",  "SP Shift",   -1.0f, 1.0f, 0.0f);
     add ("sp_phase",  "SP Phase",    0.0f, 1.0f, 0.0f);
+    add ("sp_scan",   "SP Scan",     0.0f, 1.0f, 0.0f);
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { p + "sp_audio", 1 }, label + "SP Audio", false));
 }
 
 struct UnitParamPtrs
@@ -37,6 +39,8 @@ struct UnitParamPtrs
     std::atomic<float>* blur = nullptr;
     std::atomic<float>* shift = nullptr;
     std::atomic<float>* phase = nullptr;
+    std::atomic<float>* scan = nullptr;
+    std::atomic<float>* audio = nullptr;
 
     void bind (juce::AudioProcessorValueTreeState& s, const juce::String& p)
     {
@@ -48,6 +52,8 @@ struct UnitParamPtrs
         blur    = s.getRawParameterValue (p + "sp_blur");
         shift   = s.getRawParameterValue (p + "sp_shift");
         phase   = s.getRawParameterValue (p + "sp_phase");
+        scan    = s.getRawParameterValue (p + "sp_scan");
+        audio   = s.getRawParameterValue (p + "sp_audio");
     }
 
     Params read() const noexcept
@@ -65,6 +71,8 @@ struct UnitParamPtrs
         r.blur    = get (blur);
         r.shift   = get (shift);
         r.phase   = get (phase);
+        r.scan    = get (scan);
+        r.audio   = get (audio) > 0.5f;
         return r;
     }
 };

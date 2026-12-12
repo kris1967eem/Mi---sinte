@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstring>
 #include <complex>
+#include <vector>
 
 namespace spectral
 {
@@ -21,6 +22,7 @@ inline constexpr int kSrcHarm   = 128;    // armonicos editables por espectro (1
 inline constexpr int kTableSize = 1024;   // muestras por ciclo
 inline constexpr int kMaxHarm   = 480;    // armonico maximo que puede contener la tabla
 inline constexpr int kNumSlots  = 2;      // espectros A y B
+inline constexpr int kMaxFrames = 64;     // fotogramas del analisis de audio
 inline constexpr double kPi     = 3.14159265358979323846;
 
 struct Params
@@ -33,11 +35,14 @@ struct Params
     float blur     = 0.0f;   // 0..1   difuminado entre armonicos
     float shift    = 0.0f;   // -1..1  escala del espectro (0.5x .. 2x)
     float phase    = 0.0f;   // 0..1   fase ordenada -> fase aleatoria
+    float scan     = 0.0f;   // 0..1   posicion dentro del audio analizado
+    bool  audio    = false;  // true: el espectro A sale del audio analizado
 
     bool operator== (const Params& o) const noexcept
     {
         return morph == o.morph && tilt == o.tilt && formPos == o.formPos && formAmt == o.formAmt
-            && comb == o.comb && blur == o.blur && shift == o.shift && phase == o.phase;
+            && comb == o.comb && blur == o.blur && shift == o.shift && phase == o.phase
+            && scan == o.scan && audio == o.audio;
     }
 };
 
@@ -150,6 +155,50 @@ public:
             dst[i] = data[slot][i].load (std::memory_order_relaxed);
     }
 
+    // --- Fotogramas obtenidos del analisis de un audio ---
+    void setFrames (const float* src /* n x kSrcHarm */, int n, float rootHz) noexcept
+    {
+        n = std::clamp (n, 0, kMaxFrames);
+        numFrames.store (0, std::memory_order_release);
+        for (int f = 0; f < n; ++f)
+            for (int i = 0; i < kSrcHarm; ++i)
+                frames[f][i].store (std::clamp (src[f * kSrcHarm + i], 0.0f, 1.0f), std::memory_order_relaxed);
+        root.store (rootHz, std::memory_order_relaxed);
+        numFrames.store (n, std::memory_order_release);
+        version.fetch_add (1, std::memory_order_release);
+    }
+
+    void clearFrames() noexcept
+    {
+        numFrames.store (0, std::memory_order_release);
+        version.fetch_add (1, std::memory_order_release);
+    }
+
+    bool hasAudio() const noexcept { return numFrames.load (std::memory_order_acquire) > 0; }
+    float getRootHz() const noexcept { return root.load (std::memory_order_relaxed); }
+
+    // Espectro del audio en la posicion 'scan01' (interpola entre fotogramas)
+    void getFrame (float scan01, float* out) const noexcept
+    {
+        const int n = numFrames.load (std::memory_order_acquire);
+        if (n <= 0)
+        {
+            for (int i = 0; i < kSrcHarm; ++i) out[i] = 0.0f;
+            return;
+        }
+
+        const float pos = std::clamp (scan01, 0.0f, 1.0f) * (float) (n - 1);
+        const int f0 = std::min ((int) pos, n - 1);
+        const int f1 = std::min (f0 + 1, n - 1);
+        const float fr = pos - (float) f0;
+        for (int i = 0; i < kSrcHarm; ++i)
+        {
+            const float x = frames[f0][i].load (std::memory_order_relaxed);
+            const float y = frames[f1][i].load (std::memory_order_relaxed);
+            out[i] = x + (y - x) * fr;
+        }
+    }
+
     float get (int slot, int index) const noexcept { return data[slot][index].load (std::memory_order_relaxed); }
     int getVersion() const noexcept { return version.load (std::memory_order_acquire); }
 
@@ -188,6 +237,9 @@ public:
 
 private:
     std::atomic<float> data[kNumSlots][kSrcHarm];
+    std::atomic<float> frames[kMaxFrames][kSrcHarm];
+    std::atomic<float> root { 0.0f };
+    std::atomic<int> numFrames { 0 };
     std::atomic<int> version { 0 };
 };
 
@@ -344,6 +396,122 @@ private:
 
 inline const Fft& fft() noexcept { static const Fft f; return f; }
 
+// ------------------------------------------------------------- analisis de audio
+// Convierte un audio mono en 'nFrames' espectros de armonicos (kSrcHarm cada uno).
+// Detecta la fundamental del conjunto del audio (producto armonico) y mide, en cada
+// fotograma, el pico del espectro alrededor de cada multiplo de esa fundamental.
+// Se ejecuta fuera del hilo de audio (reserva memoria).
+inline bool analyseAudio (const float* mono, int numSamples, double sr,
+                          std::vector<float>& outFrames, int& nFrames, float& rootHz)
+{
+    constexpr int N = 4096;
+    if (mono == nullptr || numSamples < 256 || sr <= 0.0)
+        return false;
+
+    // FFT compleja generica de tamano N (radix-2 iterativa)
+    auto fftN = [] (std::vector<float>& re, std::vector<float>& im)
+    {
+        for (int i = 1, j = 0; i < N; ++i)
+        {
+            int bit = N >> 1;
+            for (; j & bit; bit >>= 1) j ^= bit;
+            j ^= bit;
+            if (i < j) { std::swap (re[i], re[j]); std::swap (im[i], im[j]); }
+        }
+        for (int len = 2; len <= N; len <<= 1)
+        {
+            const double ang = -2.0 * kPi / (double) len;
+            const float wlr = (float) std::cos (ang), wli = (float) std::sin (ang);
+            for (int i = 0; i < N; i += len)
+            {
+                float wr = 1.0f, wi = 0.0f;
+                for (int k = 0; k < len / 2; ++k)
+                {
+                    const int u = i + k, v = i + k + len / 2;
+                    const float tr = re[v] * wr - im[v] * wi, ti = re[v] * wi + im[v] * wr;
+                    re[v] = re[u] - tr; im[v] = im[u] - ti;
+                    re[u] += tr;        im[u] += ti;
+                    const float nwr = wr * wlr - wi * wli;
+                    wi = wr * wli + wi * wlr; wr = nwr;
+                }
+            }
+        }
+    };
+
+    nFrames = std::clamp (numSamples / 2048, 1, kMaxFrames);
+    std::vector<float> window (N), re (N), im (N);
+    for (int i = 0; i < N; ++i) window[i] = 0.5f - 0.5f * std::cos (2.0f * (float) kPi * (float) i / (float) N);
+
+    std::vector<std::vector<float>> mags ((size_t) nFrames, std::vector<float> (N / 2));
+    std::vector<float> avg (N / 2, 0.0f);
+
+    for (int f = 0; f < nFrames; ++f)
+    {
+        const int centre = (nFrames == 1) ? numSamples / 2
+                         : (int) ((double) f / (double) (nFrames - 1) * (double) (numSamples - 1));
+        const int start = centre - N / 2;
+        for (int i = 0; i < N; ++i)
+        {
+            const int idx = start + i;
+            re[i] = (idx >= 0 && idx < numSamples) ? mono[idx] * window[i] : 0.0f;
+            im[i] = 0.0f;
+        }
+        fftN (re, im);
+        for (int k = 0; k < N / 2; ++k)
+        {
+            const float m = std::sqrt (re[k] * re[k] + im[k] * im[k]);
+            mags[(size_t) f][(size_t) k] = m;
+            avg[(size_t) k] += m / (float) nFrames;
+        }
+    }
+
+    // Fundamental: producto armonico sobre el espectro medio (40 .. 1500 Hz)
+    const double binHz = sr / (double) N;
+    const int kMin = std::max (2, (int) (40.0 / binHz)), kMax = std::min (N / 8, (int) (1500.0 / binHz));
+    double bestScore = 0.0; int bestK = 0;
+    for (int k = kMin; k <= kMax; ++k)
+    {
+        double score = 1.0;
+        for (int r = 1; r <= 4; ++r)
+        {
+            // maximo en +-1 bin: un armonico entre dos bins no debe perder frente a uno alineado
+            const int c = std::min (k * r, N / 2 - 2);
+            const float m = (c < 24) ? avg[(size_t) c]
+                                     : std::max (avg[(size_t) c - 1], std::max (avg[(size_t) c], avg[(size_t) c + 1]));
+            score *= (double) m + 1.0e-9;
+        }
+        if (score > bestScore) { bestScore = score; bestK = k; }
+    }
+
+    double f0 = 110.0;
+    if (bestK > 0)
+    {
+        const double a = avg[(size_t) bestK - 1], b = avg[(size_t) bestK], c = avg[(size_t) bestK + 1];
+        const double den = a - 2.0 * b + c;
+        const double off = std::abs (den) > 1.0e-12 ? 0.5 * (a - c) / den : 0.0;
+        f0 = ((double) bestK + std::clamp (off, -0.5, 0.5)) * binHz;
+    }
+    rootHz = (float) f0;
+
+    // Amplitud de cada armonico = pico del espectro en su banda
+    outFrames.assign ((size_t) nFrames * (size_t) kSrcHarm, 0.0f);
+    float globalMax = 1.0e-9f;
+    for (int f = 0; f < nFrames; ++f)
+        for (int h = 1; h <= kSrcHarm; ++h)
+        {
+            const double lo = ((double) h - 0.5) * f0 / binHz, hi = ((double) h + 0.5) * f0 / binHz;
+            if (hi >= N / 2 - 1 || (double) h * f0 >= 0.45 * sr) break;
+            float peak = 0.0f;
+            for (int k = std::max (1, (int) std::ceil (lo)); k <= (int) hi; ++k)
+                peak = std::max (peak, mags[(size_t) f][(size_t) k]);
+            outFrames[(size_t) f * kSrcHarm + (size_t) h - 1] = peak;
+            globalMax = std::max (globalMax, peak);
+        }
+
+    for (auto& v : outFrames) v = std::clamp (v / globalMax, 0.0f, 1.0f);
+    return true;
+}
+
 // ---------------------------------------------------------------- tabla por voz
 class Table
 {
@@ -368,7 +536,10 @@ public:
             return;
 
         float a[kSrcHarm], b[kSrcHarm], amp[kMaxHarm + 2];
-        store.copy (0, a);
+        if (p.audio && store.hasAudio())
+            store.getFrame (p.scan, a);
+        else
+            store.copy (0, a);
         store.copy (1, b);
         shapeSpectrum (a, b, p, allowed, amp);
 
