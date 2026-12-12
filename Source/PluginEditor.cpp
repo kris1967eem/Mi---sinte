@@ -377,6 +377,41 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     oscVolSlider.setColour (juce::Slider::trackColourId, kOrange);
     addToPage (0, oscVolSlider);
 
+    oscPanLabel.setText ("PAN", juce::dontSendNotification);
+    oscPanLabel.setJustificationType (juce::Justification::centredLeft);
+    oscPanLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.75f));
+    oscPanLabel.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+    addToPage (0, oscPanLabel);
+
+    oscPanSlider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
+    oscPanSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 32, 16);
+    oscPanSlider.getProperties().set ("bipolarArc", true);
+    oscPanSlider.setDoubleClickReturnValue (true, 0.0);
+    oscPanSlider.setColour (juce::Slider::rotarySliderFillColourId, kOrange);
+    oscPanSlider.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff23293a));
+    oscPanSlider.setColour (juce::Slider::thumbColourId, kOrange.brighter (0.5f));
+    oscPanSlider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+    oscPanSlider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white.withAlpha (0.85f));
+    oscPanSlider.textFromValueFunction = [] (double val)
+    {
+        const int pct = juce::roundToInt (val * 100.0);
+        if (pct == 0)
+            return juce::String ("C");
+        return juce::String (std::abs (pct)) + (pct < 0 ? "L" : "R");
+    };
+    oscPanSlider.valueFromTextFunction = [] (const juce::String& str)
+    {
+        const auto t = str.trim().toUpperCase();
+        if (t == "C" || t == "CENTER" || t == "CENTRE")
+            return 0.0;
+        const auto clean = t.retainCharacters ("0123456789.-");
+        double v = clean.isNotEmpty() ? clean.getDoubleValue() : 0.0;
+        if (t.containsChar ('L') && v > 0.0)
+            v = -v;
+        return juce::jlimit (-1.0, 1.0, v / 100.0);
+    };
+    addToPage (0, oscPanSlider);
+
     syncBtn.setClickingTogglesState (true);
     resetBtn.setClickingTogglesState (true);
     addToPage (0, syncBtn);
@@ -609,10 +644,15 @@ void MiSinteEditor::rebindActiveUnit()
             proc.apvts, diffrakt::unitPrefix (activeLayer, k) + "on", oscLedBtn[k]);
     }
 
-    // Volumen independiente (oscilador activo, Noise o Sampler)
+    // Volumen y panorama independientes (oscilador activo, Noise o Sampler)
     oscVolAttach.reset();
     oscVolAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
         proc.apvts, p + "vol", oscVolSlider);
+
+    oscPanAttach.reset();
+    oscPanAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+        proc.apvts, p + "pan", oscPanSlider);
+    oscPanSlider.updateText();
 
     // Filtro, Amp Env y Filter Env propios del motor activo (incluidos Noise y Sampler)
     filterAttach.reset();
@@ -661,7 +701,7 @@ void MiSinteEditor::rebindActiveUnit()
         rebindKnob (fine,   p + "fine");
     }
 
-    // Controles exclusivos de los 8 osciladores (VA/WT/FM/GRA)
+    // Controles exclusivos de los 10 motores (VA/WT/FM/GRA/SP)
     syncA.reset();
     resetA.reset();
     wtOneShotAttach.reset();
@@ -1092,6 +1132,7 @@ void MiSinteEditor::applyEnabledStates()
     updateOscVisibility();
     updateChordControls();
 }
+
 void MiSinteEditor::updateOscVisibility()
 {
     const bool onOsc     = (currentPage == 0);
@@ -1114,26 +1155,30 @@ void MiSinteEditor::updateOscVisibility()
     oscVolSlider.setColour (juce::Slider::trackColourId, accent);
     oscVolSlider.setAlpha (cachedUnitOn ? 1.0f : 0.45f);
     oscVolLabel.setAlpha (cachedUnitOn ? 0.85f : 0.45f);
+
+    oscPanSlider.setColour (juce::Slider::rotarySliderFillColourId, accent);
+    oscPanSlider.setColour (juce::Slider::thumbColourId, accent.brighter (0.5f));
+    oscPanSlider.setAlpha (cachedUnitOn ? 1.0f : 0.45f);
+    oscPanLabel.setAlpha (cachedUnitOn ? 0.85f : 0.45f);
+    oscPanSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, S (32), S (16));
+
     const bool isSp = (activeOscTab == diffrakt::OscSP);
     const bool showVol = onOsc && (isVa || isWt || isFm || isGra || isSp || isNoise || isSampler);
     oscVolLabel.setVisible (showVol);
     oscVolSlider.setVisible (showVol);
+    oscPanLabel.setVisible (showVol);
+    oscPanSlider.setVisible (showVol);
 
+    int volLabelY = 221;
     if (isNoise)
-    {
-        oscVolLabel.setBounds  (S (22), S (198), S (30),  S (16));
-        oscVolSlider.setBounds (S (54), S (197), S (262), S (18));
-    }
+        volLabelY = 198;
     else if (isSampler || isFm || isGra || isSp)
-    {
-        oscVolLabel.setBounds  (S (22), S (344), S (30),  S (16));
-        oscVolSlider.setBounds (S (54), S (343), S (262), S (18));
-    }
-    else
-    {
-        oscVolLabel.setBounds  (S (22), S (221), S (30),  S (16));
-        oscVolSlider.setBounds (S (54), S (220), S (262), S (18));
-    }
+        volLabelY = 345;
+
+    oscVolLabel.setBounds  (S (22),  S (volLabelY),     S (28),  S (16));
+    oscVolSlider.setBounds (S (52),  S (volLabelY - 1), S (172), S (18));
+    oscPanLabel.setBounds  (S (228), S (volLabelY),     S (26),  S (16));
+    oscPanSlider.setBounds (S (255), S (volLabelY - 5), S (62),  S (26));
 
     // Visores
     waveDisplay.setVisible (onOsc && ! isNs && ! isFm && ! isGra && ! isSp);
@@ -1967,6 +2012,7 @@ void MiSinteEditor::resized()
 
     waveDisplay.setBounds (S (22), S (116), S (294), S (86));
     oscVolLabel.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
+    oscPanLabel.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
 
     placeKnob (pulseWidth, 38,  kMidY, 78, 92, s);
     placeKnob (syncFreq,   126, kMidY, 78, 92, s);

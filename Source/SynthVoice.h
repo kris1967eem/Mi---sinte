@@ -48,6 +48,7 @@ struct OscUnitParams
 {
     std::atomic<float>* on       = nullptr;
     std::atomic<float>* vol      = nullptr;
+    std::atomic<float>* pan      = nullptr;
     std::atomic<float>* reset    = nullptr;
 
     std::atomic<float>* octave   = nullptr;
@@ -481,6 +482,8 @@ public:
 
                 rt.activeInNote = isOn;
                 rt.filter.reset();
+                rt.panSmooth = (up.pan != nullptr) ? up.pan->load (std::memory_order_relaxed) : 0.0f;
+                ns_dsp::computeStereoPanMatrix (rt.panSmooth, rt.panGLL, rt.panGLR, rt.panGRL, rt.panGRR);
 
                 if (! isOn)
                 {
@@ -678,6 +681,9 @@ public:
                         rt.activeInNote = true;
                         rt.glideNote = targetNote;
                         rt.filter.reset();
+                        rt.panSmooth = (up.pan != nullptr) ? up.pan->load (std::memory_order_relaxed) : 0.0f;
+                        ns_dsp::computeStereoPanMatrix (rt.panSmooth, rt.panGLL, rt.panGLR, rt.panGRL, rt.panGRR);
+
                         const int nUni = juce::jlimit (1, kMaxUnison, (up.unison != nullptr) ? (int) up.unison->load() : 1);
                         const bool rst = (up.reset != nullptr) && (up.reset->load() > 0.5f);
 
@@ -817,6 +823,9 @@ private:
         double glideNote = 60.0;
         int activeUnisonCount = 1;
         bool activeInNote = false;
+
+        float panSmooth = 0.0f;
+        float panGLL = 1.0f, panGLR = 0.0f, panGRL = 0.0f, panGRR = 1.0f;
     };
 
     static double frac (double x) { return x - std::floor (x); }
@@ -1009,6 +1018,21 @@ private:
         controlUpdateUnit (up, rt, sr, n, chunk, isGra);
 
         const double unitVol    = (double) up.vol->load (std::memory_order_relaxed);
+        const float targetPan   = (up.pan != nullptr) ? up.pan->load (std::memory_order_relaxed) : 0.0f;
+        const float panAlpha    = 1.0f - std::exp (-(float) chunk / (0.012f * (float) sr));
+        rt.panSmooth += (targetPan - rt.panSmooth) * panAlpha;
+        if (std::abs (targetPan - rt.panSmooth) < 1.0e-4f)
+            rt.panSmooth = targetPan;
+
+        float tGLL = 1.0f, tGLR = 0.0f, tGRL = 0.0f, tGRR = 1.0f;
+        ns_dsp::computeStereoPanMatrix (rt.panSmooth, tGLL, tGLR, tGRL, tGRR);
+        const float invChunk = 1.0f / (float) std::max (1, chunk);
+        const float dGLL = (tGLL - rt.panGLL) * invChunk;
+        const float dGLR = (tGLR - rt.panGLR) * invChunk;
+        const float dGRL = (tGRL - rt.panGRL) * invChunk;
+        const float dGRR = (tGRR - rt.panGRR) * invChunk;
+        float curGLL = rt.panGLL, curGLR = rt.panGLR, curGRL = rt.panGRL, curGRR = rt.panGRR;
+
         const int filterType    = (int) up.filterType->load();
         const double cutoffBase = (double) up.cutoff->load();
         const double envAmt     = (double) up.envAmount->load();
@@ -1231,11 +1255,20 @@ private:
             float sampleL = 0.0f, sampleR = 0.0f;
             rt.filter.processStereo (sumL * unitVol, sumR * unitVol, sampleL, sampleR);
 
+            curGLL += dGLL; curGLR += dGLR; curGRL += dGRL; curGRR += dGRR;
+            const float panL = curGLL * sampleL + curGLR * sampleR;
+            const float panR = curGRL * sampleL + curGRR * sampleR;
+
             const float amp = env * level * lfoVol;
-            outL[startPos + i] += sampleL * amp;
+            outL[startPos + i] += panL * amp;
             if (outR != nullptr)
-                outR[startPos + i] += sampleR * amp;
+                outR[startPos + i] += panR * amp;
         }
+
+        rt.panGLL = tGLL;
+        rt.panGLR = tGLR;
+        rt.panGRL = tGRL;
+        rt.panGRR = tGRR;
 
         if (isGra && publishDisplay && up.dispGra != nullptr)
             granEngines[(size_t) layer].publish (*up.dispGra);
