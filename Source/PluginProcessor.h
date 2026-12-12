@@ -10,6 +10,7 @@
 #include "FilterResponseDisplay.h"
 #include "NoiseSamplerEngine.h"
 #include "GranularParams.h"
+#include "SpectralCore.h"
 #include "SynthVoice.h"
 
 class MiSinteProcessor : public juce::AudioProcessor
@@ -85,6 +86,12 @@ public:
         return granInfo[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
     }
 
+    // --- Oscilador espectral (espectros A y B por capa) ---
+    spectral::SpectrumStore& getSpectrumStore (int layer)
+    {
+        return spectra[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
+    }
+
     // --- Sampler ---
     std::shared_ptr<const SamplerData> getSamplerData() const
     {
@@ -132,6 +139,7 @@ private:
     std::array<juce::String, diffrakt::kNumLayers> granularPath;
     std::array<granular::GranularDisplayState, diffrakt::kNumLayers> granDisplays;
     std::array<granular::GranularSampleInfo, diffrakt::kNumLayers> granInfo;
+    std::array<spectral::SpectrumStore, diffrakt::kNumLayers> spectra;
 
     NoiseEngine noiseEngine;
     NoiseParams noiseParams;

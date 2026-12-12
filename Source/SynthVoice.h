@@ -12,6 +12,7 @@
 #include "FM/FMAlgorithm.h"
 #include "FM/FMOscillator.h"
 #include "GranularParams.h"
+#include "SpectralParams.h"
 
 constexpr int kLfoTableSize = 2048;
 constexpr int kNumLfos = 4;
@@ -98,6 +99,9 @@ struct OscUnitParams
     std::shared_ptr<const SamplerData> granData = nullptr;
     granular::GranularDisplayState*    dispGra  = nullptr;
     granular::GranularSampleInfo*      infoGra  = nullptr;
+
+    spectral::UnitParamPtrs sp;
+    spectral::SpectrumStore* spStore = nullptr;
 
     FilterDisplayState* dispFilter = nullptr;
     WtDisplayState*     dispWt     = nullptr;
@@ -472,7 +476,7 @@ public:
                 const auto& up = params.units[layer][osc];
                 auto& rt = units[(size_t) layer][(size_t) osc];
 
-                const bool isImplemented = (osc == diffrakt::OscVA || osc == diffrakt::OscWT || osc == diffrakt::OscFM || osc == diffrakt::OscGRA);
+                const bool isImplemented = (osc == diffrakt::OscVA || osc == diffrakt::OscWT || osc == diffrakt::OscFM || osc == diffrakt::OscGRA || osc == diffrakt::OscSP);
                 const bool isOn = isImplemented && (up.on != nullptr) && (up.on->load (std::memory_order_relaxed) > 0.5f);
 
                 rt.activeInNote = isOn;
@@ -531,6 +535,8 @@ public:
                 {
                     if (osc == diffrakt::OscGRA)
                         granEngines[(size_t) layer].startNote();
+                    if (osc == diffrakt::OscSP)
+                        spTables[(size_t) layer].invalidate();
 
                     updateUnitEnvelopes (up, rt);
                     rt.adsr.noteOn();
@@ -556,6 +562,7 @@ public:
         lfoAge = 0.0;
         lfoPitch = lfoCut = lfoDetune = lfoPw = lfoReso = lfoSyncSemis = 0.0;
         lfoWtPos = lfoWtWarp = lfoGraPos = 0.0;
+        lfoSpMorph = lfoSpForm = lfoSpShift = 0.0;
         lfoVol = 1.0f;
     }
 
@@ -645,9 +652,6 @@ public:
             {
                 for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
                 {
-                    if (osc != diffrakt::OscVA && osc != diffrakt::OscWT && osc != diffrakt::OscFM && osc != diffrakt::OscGRA)
-                        continue;
-
                     const auto& up = params.units[layer][osc];
                     auto& rt = units[(size_t) layer][(size_t) osc];
 
@@ -697,6 +701,8 @@ public:
                             }
                             if (osc == diffrakt::OscGRA)
                                 granEngines[(size_t) layer].startNote();
+                            if (osc == diffrakt::OscSP)
+                                spTables[(size_t) layer].invalidate();
                             updateUnitEnvelopes (up, rt);
                             rt.adsr.noteOn();
                             rt.filterAdsr.noteOn();
@@ -784,6 +790,9 @@ private:
     static constexpr int kDestWtPos    = 12;
     static constexpr int kDestWtWarp   = 13;
     static constexpr int kDestGraPos   = 14;
+    static constexpr int kDestSpMorph  = 15;
+    static constexpr int kDestSpForm   = 16;
+    static constexpr int kDestSpShift  = 17;
 
     struct OscUnitRuntime
     {
@@ -829,6 +838,7 @@ private:
 
         double pitch = 0.0, cut = 0.0, vol = 0.0, det = 0.0, pwMod = 0.0;
         double reso = 0.0, syncSt = 0.0, wtPosMod = 0.0, wtWarpMod = 0.0, graPosMod = 0.0;
+        double spMorphMod = 0.0, spFormMod = 0.0, spShiftMod = 0.0;
         double rateNew[kNumLfos] = {};
 
         for (int l = 0; l < kNumLfos; ++l)
@@ -872,6 +882,9 @@ private:
                 case kDestWtPos:    wtPosMod  += v * c.amt; break;
                 case kDestWtWarp:   wtWarpMod += v * c.amt; break;
                 case kDestGraPos:   graPosMod += v * c.amt; break;
+                case kDestSpMorph:  spMorphMod += v * c.amt; break;
+                case kDestSpForm:   spFormMod  += v * c.amt; break;
+                case kDestSpShift:  spShiftMod += v * c.amt; break;
                 default:
                     if (c.dest >= kDestLfoRate && c.dest < kDestLfoRate + kNumLfos)
                         rateNew[c.dest - kLfoDestFirstRate] += v * c.amt * 3.0;
@@ -888,6 +901,9 @@ private:
         lfoWtPos = wtPosMod;
         lfoWtWarp = wtWarpMod;
         lfoGraPos = graPosMod;
+        lfoSpMorph = spMorphMod;
+        lfoSpForm = spFormMod;
+        lfoSpShift = spShiftMod;
         for (int l = 0; l < kNumLfos; ++l)
             lfoRateOct[l] = rateNew[l];
         lfoVol = (float) juce::jlimit (0.0, 2.0, 1.0 + vol);
@@ -1052,6 +1068,19 @@ private:
             }
             rt.activeUnisonCount = n;
         }
+        else if (osc == diffrakt::OscSP && up.spStore != nullptr)
+        {
+            auto spp = up.sp.read();
+            spp.morph   = juce::jlimit (0.0f, 1.0f, spp.morph + (float) lfoSpMorph);
+            spp.formPos = juce::jlimit (0.0f, 1.0f, spp.formPos + (float) lfoSpForm);
+            spp.shift   = juce::jlimit (-1.0f, 1.0f, spp.shift + (float) lfoSpShift);
+
+            double maxHz = 0.0;
+            for (int u = 0; u < n; ++u)
+                maxHz = juce::jmax (maxHz, rt.dt[u] * sr);
+
+            spTables[(size_t) layer].update (*up.spStore, spp, maxHz, sr, chunk);
+        }
         else if (isGra)
         {
             // Pitch: C4 (MIDI 60) = tono original si Key Track esta activo
@@ -1112,6 +1141,22 @@ private:
                 granEngines[(size_t) layer].process (gl, gr);
                 sumL = (double) gl;
                 sumR = (double) gr;
+            }
+            else if (osc == diffrakt::OscSP)
+            {
+                auto& table = spTables[(size_t) layer];
+                for (int u = 0; u < n; ++u)
+                {
+                    const double dtM = rt.dt[u];
+                    if (dtM <= 0.0)
+                        continue;
+
+                    const double o = (double) table.read (rt.phase[u]);
+                    rt.phase[u] = frac (rt.phase[u] + dtM);
+                    sumL += o * (double) rt.gainL[u];
+                    sumR += o * (double) rt.gainR[u];
+                }
+                table.tickFade();
             }
             else if (osc == diffrakt::OscWT)
             {
@@ -1258,6 +1303,7 @@ private:
     std::array<std::array<wavetable::WTOscillator, kMaxUnison>, diffrakt::kNumLayers> wtOscs;
     std::array<std::array<fm_synth::FMOscillator, kMaxUnison>, diffrakt::kNumLayers> fmOscs;
     std::array<granular::GranularEngine, diffrakt::kNumLayers> granEngines;
+    std::array<spectral::Table, diffrakt::kNumLayers> spTables;
     SamplerVoiceEngine samplerEngine;
 
     LfoCfg lfo[kNumLfos];
@@ -1268,6 +1314,7 @@ private:
     double lfoPitch = 0.0, lfoCut = 0.0, lfoDetune = 0.0, lfoPw = 0.0;
     double lfoReso = 0.0, lfoSyncSemis = 0.0;
     double lfoWtPos = 0.0, lfoWtWarp = 0.0, lfoGraPos = 0.0;
+    double lfoSpMorph = 0.0, lfoSpForm = 0.0, lfoSpShift = 0.0;
     float lfoVol = 1.0f;
     double bpm = 120.0;
 

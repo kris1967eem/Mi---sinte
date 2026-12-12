@@ -12,6 +12,7 @@
 #include "CompressorParameters.h"
 #include "FM/FMAlgorithm.h"
 #include "GranularParams.h"
+#include "SpectralParams.h"
 #include "SynthVoice.h"
 
 namespace diffrakt_layout
@@ -118,6 +119,10 @@ namespace diffrakt_layout
                 {
                     granular::addParameters (layout, p, label);
                 }
+                else if (osc == diffrakt::OscSP)
+                {
+                    spectral::addParameters (layout, p, label);
+                }
             }
         }
 
@@ -179,7 +184,8 @@ namespace diffrakt_layout
         const StringArray lfoDestChoices {
             "Off", "Pitch", "Cutoff", "Reso", "Volume", "Detune", "PW", "Sync",
             "Rate 1", "Rate 2", "Rate 3", "Rate 4",
-            "WT Pos", "WT Warp", "GRA Pos"
+            "WT Pos", "WT Warp", "GRA Pos",
+            "SP Morph", "SP Formant", "SP Shift"
         };
 
         for (int i = 1; i <= kNumLfos; ++i) {

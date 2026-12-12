@@ -9,6 +9,7 @@
 #include "FilterResponseDisplay.h"
 #include "FM/FMDisplayComponents.h"
 #include "EffectsPage.h"
+#include "SpectralDisplay.h"
 
 class MiSinteEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
@@ -90,6 +91,8 @@ private:
 
     MiSinteProcessor& proc;
     DiffraktLookAndFeel lookAndFeel;
+    // La pestana N/S va despues de los osciladores
+    static constexpr int kTabNs = diffrakt::kNumOscKinds;
     int currentPage = 0;
     int activeLayer = 0;
     int activeOscTab = 0;
@@ -122,6 +125,7 @@ private:
         RoundLedButton ("", juce::Colour (0xfff5842a)),
         RoundLedButton ("", juce::Colour (0xfff5842a)),
         RoundLedButton ("", juce::Colour (0xfff5842a)),
+        RoundLedButton ("", juce::Colour (0xfff5842a)),
         RoundLedButton ("", juce::Colour (0xfff5842a))
     };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> oscOnAttach[diffrakt::kNumOscKinds];
@@ -130,6 +134,7 @@ private:
     FlatPillButton oscWtBtn  { "WT",  juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
     FlatPillButton oscFmBtn  { "FM",  juce::Colour (0xff8be04e), juce::Colour (0xff0d1808) };
     FlatPillButton oscGraBtn { "GRA", juce::Colour (0xffe85ca8), juce::Colour (0xff1c0c14) };
+    FlatPillButton oscSpBtn  { "SP",  juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
     FlatPillButton oscNsBtn  { "N/S", juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
 
     // --- Sub-conmutador NOISE / SAMPLER dentro de N/S ---
@@ -178,6 +183,15 @@ private:
     FlatPillButton fmSubTuneBtn { "TUNE & UNI", juce::Colour (0xff8be04e), juce::Colour (0xff0d1808) };
     fm_ui::FMAlgoPanel      fmAlgoPanel;
     fm_ui::FMOperatorsPanel fmOperatorsPanel;
+
+    // --- Controles del oscilador ESPECTRAL ---
+    SpectralDisplay spDisplay;
+    FlatPillButton spABtn   { "A",   juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
+    FlatPillButton spBBtn   { "B",   juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
+    FlatPillButton spRndBtn { "RND", juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
+    juce::ComboBox spPresetBox;
+    Knob spMorph, spTilt, spFormPos, spFormAmt, spComb, spBlur, spShift, spPhase;
+    int spEditSlot = 0;
 
     // --- Pagina OSC comun ---
     WaveformDisplay waveDisplay;

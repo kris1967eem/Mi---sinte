@@ -90,6 +90,11 @@ MiSinteProcessor::MiSinteProcessor()
                 u.dispGra  = &granDisplays[(size_t) layer];
                 u.infoGra  = &granInfo[(size_t) layer];
             }
+            else if (osc == diffrakt::OscSP)
+            {
+                u.sp.bind (apvts, p);
+                u.spStore = &spectra[(size_t) layer];
+            }
 
             u.dispFilter = &filterDisplays[(size_t) layer][(size_t) osc];
         }
@@ -330,6 +335,14 @@ void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData) {
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
         state.setProperty ("granularPath" + juce::String (layer), granularPath[(size_t) layer], nullptr);
 
+    // Espectros A/B del oscilador espectral de cada capa
+    for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+    {
+        char hex[2 * spectral::kNumSlots * spectral::kSrcHarm + 1];
+        spectra[(size_t) layer].toHex (hex);
+        state.setProperty ("spectra" + juce::String (layer), juce::String (hex), nullptr);
+    }
+
     std::unique_ptr<juce::XmlElement> xml (state.createXml());
     copyXmlToBinary (*xml, destData);
 }
@@ -374,6 +387,14 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
 
         apvts.replaceState (restored);
 
+        // Espectros del oscilador espectral (si faltan, vuelven a los de fabrica)
+        for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+        {
+            const auto hex = restored.getProperty ("spectra" + juce::String (layer)).toString();
+            if (! spectra[(size_t) layer].fromHex (hex.toRawUTF8(), (int) hex.getNumBytesAsUTF8()))
+                spectra[(size_t) layer].reset();
+        }
+
         // Recarga los samples del oscilador granular (si el archivo ya no existe se queda vacio)
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
         {
@@ -405,6 +426,7 @@ void MiSinteProcessor::initPatch()
         granularPath[(size_t) layer].clear();
         granInfo[(size_t) layer].bpm.store (0.0f);
         granInfo[(size_t) layer].beats.store (0);
+        spectra[(size_t) layer].reset();
 
         for (int i = 0; i < synth.getNumVoices(); ++i)
         {
