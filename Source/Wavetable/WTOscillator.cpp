@@ -157,7 +157,7 @@ void WTOscillator::setIncrement(float dt01, double sampleRate)
             case WarpSync:      bwFactor = 1.0f + 7.0f * warpAmount; break;
             case WarpSqueeze:   bwFactor = 1.0f + 5.0f * warpAmount; break;
             case WarpFold:      bwFactor = 1.0f + 5.0f * warpAmount; break;
-            case WarpMirror:    bwFactor = 1.0f / std::max(0.15f, 1.0f - 0.85f * warpAmount); break;
+            case WarpMirror:    bwFactor = 1.0f / std::max(0.25f, 1.0f - 0.75f * warpAmount); break;
             case WarpPhasePM:   bwFactor = 1.0f + 5.0f * warpAmount; break;
             default: break;
         }
@@ -413,15 +413,9 @@ float WTOscillator::processSample()
     {
         float p = phase;
         if (warpMode == WarpPhasePM && warpAmount > 0.001f)
-        {
-            const float fb = 0.5f * (pmPrev0 + pmPrev1);
-            p = phase + 0.65f * warpAmount * fb;
-            p -= std::floor(p);
-        }
+            p = warpPhase(phase, WarpPhasePM, warpAmount, 0.5f * (pmPrev0 + pmPrev1));
         else if (warpMode != WarpOff && warpMode != WarpFold && warpAmount > 0.001f)
-        {
             p = warpPhase(phase, warpMode, warpAmount);
-        }
 
         s = readSampleFast(ptr0, p);
         if (cachedFrac > 0.0005f && ptr1 != nullptr && ptr1 != ptr0)
@@ -478,75 +472,66 @@ void WTOscillator::process(float* outL, float* outR, int numSamples)
     }
 }
 
-void WTOscillator::renderModalPreview(const float* mip4Frame0,
-                                      const float* mip4Frame1,
-                                      float blend,
-                                      float* outSamples,
-                                      int numOutSamples,
+void WTOscillator::renderModalPreview(const float* frameSamples,
+                                      int numFrameSamples,
                                       int mode,
                                       float amt,
-                                      float refHz) noexcept
+                                      float* outSamples,
+                                      int outCount) noexcept
 {
-    if (mip4Frame0 == nullptr || outSamples == nullptr || numOutSamples <= 0)
+    if (frameSamples == nullptr || numFrameSamples <= 0 || outSamples == nullptr || outCount <= 0)
         return;
 
-    constexpr int kStride = WavetableData::kSamples / kFftSize;
     std::array<float, kFftSize * 2> fftBuf {};
-    const bool doMix = (blend > 0.0005f && mip4Frame1 != nullptr && mip4Frame1 != mip4Frame0);
-
     for (int i = 0; i < kFftSize; ++i)
     {
-        const int idx = i * kStride;
-        const float s0 = mip4Frame0[idx];
-        fftBuf[static_cast<size_t>(i)] = doMix ? (s0 + (mip4Frame1[idx] - s0) * blend) : s0;
+        const int idx = (i * numFrameSamples) / kFftSize;
+        fftBuf[static_cast<size_t>(i)] = frameSamples[std::clamp(idx, 0, numFrameSamples - 1)];
     }
 
     getSharedFft().performRealOnlyForwardTransform(fftBuf.data(), false);
 
+    constexpr int kPreviewHarmonics = 36;
     constexpr float kNorm = 2.0f / static_cast<float>(kFftSize);
-    constexpr int kPreviewHarms = 32;
-    std::array<float, kPreviewHarms> amp {};
-    std::array<float, kPreviewHarms> phOff {};
-    std::array<float, kPreviewHarms> ratio {};
 
-    const float expPower = 1.0f + 1.0f * amt;
-    const float shiftHz = amt * (300.0f + 1200.0f * amt);
-    const float shiftCycles = shiftHz / std::max(40.0f, refHz);
+    std::array<float, kPreviewHarmonics> amps {};
+    std::array<float, kPreviewHarmonics> phases {};
+    std::array<float, kPreviewHarmonics> freqs {};
 
-    int highest = 0;
-    for (int k = 1; k <= kPreviewHarms; ++k)
+    const float expPower = 1.0f + 1.0f * std::clamp(amt, 0.0f, 1.0f);
+    const float shiftCycles = std::clamp(amt, 0.0f, 1.0f) * 4.5f;
+
+    int activeCount = 0;
+    for (int k = 1; k <= kPreviewHarmonics; ++k)
     {
         const float re = fftBuf[static_cast<size_t>(2 * k)];
         const float im = fftBuf[static_cast<size_t>(2 * k + 1)];
-        const float m = std::hypot(re, im) * kNorm;
-        const size_t idx = static_cast<size_t>(k - 1);
-        amp[idx] = m;
-        if (m > 1.0e-4f)
-        {
-            highest = k;
-            phOff[idx] = std::atan2(re, -im);
-            ratio[idx] = (mode == WarpInharmonic)
-                             ? std::pow(static_cast<float>(k), expPower)
-                             : (static_cast<float>(k) + shiftCycles);
-        }
+        const float mag = std::hypot(re, im) * kNorm;
+        if (mag <= 1.0e-4f)
+            continue;
+
+        const size_t slot = static_cast<size_t>(activeCount++);
+        amps[slot] = mag;
+        phases[slot] = std::atan2(re, -im);
+        freqs[slot] = (mode == WarpInharmonic)
+                        ? std::pow(static_cast<float>(k), expPower)
+                        : (static_cast<float>(k) + shiftCycles);
     }
 
     const float* lut = getSinLut().data();
-    const int denom = std::max(1, numOutSamples - 1);
-    for (int i = 0; i < numOutSamples; ++i)
+    constexpr float kInvTwoPi = 1.0f / juce::MathConstants<float>::twoPi;
+
+    for (int i = 0; i < outCount; ++i)
     {
-        const float ph = static_cast<float>(i) / static_cast<float>(denom);
+        const float p0 = static_cast<float>(i) / static_cast<float>(std::max(1, outCount - 1));
         float sum = 0.0f;
-        for (int k = 0; k < highest; ++k)
+        for (int h = 0; h < activeCount; ++h)
         {
-            const float a = amp[static_cast<size_t>(k)];
-            if (a <= 1.0e-4f)
-                continue;
-            const float angleCycles = ratio[static_cast<size_t>(k)] * ph
-                                      + phOff[static_cast<size_t>(k)] / juce::MathConstants<float>::twoPi;
-            const float wrapped = angleCycles - std::floor(angleCycles);
-            const uint32_t phFixed = static_cast<uint32_t>(static_cast<double>(wrapped) * 4294967296.0);
-            sum += a * lookupSin(lut, phFixed);
+            const size_t sh = static_cast<size_t>(h);
+            const float cyc = p0 * freqs[sh] + phases[sh] * kInvTwoPi;
+            const float wrapped = cyc - std::floor(cyc);
+            const uint32_t phU = static_cast<uint32_t>(wrapped * 4294967296.0f);
+            sum += amps[sh] * lookupSin(lut, phU);
         }
         outSamples[i] = sum;
     }
