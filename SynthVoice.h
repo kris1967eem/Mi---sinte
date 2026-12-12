@@ -1,117 +1,138 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <algorithm>
 #include <array>
 #include <atomic>
-#include <cmath> 
+#include <cmath>
+#include "CreativeFilter.h"
+#include "DiffraktParams.h"
+#include "FilterResponseDisplay.h"
+#include "NoiseSamplerEngine.h"
 #include "Wavetable/WTOscillator.h"
+#include "FM/FMAlgorithm.h"
+#include "FM/FMOscillator.h"
+#include "GranularParams.h"
+#include "SpectralParams.h"
 
-// Tamano de las tablas de onda de usuario de los LFO (potencia de 2)
 constexpr int kLfoTableSize = 2048;
 constexpr int kNumLfos = 4;
-
-// Los LFOs (de voz y globales) se actualizan cada 16 muestras (tasa de control)
 constexpr int kLfoControlRate = 16;
-
-// Maximo de pasos de control que guarda el LFO global por bloque (2048 x 16 = 32768 muestras)
 constexpr int kMaxGlobalSteps = 2048;
 
-// Sync de los LFO: duracion de un ciclo en negras (0 = modo libre).
-// FREE, 8/1, 4/1, 2/1, 1/1, 1/2, 1/4, 1/8, 1/16, 1/32,
-// y los mismos en tresillo: 8/1T, 4/1T, 2/1T, 1/1T, 1/2T, 1/4T, 1/8T, 1/16T, 1/32T
-inline constexpr int kNumLfoSyncs = 19;
-inline constexpr double kLfoBeats[kNumLfoSyncs] =
+inline constexpr int kNumLfoSyncDivs = 18;
+inline constexpr const char* kLfoSyncNames[kNumLfoSyncDivs] =
 {
-    1.0,
-    32.0, 16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 0.25, 0.125,
-    64.0 / 3.0, 32.0 / 3.0, 16.0 / 3.0, 8.0 / 3.0, 4.0 / 3.0,
-    2.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0, 1.0 / 12.0
+    "8/1", "8/1T", "4/1", "4/1T", "2/1", "2/1T",
+    "1/1", "1/1T", "1/2", "1/2T", "1/4", "1/4T",
+    "1/8", "1/8T", "1/16", "1/16T", "1/32", "1/32T"
+};
+inline constexpr double kLfoSyncBeats[kNumLfoSyncDivs] =
+{
+    32.0, 64.0 / 3.0, 16.0, 32.0 / 3.0, 8.0, 16.0 / 3.0,
+    4.0,  8.0 / 3.0,  2.0,  4.0 / 3.0,  1.0, 2.0 / 3.0,
+    0.5,  1.0 / 3.0,  0.25, 1.0 / 6.0,  0.125, 1.0 / 12.0
 };
 
-// Destinos de LFO: 8..11 = LFO 1..4 RATE
+inline int lfoSyncIndexFromRate (double rateHz) noexcept
+{
+    const double norm = std::pow (std::clamp ((rateHz - 0.01) / (20.0 - 0.01), 0.0, 1.0), 0.3);
+    return std::clamp (static_cast<int> (std::lround (norm * static_cast<double> (kNumLfoSyncDivs - 1))),
+                       0, kNumLfoSyncDivs - 1);
+}
+
 inline constexpr int kLfoDestFirstRate = 8;
 
 struct GlobalLfoBank;
 
-// Punteros a los parametros (los lee la voz en cada bloque de audio)
-struct VoiceParams
+struct OscUnitParams
 {
-    // Oscilador
-    std::atomic<float>* wave     = nullptr;
+    std::atomic<float>* on       = nullptr;
+    std::atomic<float>* vol      = nullptr;
+    std::atomic<float>* reset    = nullptr;
+
     std::atomic<float>* octave   = nullptr;
     std::atomic<float>* semi     = nullptr;
-    std::atomic<float>* fine     = nullptr;   // cents
-    std::atomic<float>* pw       = nullptr;   // ancho de pulso
-    std::atomic<float>* sync     = nullptr;   // hard sync on/off
-    std::atomic<float>* syncFreq = nullptr;   // semitonos sobre la frecuencia base
-    std::atomic<float>* reset    = nullptr;   // reinicio de fase en cada nota
-    std::atomic<float>* oscVol   = nullptr;   // volumen del oscilador VA antes del filtro
+    std::atomic<float>* fine     = nullptr;
+    std::atomic<float>* drift    = nullptr;
+    std::atomic<float>* glide    = nullptr;
 
-    // Envolvente de amplitud
+    std::atomic<float>* unison     = nullptr;
+    std::atomic<float>* unisonMode = nullptr;
+    std::atomic<float>* detune     = nullptr;
+    std::atomic<float>* stereo     = nullptr;
+    std::atomic<float>* tilt       = nullptr;
+
+    std::atomic<float>* filterType = nullptr;
+    std::atomic<float>* cutoff     = nullptr;
+    std::atomic<float>* resonance  = nullptr;
+    std::atomic<float>* envAmount  = nullptr;
+    std::atomic<float>* keyTrack   = nullptr;
+    std::atomic<float>* filterDrive= nullptr;
+
     std::atomic<float>* attack  = nullptr;
     std::atomic<float>* decay   = nullptr;
     std::atomic<float>* sustain = nullptr;
     std::atomic<float>* release = nullptr;
 
-    // Filtro y su envolvente
-    std::atomic<float>* filterType = nullptr;
-    std::atomic<float>* cutoff     = nullptr;
-    std::atomic<float>* resonance  = nullptr;
-    std::atomic<float>* envAmount  = nullptr;
-    std::atomic<float>* fAttack    = nullptr;
-    std::atomic<float>* fDecay     = nullptr;
-    std::atomic<float>* fSustain   = nullptr;
-    std::atomic<float>* fRelease   = nullptr;
+    std::atomic<float>* fAttack  = nullptr;
+    std::atomic<float>* fDecay   = nullptr;
+    std::atomic<float>* fSustain = nullptr;
+    std::atomic<float>* fRelease = nullptr;
 
-    // Unison, drift y glide
-    std::atomic<float>* unison     = nullptr;
-    std::atomic<float>* unisonMode = nullptr;
-    std::atomic<float>* detune     = nullptr;   // cents
-    std::atomic<float>* stereo     = nullptr;   // spread
-    std::atomic<float>* tilt       = nullptr;   // pendiente de armonicos (modo HARMONIC)
-    std::atomic<float>* drift      = nullptr;
-    std::atomic<float>* glide      = nullptr;   // segundos
+    std::atomic<float>* wave     = nullptr;
+    std::atomic<float>* pw       = nullptr;
+    std::atomic<float>* sync     = nullptr;
+    std::atomic<float>* syncFreq = nullptr;
 
-    // LFOs
+    std::atomic<float>* wtPos         = nullptr;
+    std::atomic<float>* wtInterp      = nullptr;
+    std::atomic<float>* wtMorphMode   = nullptr;
+    std::atomic<float>* wtOneShot     = nullptr;
+    std::atomic<float>* wtWarpMode    = nullptr;
+    std::atomic<float>* wtWarpAmt     = nullptr;
+    std::atomic<float>* wtHighQuality = nullptr;
+    std::shared_ptr<const wavetable::WavetableData> wavetableData = nullptr;
+
+    fm_synth::FMUnitParamPtrs fm;
+
+    granular::GranularUnitParamPtrs gra;
+    std::shared_ptr<const SamplerData> granData = nullptr;
+    granular::GranularDisplayState*    dispGra  = nullptr;
+    granular::GranularSampleInfo*      infoGra  = nullptr;
+
+    spectral::UnitParamPtrs sp;
+    spectral::SpectrumStore* spStore = nullptr;
+
+    FilterDisplayState* dispFilter = nullptr;
+    WtDisplayState*     dispWt     = nullptr;
+};
+
+struct VoiceParams
+{
+    OscUnitParams units[diffrakt::kNumLayers][diffrakt::kNumOscKinds];
+    SamplerParams sampler;
+
     std::atomic<float>* lfoWave[kNumLfos]       {};
-    std::atomic<float>* lfoRate[kNumLfos]       {};   // Hz (modo libre)
-    std::atomic<float>* lfoSync[kNumLfos]       {};   // 0 = libre, resto = divisiones
+    std::atomic<float>* lfoRate[kNumLfos]       {};
+    std::atomic<float>* lfoSync[kNumLfos]       {};
     std::atomic<float>* lfoAmt[kNumLfos]        {};
     std::atomic<float>* lfoDest[kNumLfos]       {};
     std::atomic<float>* lfoRetrig[kNumLfos]     {};
     std::atomic<float>* lfoFade[kNumLfos]       {};
-    std::atomic<float>* lfoPhaseStart[kNumLfos] {};   // grados
-    std::atomic<float>* lfoPoly[kNumLfos]       {};   // POLY: 1 = un LFO por voz, 0 = LFO global
-    const std::atomic<float>* lfoTable[kNumLfos] {};  // onda de usuario de cada LFO
+    std::atomic<float>* lfoPhaseStart[kNumLfos] {};
+    std::atomic<float>* lfoPoly[kNumLfos]       {};
+    const std::atomic<float>* lfoTable[kNumLfos] {};
 
-    // Tempo del host (para el sync de los LFO)
     std::atomic<float>* bpm = nullptr;
-
-    // LFOs globales (los que tienen POLY apagado): los calcula el procesador y todas las voces los leen
+    std::atomic<float>* pbRange = nullptr;
     const GlobalLfoBank* globalLfo = nullptr;
-
-    // Ultima nota tocada (compartida por todas las voces, para el glide)
     std::atomic<float>* lastNote = nullptr;
-
-    // Display del filtro: la nota mas reciente publica su cutoff y reso efectivos
-    std::atomic<float>* dispCutoff  = nullptr;
-    std::atomic<float>* dispReso    = nullptr;
-    std::atomic<int>*   dispWrites  = nullptr;
     std::atomic<int>*   noteCounter = nullptr;
 
-    // Acorde de usuario (modo CHORD): intervalos en semitonos y numero de notas
     const std::atomic<int>* chordIntervals = nullptr;
-    const std::atomic<int>* chordCount     = nullptr; 
-
-   // Wavetable Oscillator
-    std::atomic<float>* oscType       = nullptr;
-    std::atomic<float>* wtPos         = nullptr;
-    std::atomic<float>* wtWarpMode    = nullptr;
-    std::atomic<float>* wtWarpAmt     = nullptr;
-    std::atomic<float>* wtHighQuality = nullptr;     
-    std::shared_ptr<const wavetable::WavetableData> wavetableData = nullptr;
+    const std::atomic<int>* chordCount     = nullptr;
 };
 
-// Lee la onda de usuario de un LFO (tabla de un ciclo, con interpolacion)
 inline double readLfoTable (const std::atomic<float>* t, double ph)
 {
     if (t == nullptr)
@@ -126,29 +147,19 @@ inline double readLfoTable (const std::atomic<float>* t, double ph)
     return a + (b - a) * fr;
 }
 
-// Forma de onda de un LFO (compartida por los LFOs de voz y los globales).
-// ph entre 0 y 1; hold es el valor actual del RANDOM (sample & hold).
 inline double lfoShape (int wave, double ph, double hold, const std::atomic<float>* table)
 {
     switch (wave)
     {
         case 0:  return std::sin (juce::MathConstants<double>::twoPi * ph);
-        case 1:  return ph < 0.25 ? 4.0 * ph : (ph < 0.75 ? 2.0 - 4.0 * ph : 4.0 * ph - 4.0);   // triangulo (sube desde 0)
-        case 2:  return 2.0 * ph - 1.0;
+        case 1:  return ph < 0.25 ? 4.0 * ph : (ph < 0.75 ? 2.0 - 4.0 * ph : 4.0 * ph - 4.0);
+        case 2:  return 1.0 - 2.0 * ph;
         case 3:  return ph < 0.5 ? 1.0 : -1.0;
-        case 5:  return readLfoTable (table, ph);   // onda de usuario
-        default: return hold;                        // random (sample & hold)
+        case 5:  return readLfoTable (table, ph);
+        default: return hold;
     }
 }
 
-// LFOs globales (POLY apagado). El procesador los avanza una vez por bloque de audio y guarda
-// su valor cada 16 muestras; todas las voces leen el mismo valor para la misma posicion del bloque,
-// asi todo un acorde se modula al unisono, sin desfases entre notas.
-//
-//  - Retrig: solo reinicia la fase (a PHASE) al tocar la primera nota cuando no sonaba ninguna voz.
-//  - Fade In: sigue siendo por nota (lo aplica cada voz sobre la profundidad de la modulacion).
-//  - Rate: un LFO global solo recibe modulacion de RATE de otros LFOs globales (un LFO global
-//    tiene una unica velocidad; un LFO POLY tiene un valor distinto en cada voz).
 struct GlobalLfoBank
 {
     void setParams (const VoiceParams& p) { params = p; }
@@ -168,8 +179,6 @@ struct GlobalLfoBank
         numSteps = 1;
     }
 
-    // Calcula los valores de los LFOs globales para un bloque de numSamples muestras.
-    // retrigSample: posicion de la primera nota del bloque si no sonaba ninguna voz (o -1).
     void renderBlock (int numSamples, int retrigSample)
     {
         if (numSamples <= 0)
@@ -178,14 +187,14 @@ struct GlobalLfoBank
         const double hostBpm = (double) params.bpm->load();
         const double bpm = hostBpm > 1.0 ? hostBpm : 120.0;
 
-        struct Cfg { bool global; bool retrig; int wave, sync, dest; double rate, amt, startPhase; };
+        struct Cfg { bool global; bool retrig; bool sync; int wave, dest; double rate, amt, startPhase; };
         Cfg cfg[kNumLfos];
         for (int l = 0; l < kNumLfos; ++l)
         {
             cfg[l].global     = params.lfoPoly[l]->load() < 0.5f;
             cfg[l].retrig     = params.lfoRetrig[l]->load() > 0.5f;
+            cfg[l].sync       = params.lfoSync[l]->load() > 0.5f;
             cfg[l].wave       = (int) params.lfoWave[l]->load();
-            cfg[l].sync       = juce::jlimit (0, kNumLfoSyncs - 1, (int) params.lfoSync[l]->load());
             cfg[l].dest       = (int) params.lfoDest[l]->load();
             cfg[l].rate       = (double) params.lfoRate[l]->load();
             cfg[l].amt        = (double) params.lfoAmt[l]->load();
@@ -198,7 +207,6 @@ struct GlobalLfoBank
 
         for (int s = 0; s < steps; ++s)
         {
-            // Muestras que cubre este paso (el ultimo cubre lo que quede del bloque)
             const int remaining = numSamples - s * kLfoControlRate;
             const int span = (s == steps - 1) ? remaining : juce::jmin (kLfoControlRate, remaining);
             const double dtSec = (double) span / sampleRate;
@@ -221,9 +229,9 @@ struct GlobalLfoBank
                 values[l][(size_t) s] = (float) v;
 
                 double hz = c.rate;
-                if (c.sync > 0)
-                    hz = (bpm / 60.0) / kLfoBeats[c.sync];
-                hz *= std::exp2 (rateOct[l]);   // modulacion de Rate por otros LFOs globales
+                if (c.sync)
+                    hz = (bpm / 60.0) / kLfoSyncBeats[lfoSyncIndexFromRate (c.rate)];
+                hz *= std::exp2 (rateOct[l]);
 
                 phase[l] += hz * dtSec;
                 if (phase[l] >= 1.0)
@@ -233,7 +241,7 @@ struct GlobalLfoBank
                 }
 
                 if (c.dest >= kLfoDestFirstRate && c.dest < kLfoDestFirstRate + kNumLfos)
-                    rateNew[c.dest - kLfoDestFirstRate] += v * c.amt * 3.0;   // +/- 3 octavas
+                    rateNew[c.dest - kLfoDestFirstRate] += v * c.amt * 3.0;
             }
 
             for (int l = 0; l < kNumLfos; ++l)
@@ -243,7 +251,6 @@ struct GlobalLfoBank
         numSteps = steps;
     }
 
-    // Valor (entre -1 y 1, sin Amount ni Fade) del LFO l en la posicion de muestra dada del bloque actual
     float getValue (int l, int samplePos) const
     {
         const int idx = juce::jlimit (0, numSteps - 1, samplePos / kLfoControlRate);
@@ -267,21 +274,6 @@ struct SynthSound : public juce::SynthesiserSound
     bool appliesToChannel (int) override { return true; }
 };
 
-// Envolvente ADSR propia (usada para AMP ENV y FILTER ENV).
-//
-// Sustituye a juce::ADSR, que tenia este fallo: setParameters() recalcula la velocidad
-// de release a partir del SUSTAIN (releaseRate = sustain / (release * sampleRate)) y
-// pisa la que noteOff() acababa de calcular desde el nivel actual. Como el motor llama a
-// setParameters() en cada bloque de audio, con Sustain = 0 la velocidad de release pasaba
-// a ser 0 y la envolvente saltaba a "idle" al instante (corte en seco). Con Sustain > 0
-// el release tampoco partia del nivel real, sino de una velocidad calculada con el sustain.
-//
-// Esta version:
-//  - En Note Off, el Release parte exactamente del nivel actual (Attack, Decay o Sustain).
-//  - Decay y Release son exponenciales y terminan al bajar del umbral de silencio (0.0001).
-//  - setParameters() solo recalcula coeficientes: nunca toca el estado ni el nivel, asi
-//    que se puede llamar en cada bloque sin cortar un Release en curso.
-//  - Un noteOn arranca el Attack desde el nivel actual (sin saltos ni clics).
 class Envelope
 {
 public:
@@ -296,9 +288,13 @@ public:
 
     void setParameters (float attackSec, float decaySec, float sustainLevel, float releaseSec)
     {
+        const float sLim = juce::jlimit (0.0f, 1.0f, sustainLevel);
+        if (attack == attackSec && decay == decaySec && sustain == sLim && release == releaseSec)
+            return;
+
         attack = attackSec;
         decay = decaySec;
-        sustain = juce::jlimit (0.0f, 1.0f, sustainLevel);
+        sustain = sLim;
         release = releaseSec;
         recalculate();
     }
@@ -307,7 +303,6 @@ public:
 
     void noteOff()
     {
-        // El nivel actual se conserva: el Release parte de aqui
         if (state != State::idle)
             state = State::release;
     }
@@ -337,7 +332,6 @@ public:
                 break;
 
             case State::decay:
-                // Exponencial hacia el nivel de sustain
                 level = sustain + (level - sustain) * decayCoef;
                 if (std::abs (level - sustain) <= kSilence)
                 {
@@ -347,12 +341,10 @@ public:
                 break;
 
             case State::sustain:
-                // Sigue suavemente los cambios del knob SUSTAIN (sin saltos)
                 level += (sustain - level) * sustainSmooth;
                 break;
 
             case State::release:
-                // Exponencial desde el nivel actual hasta el umbral de silencio
                 level *= releaseCoef;
                 if (level <= kSilence)
                 {
@@ -368,17 +360,15 @@ public:
 private:
     enum class State { idle, attack, decay, sustain, release };
 
-    static constexpr float kSilence = 0.0001f;   // umbral de silencio (-80 dB)
+    static constexpr float kSilence = 0.0001f;
 
     void recalculate()
     {
-        const double lnSilence = std::log ((double) kSilence);   // negativo
-
-        // Los tiempos de Decay y Release son lo que tarda la curva en llegar al silencio
+        const double lnSilence = std::log ((double) kSilence);
         attackInc     = (float) (1.0 / ((double) juce::jmax (attack, 0.0005f) * sampleRate));
         decayCoef     = (float) std::exp (lnSilence / ((double) juce::jmax (decay, 0.0005f) * sampleRate));
         releaseCoef   = (float) std::exp (lnSilence / ((double) juce::jmax (release, 0.0005f) * sampleRate));
-        sustainSmooth = (float) (1.0 - std::exp (-1.0 / (0.005 * sampleRate)));   // ~5 ms
+        sustainSmooth = (float) (1.0 - std::exp (-1.0 / (0.005 * sampleRate)));
     }
 
     State state = State::idle;
@@ -394,7 +384,42 @@ class SynthVoice : public juce::SynthesiserVoice
 public:
     static constexpr int kMaxUnison = 16;
 
-    explicit SynthVoice (const VoiceParams& p) : params (p) {}
+    explicit SynthVoice (const VoiceParams& p) : params (p)
+    {
+        for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+            for (auto& osc : wtOscs[(size_t) layer])
+                osc.setWavetable (params.units[layer][diffrakt::OscWT].wavetableData);
+
+        samplerEngine.setData (params.sampler.data);
+
+        for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+            granEngines[(size_t) layer].setData (params.units[layer][diffrakt::OscGRA].granData);
+    }
+
+    void setGranularData (int layer, std::shared_ptr<const SamplerData> data)
+    {
+        if (layer < 0 || layer >= diffrakt::kNumLayers)
+            return;
+
+        params.units[layer][diffrakt::OscGRA].granData = data;
+        granEngines[(size_t) layer].setData (data);
+    }
+
+    void setWavetable (int layer, std::shared_ptr<const wavetable::WavetableData> wt)
+    {
+        if (layer < 0 || layer >= diffrakt::kNumLayers)
+            return;
+
+        params.units[layer][diffrakt::OscWT].wavetableData = wt;
+        for (auto& osc : wtOscs[(size_t) layer])
+            osc.setWavetable (wt);
+    }
+
+    void setSamplerData (std::shared_ptr<const SamplerData> data)
+    {
+        params.sampler.data = data;
+        samplerEngine.setData (data);
+    }
 
     bool canPlaySound (juce::SynthesiserSound* s) override
     {
@@ -406,14 +431,29 @@ public:
         juce::SynthesiserVoice::setCurrentPlaybackSampleRate (newRate);
         if (newRate > 0.0)
         {
-            adsr.setSampleRate (newRate);
-            filterAdsr.setSampleRate (newRate);     
-            
-            if (!wtOsc)
+            samplerEngine.setSampleRate (newRate);
+
+            for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
             {
-                wtOsc = std::make_unique<wavetable::WTOscillator>();
+                for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
+                {
+                    auto& rt = units[(size_t) layer][(size_t) osc];
+                    rt.adsr.setSampleRate (newRate);
+                    rt.filterAdsr.setSampleRate (newRate);
+                    rt.filter.prepare (newRate);
+                }
+
+                for (auto& wt : wtOscs[(size_t) layer])
+                {
+                    wt.prepare (newRate);
+                    wt.setWavetable (params.units[layer][diffrakt::OscWT].wavetableData);
+                }
+
+                for (auto& fm : fmOscs[(size_t) layer])
+                    fm.prepare (newRate);
+
+                granEngines[(size_t) layer].prepare (newRate);
             }
-            wtOsc->prepare(newRate);
         }
     }
 
@@ -421,33 +461,96 @@ public:
                     juce::SynthesiserSound*, int pitchWheelPos) override
     {
         targetNote = (double) midiNote;
+        noteHeld = true;
         bendSemitones = wheelToSemitones (pitchWheelPos);
         level = velocity * 0.2f;
 
-        // Glide: parte de la ultima nota tocada
-        const double glideTime = (double) params.glide->load();
         const double last = (double) params.lastNote->load();
-        glideNote = (glideTime > 0.0005 && last >= 0.0) ? last : targetNote;
         params.lastNote->store ((float) midiNote);
         noteId = params.noteCounter->fetch_add (1, std::memory_order_relaxed) + 1;
 
-        // Fase inicial: aleatoria en unison (sonido mas grueso) o 0 si RESET esta activo
-        const int n = juce::jlimit (1, kMaxUnison, (int) params.unison->load());
-        const bool resetPhase = params.reset->load() > 0.5f;
-        for (int u = 0; u < kMaxUnison; ++u)
+        for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
         {
-            phase[u] = (n > 1 && ! resetPhase) ? (double) random.nextFloat() : 0.0;
-            masterPhase[u] = phase[u];
-            syncDelta[u] = 0.0;
-            driftVal[u] = driftTarget[u] = random.nextFloat() * 2.0f - 1.0f;
-            driftTimer[u] = 0;
-            dt[u] = 0.0;
-            gainL[u] = gainR[u] = 0.0f;
+            for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
+            {
+                const auto& up = params.units[layer][osc];
+                auto& rt = units[(size_t) layer][(size_t) osc];
+
+                const bool isImplemented = (osc == diffrakt::OscVA || osc == diffrakt::OscWT || osc == diffrakt::OscFM || osc == diffrakt::OscGRA || osc == diffrakt::OscSP);
+                const bool isOn = isImplemented && (up.on != nullptr) && (up.on->load (std::memory_order_relaxed) > 0.5f);
+
+                rt.activeInNote = isOn;
+                rt.filter.reset();
+
+                if (! isOn)
+                {
+                    rt.adsr.reset();
+                    rt.filterAdsr.reset();
+                    if (osc == diffrakt::OscFM)
+                        for (auto& fm : fmOscs[(size_t) layer])
+                            fm.reset();
+                    if (osc == diffrakt::OscGRA)
+                        granEngines[(size_t) layer].reset();
+                    continue;
+                }
+
+                const double glideTime = (up.glide != nullptr) ? (double) up.glide->load() : 0.0;
+                rt.glideNote = (glideTime > 0.0005 && last >= 0.0) ? last : targetNote;
+
+                const int n = juce::jlimit (1, kMaxUnison, (up.unison != nullptr) ? (int) up.unison->load() : 1);
+                const bool resetPhase = (up.reset != nullptr) && (up.reset->load() > 0.5f);
+                const bool oneShot = (osc == diffrakt::OscWT) && (up.wtOneShot != nullptr) && (up.wtOneShot->load() > 0.5f);
+
+                for (int u = 0; u < kMaxUnison; ++u)
+                {
+                    rt.phase[u] = (n > 1 && ! resetPhase) ? (double) random.nextFloat() : 0.0;
+                    rt.masterPhase[u] = rt.phase[u];
+                    rt.syncDelta[u] = 0.0;
+                    rt.driftVal[u] = rt.driftTarget[u] = random.nextFloat() * 2.0f - 1.0f;
+                    rt.driftTimer[u] = 0;
+                    rt.dt[u] = 0.0;
+                    rt.gainL[u] = rt.gainR[u] = 0.0f;
+
+                    if (osc == diffrakt::OscWT)
+                    {
+                        auto& wt = wtOscs[(size_t) layer][(size_t) u];
+                        wt.setOneShot (oneShot);
+                        wt.resetPhase (oneShot ? 0.0f : static_cast<float> (rt.phase[u]));
+                    }
+                }
+
+                if (osc == diffrakt::OscFM)
+                {
+                    const auto fmP = up.fm.read();
+                    rt.activeUnisonCount = n;
+                    for (int u = 0; u < kMaxUnison; ++u)
+                    {
+                        const float rPh = (n > 1 && ! resetPhase) ? random.nextFloat() : 0.0f;
+                        fmOscs[(size_t) layer][(size_t) u].startNote (fmP, resetPhase, rPh);
+                    }
+                    rt.filterAdsr.setParameters (up.fAttack->load(), up.fDecay->load(), up.fSustain->load(), up.fRelease->load());
+                    rt.filterAdsr.noteOn();
+                }
+                else
+                {
+                    if (osc == diffrakt::OscGRA)
+                        granEngines[(size_t) layer].startNote();
+                    if (osc == diffrakt::OscSP)
+                        spTables[(size_t) layer].invalidate();
+
+                    updateUnitEnvelopes (up, rt);
+                    rt.adsr.noteOn();
+                    rt.filterAdsr.noteOn();
+                }
+            }
         }
 
-        // LFOs: con Retrig la fase empieza en el valor de Phase en cada nota.
-        // (Solo la usan los LFOs en modo POLY; los globales leen el LFO del procesador,
-        // pero el Fade In de la nota cuenta siempre desde aqui.)
+        const bool smpOn = (params.sampler.on != nullptr) && (params.sampler.on->load (std::memory_order_relaxed) > 0.5f);
+        if (smpOn)
+            samplerEngine.startNote (midiNote, velocity, params.sampler);
+        else
+            samplerEngine.reset();
+
         for (int l = 0; l < kNumLfos; ++l)
         {
             lfoPhase[l] = (params.lfoRetrig[l]->load() > 0.5f)
@@ -458,26 +561,53 @@ public:
         }
         lfoAge = 0.0;
         lfoPitch = lfoCut = lfoDetune = lfoPw = lfoReso = lfoSyncSemis = 0.0;
+        lfoWtPos = lfoWtWarp = lfoGraPos = 0.0;
+        lfoSpMorph = lfoSpForm = lfoSpShift = lfoSpScan = 0.0;
         lfoVol = 1.0f;
-
-        sL1 = sL2 = sR1 = sR2 = 0.0;
-        coefCounter = 0;
-        updateEnvelopes();
-        adsr.noteOn();
-        filterAdsr.noteOn();
     }
 
     void stopNote (float, bool allowTailOff) override
     {
+        noteHeld = false;
         if (allowTailOff)
         {
-            adsr.noteOff();
-            filterAdsr.noteOff();
+            for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+                for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
+                {
+                    auto& rt = units[(size_t) layer][(size_t) osc];
+                    if (rt.activeInNote)
+                    {
+                        if (osc == diffrakt::OscFM)
+                        {
+                            for (auto& fm : fmOscs[(size_t) layer])
+                                fm.noteOff (true);
+                        }
+                        else
+                        {
+                            rt.adsr.noteOff();
+                        }
+                        rt.filterAdsr.noteOff();
+                    }
+                }
+            samplerEngine.noteOff (true, params.sampler);
         }
         else
         {
-            adsr.reset();
-            filterAdsr.reset();
+            for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+                for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
+                {
+                    auto& rt = units[(size_t) layer][(size_t) osc];
+                    rt.adsr.reset();
+                    rt.filterAdsr.reset();
+                    rt.filter.reset();
+                    rt.activeInNote = false;
+                    if (osc == diffrakt::OscFM)
+                        for (auto& fm : fmOscs[(size_t) layer])
+                            fm.reset();
+                    if (osc == diffrakt::OscGRA)
+                        granEngines[(size_t) layer].reset();
+                }
+            samplerEngine.reset();
             clearCurrentNote();
         }
     }
@@ -492,45 +622,18 @@ public:
     void renderNextBlock (juce::AudioBuffer<float>& out,
                           int startSample, int numSamples) override
     {
-        if (! isVoiceActive())
+        if (! isVoiceActive() || numSamples <= 0)
             return;
 
-        updateEnvelopes();
-
         const double sr = getSampleRate();
-        const int waveType = (int) params.wave->load();
-        const int filterType = (int) params.filterType->load();
-        const double cutoff = (double) params.cutoff->load();
-        const double amount = (double) params.envAmount->load();
-        const double resoBase = (double) params.resonance->load();
-        const double pwBase = (double) params.pw->load();
-        const bool syncOn = params.sync->load() > 0.5f;
-        const double syncBase = (double) params.syncFreq->load();
-        const double tilt = (double) params.tilt->load();
-        const double oscVol = params.oscVol != nullptr
-                                ? (double) params.oscVol->load (std::memory_order_relaxed)
-                                : 1.0;
-
-        const int n = juce::jlimit (1, kMaxUnison, (int) params.unison->load());
-        const int mode = juce::jlimit (0, kNumModes - 1, (int) params.unisonMode->load());
-        const double detuneCents = (double) params.detune->load();
-        const double stereoAmt = (double) params.stereo->load();
-        const double driftAmt = (double) params.drift->load();
-        const double glideTime = (double) params.glide->load();
-
-        // Afinacion del oscilador: octava, semitono y fine (en semitonos)
-        tuneOffset = (double) params.octave->load() * 12.0
-                   + (double) params.semi->load()
-                   + (double) params.fine->load() / 100.0;
-
-        // Configuracion de los LFO
         const double hostBpm = (double) params.bpm->load();
         bpm = hostBpm > 1.0 ? hostBpm : 120.0;
+
         for (int l = 0; l < kNumLfos; ++l)
         {
             auto& c = lfo[l];
             c.wave = (int) params.lfoWave[l]->load();
-            c.sync = juce::jlimit (0, kNumLfoSyncs - 1, (int) params.lfoSync[l]->load());
+            c.sync = params.lfoSync[l]->load() > 0.5f;
             c.dest = (int) params.lfoDest[l]->load();
             c.rate = (double) params.lfoRate[l]->load();
             c.amt  = (double) params.lfoAmt[l]->load();
@@ -538,122 +641,130 @@ public:
             c.poly = params.lfoPoly[l]->load() > 0.5f;
         }
 
-        for (int i = 0; i < numSamples; ++i)
+        const bool isNewestNote = (noteId == params.noteCounter->load (std::memory_order_relaxed));
+
+        for (int blockOff = 0; blockOff < numSamples; blockOff += kLfoControlRate)
         {
-            const float env = adsr.getNextSample();
-            const float fenv = filterAdsr.getNextSample();
+            const int chunk = juce::jmin (kLfoControlRate, numSamples - blockOff);
+            updateLfos (sr, startSample + blockOff, chunk);
 
-            if (! adsr.isActive())
+            for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
             {
-                clearCurrentNote();
-                break;
-            }
-
-            // LFOs, pitch, sync, glide, drift, panning y filtro se recalculan cada 16 muestras
-            if (coefCounter-- <= 0)
-            {
-                coefCounter = 15;
-                updateLfos (sr, startSample + i);
-
-                pwNow = juce::jlimit (0.05, 0.95, pwBase + lfoPw);
-                syncRatio = std::exp2 (juce::jlimit (0.0, 36.0, syncBase + lfoSyncSemis) / 12.0);
-
-                const double resoEff = juce::jlimit (0.0, 1.0, resoBase + lfoReso);
-                k = 1.0 / (0.5 * std::pow (40.0, resoEff));
-
-                controlUpdate (sr, n, mode, detuneCents, stereoAmt, driftAmt, glideTime, tilt);
-
-                const double mod = std::pow (2.0, amount * 7.0 * (double) fenv + lfoCut);
-                const double fc = juce::jlimit (20.0, 0.45 * sr, cutoff * mod);
-                g = std::tan (juce::MathConstants<double>::pi * fc / sr);
-                h = 1.0 / (1.0 + g * (g + k));
-
-                // Publica el cutoff y la reso efectivos para el display del filtro
-                // (solo la nota mas reciente; son escrituras atomicas, sin bloqueos)
-                if (noteId == params.noteCounter->load (std::memory_order_relaxed))
+                for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
                 {
-                    params.dispCutoff->store ((float) fc, std::memory_order_relaxed);
-                    params.dispReso->store ((float) resoEff, std::memory_order_relaxed);
-                    params.dispWrites->fetch_add (1, std::memory_order_relaxed);
+                    const auto& up = params.units[layer][osc];
+                    auto& rt = units[(size_t) layer][(size_t) osc];
+
+                    const bool isOn = (up.on != nullptr) && (up.on->load (std::memory_order_relaxed) > 0.5f);
+                    if (! isOn)
+                    {
+                        rt.activeInNote = false;
+                        rt.filter.reset();
+                        rt.adsr.reset();
+                        rt.filterAdsr.reset();
+                        if (osc == diffrakt::OscFM)
+                            for (auto& fm : fmOscs[(size_t) layer])
+                                fm.reset();
+                        if (osc == diffrakt::OscGRA)
+                            granEngines[(size_t) layer].reset();
+                        continue;
+                    }
+
+                    if (! rt.activeInNote)
+                    {
+                        if (! noteHeld)
+                            continue;
+
+                        rt.activeInNote = true;
+                        rt.glideNote = targetNote;
+                        rt.filter.reset();
+                        const int nUni = juce::jlimit (1, kMaxUnison, (up.unison != nullptr) ? (int) up.unison->load() : 1);
+                        const bool rst = (up.reset != nullptr) && (up.reset->load() > 0.5f);
+
+                        if (osc == diffrakt::OscFM)
+                        {
+                            const auto fmP = up.fm.read();
+                            rt.activeUnisonCount = nUni;
+                            for (int u = 0; u < kMaxUnison; ++u)
+                                fmOscs[(size_t) layer][(size_t) u].startNote (fmP, rst, (nUni > 1 && ! rst) ? random.nextFloat() : 0.0f);
+                            rt.filterAdsr.setParameters (up.fAttack->load(), up.fDecay->load(), up.fSustain->load(), up.fRelease->load());
+                            rt.filterAdsr.noteOn();
+                        }
+                        else
+                        {
+                            for (int u = 0; u < kMaxUnison; ++u)
+                            {
+                                rt.phase[u] = 0.0;
+                                rt.masterPhase[u] = 0.0;
+                                if (osc == diffrakt::OscWT)
+                                    wtOscs[(size_t) layer][(size_t) u].resetPhase (0.0f);
+                            }
+                            if (osc == diffrakt::OscGRA)
+                                granEngines[(size_t) layer].startNote();
+                            if (osc == diffrakt::OscSP)
+                                spTables[(size_t) layer].invalidate();
+                            updateUnitEnvelopes (up, rt);
+                            rt.adsr.noteOn();
+                            rt.filterAdsr.noteOn();
+                        }
+                    }
+
+                    if (osc == diffrakt::OscFM)
+                    {
+                        rt.filterAdsr.setParameters (up.fAttack->load(), up.fDecay->load(), up.fSustain->load(), up.fRelease->load());
+                        if (! fmOscs[(size_t) layer][0].isActive (up.fm.read()))
+                        {
+                            rt.activeInNote = false;
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        updateUnitEnvelopes (up, rt);
+                        if (! rt.adsr.isActive())
+                        {
+                            rt.activeInNote = false;
+                            continue;
+                        }
+                    }
+
+                    renderUnitChunk (up, rt, layer, osc, out, startSample + blockOff, chunk, sr,
+                                     isNewestNote && (blockOff + chunk >= numSamples));
                 }
             }
 
-            double sumL = 0.0, sumR = 0.0;
-            for (int u = 0; u < n; ++u)
-            {
-                const double dtM = dt[u];
-                if (dtM <= 0.0)
-                    continue;   // parcial silenciado (por encima de la frecuencia maxima)
-
-                double o;
-
-                if (! syncOn)
-                {
-                    o = (double) oscillator (waveType, (float) phase[u], (float) dtM, (float) pwNow);
-                    phase[u] = frac (phase[u] + dtM);
-                    masterPhase[u] = phase[u];
-                }
-                else
-                {
-                    // Hard sync: el oscilador maestro reinicia la fase del esclavo
-                    const double dtS = juce::jmin (0.49, dtM * syncRatio);
-                    const double mph = masterPhase[u];
-
-                    o = (double) oscillator (waveType, (float) phase[u], (float) dtS, (float) pwNow);
-
-                    // Fase del esclavo en el instante del reinicio (si ocurre cerca de esta muestra)
-                    const double toWrap = (1.0 - mph) / dtM;
-                    const double slaveAtWrap = frac (phase[u] + dtS * toWrap);
-
-                    // Suaviza el salto del reinicio con PolyBLEP (antialiasing)
-                    if (mph > 1.0 - dtM)
-                    {
-                        const double delta = (double) naiveShape (waveType, 0.0f, (float) pwNow)
-                                           - (double) naiveShape (waveType, (float) slaveAtWrap, (float) pwNow);
-                        o += 0.5 * delta * (double) polyBlep ((float) mph, (float) dtM);
-                    }
-                    else if (mph < dtM)
-                    {
-                        o += 0.5 * syncDelta[u] * (double) polyBlep ((float) mph, (float) dtM);
-                    }
-
-                    phase[u] = frac (phase[u] + dtS);
-                    double mnext = mph + dtM;
-                    if (mnext >= 1.0)
-                    {
-                        const double over = mnext - 1.0;
-                        syncDelta[u] = (double) naiveShape (waveType, 0.0f, (float) pwNow)
-                                     - (double) naiveShape (waveType, (float) slaveAtWrap, (float) pwNow);
-                        phase[u] = frac (over / dtM * dtS);
-                        mnext = over;
-                    }
-                    masterPhase[u] = mnext;
-                }
-
-                sumL += o * (double) gainL[u];
-                sumR += o * (double) gainR[u];
-            }
-
-            const float amp = env * level * lfoVol;
-            // VOL actua sobre la senal del oscilador antes de entrar en el filtro.
-            const float outL = (float) processFilter (sumL * oscVol, filterType, sL1, sL2) * amp;
-            const float outR = (float) processFilter (sumR * oscVol, filterType, sR1, sR2) * amp;
-
-            for (int c = 0; c < out.getNumChannels(); ++c)
-                out.addSample (c, startSample + i, c == 0 ? outL : outR);
+            if (samplerEngine.isActive())
+                samplerEngine.renderChunk (params.sampler, out, startSample + blockOff, chunk,
+                                           isNewestNote && (blockOff + chunk >= numSamples));
         }
+
+        bool anyAlive = samplerEngine.isActive();
+        for (int layer = 0; layer < diffrakt::kNumLayers && ! anyAlive; ++layer)
+            for (int osc = 0; osc < diffrakt::kNumOscKinds && ! anyAlive; ++osc)
+            {
+                if (osc == diffrakt::OscFM)
+                {
+                    const auto& rt = units[(size_t) layer][(size_t) osc];
+                    const auto& up = params.units[layer][osc];
+                    if (rt.activeInNote && fmOscs[(size_t) layer][0].isActive (up.fm.read()))
+                        anyAlive = true;
+                }
+                else if (units[(size_t) layer][(size_t) osc].adsr.isActive())
+                {
+                    anyAlive = true;
+                }
+            }
+
+        if (! anyAlive)
+            clearCurrentNote();
     }
 
 private:
-    // Modos de unison: 0 NORMAL, 1 OCTAVES, 2 FIFTH, 3 MAJOR, 4 MINOR, 5 MAJOR 7,
-    //                  6 MINOR 7, 7 SUB, 8 HARMONIC, 9 CHORD (USER)
     static constexpr int kNumModes = 10;
     static constexpr int kModeSub = 7;
     static constexpr int kModeHarmonic = 8;
     static constexpr int kModeChord = 9;
 
-    // Intervalos (en semitonos) de cada voz del unison segun el modo.
-    // SUB y HARMONIC se calculan aparte.
     static constexpr int kIntervals[kNumModes][kMaxUnison] =
     {
         {  0,  0,   0,  0,   0,  0,   0,  0,   0,  0,   0,  0,   0,  0,   0,  0 },
@@ -668,7 +779,6 @@ private:
         {  0,  0,   0,  0,   0,  0,   0,  0,   0,  0,   0,  0,   0,  0,   0,  0 }
     };
 
-    // Destinos de los LFO
     static constexpr int kDestPitch    = 1;
     static constexpr int kDestCutoff   = 2;
     static constexpr int kDestReso     = 3;
@@ -676,18 +786,60 @@ private:
     static constexpr int kDestDetune   = 5;
     static constexpr int kDestPW       = 6;
     static constexpr int kDestSyncFreq = 7;
-    static constexpr int kDestLfoRate  = kLfoDestFirstRate;   // 8..11 = LFO 1..4 RATE
+    static constexpr int kDestLfoRate  = kLfoDestFirstRate;
+    static constexpr int kDestWtPos    = 12;
+    static constexpr int kDestWtWarp   = 13;
+    static constexpr int kDestGraPos   = 14;
+    static constexpr int kDestSpMorph  = 15;
+    static constexpr int kDestSpForm   = 16;
+    static constexpr int kDestSpShift  = 17;
+    static constexpr int kDestSpScan   = 18;
+
+    struct OscUnitRuntime
+    {
+        Envelope adsr;
+        Envelope filterAdsr;
+        CreativeFilter filter;
+
+        double phase[kMaxUnison] {};
+        double masterPhase[kMaxUnison] {};
+        double syncDelta[kMaxUnison] {};
+        double dt[kMaxUnison] {};
+        float gainL[kMaxUnison] {};
+        float gainR[kMaxUnison] {};
+        float driftVal[kMaxUnison] {};
+        float driftTarget[kMaxUnison] {};
+        int driftTimer[kMaxUnison] {};
+
+        double pwNow = 0.5;
+        double syncRatio = 1.0;
+        double tuneOffset = 0.0;
+        double glideNote = 60.0;
+        int activeUnisonCount = 1;
+        bool activeInNote = false;
+    };
 
     static double frac (double x) { return x - std::floor (x); }
 
-    // Avanza los LFO y calcula su efecto sobre cada destino.
-    // samplePos: posicion de esta actualizacion dentro del bloque de audio (para leer los LFOs globales).
-    void updateLfos (double sr, int samplePos)
+    float wheelToSemitones (int wheel) const
     {
-        lfoAge += 16.0 / sr;
+        const float range = (params.pbRange != nullptr) ? params.pbRange->load (std::memory_order_relaxed) : 2.0f;
+        return ((float) wheel - 8192.0f) / 8192.0f * range;
+    }
+
+    static void updateUnitEnvelopes (const OscUnitParams& up, OscUnitRuntime& rt)
+    {
+        rt.adsr.setParameters (up.attack->load(), up.decay->load(), up.sustain->load(), up.release->load());
+        rt.filterAdsr.setParameters (up.fAttack->load(), up.fDecay->load(), up.fSustain->load(), up.fRelease->load());
+    }
+
+    void updateLfos (double sr, int samplePos, int spanSamples)
+    {
+        lfoAge += (double) spanSamples / sr;
 
         double pitch = 0.0, cut = 0.0, vol = 0.0, det = 0.0, pwMod = 0.0;
-        double reso = 0.0, syncSt = 0.0;
+        double reso = 0.0, syncSt = 0.0, wtPosMod = 0.0, wtWarpMod = 0.0, graPosMod = 0.0;
+        double spMorphMod = 0.0, spFormMod = 0.0, spShiftMod = 0.0, spScanMod = 0.0;
         double rateNew[kNumLfos] = {};
 
         for (int l = 0; l < kNumLfos; ++l)
@@ -697,13 +849,12 @@ private:
 
             if (c.poly)
             {
-                // POLY: LFO propio de esta voz
                 double hz = c.rate;
-                if (c.sync > 0)
-                    hz = (bpm / 60.0) / kLfoBeats[c.sync];
-                hz *= std::exp2 (lfoRateOct[l]);   // modulacion de Rate por otros LFOs
+                if (c.sync)
+                    hz = (bpm / 60.0) / kLfoSyncBeats[lfoSyncIndexFromRate (c.rate)];
+                hz *= std::exp2 (lfoRateOct[l]);
 
-                lfoPhase[l] += hz * 16.0 / sr;
+                lfoPhase[l] += hz * (double) spanSamples / sr;
                 if (lfoPhase[l] >= 1.0)
                 {
                     lfoPhase[l] -= std::floor (lfoPhase[l]);
@@ -714,7 +865,6 @@ private:
             }
             else
             {
-                // GLOBAL: el mismo valor para todas las voces (lo calcula el procesador)
                 v = (params.globalLfo != nullptr) ? (double) params.globalLfo->getValue (l, samplePos) : 0.0;
             }
 
@@ -723,16 +873,23 @@ private:
 
             switch (c.dest)
             {
-                case kDestPitch:    pitch  += v * c.amt * std::abs (c.amt) * 12.0; break;
-                case kDestCutoff:   cut    += v * c.amt * 5.0; break;
-                case kDestReso:     reso   += v * c.amt; break;
-                case kDestVolume:   vol    += v * c.amt; break;
-                case kDestDetune:   det    += v * c.amt * 300.0; break;
-                case kDestPW:       pwMod  += v * c.amt * 0.45; break;
-                case kDestSyncFreq: syncSt += v * c.amt * 36.0; break;
+                case kDestPitch:    pitch     += v * c.amt * std::abs (c.amt) * 12.0; break;
+                case kDestCutoff:   cut       += v * c.amt * 5.0; break;
+                case kDestReso:     reso      += v * c.amt; break;
+                case kDestVolume:   vol       += v * c.amt; break;
+                case kDestDetune:   det       += v * c.amt * 300.0; break;
+                case kDestPW:       pwMod     += v * c.amt * 0.45; break;
+                case kDestSyncFreq: syncSt    += v * c.amt * 36.0; break;
+                case kDestWtPos:    wtPosMod  += v * c.amt; break;
+                case kDestWtWarp:   wtWarpMod += v * c.amt; break;
+                case kDestGraPos:   graPosMod += v * c.amt; break;
+                case kDestSpMorph:  spMorphMod += v * c.amt; break;
+                case kDestSpForm:   spFormMod  += v * c.amt; break;
+                case kDestSpShift:  spShiftMod += v * c.amt; break;
+                case kDestSpScan:   spScanMod  += v * c.amt; break;
                 default:
                     if (c.dest >= kDestLfoRate && c.dest < kDestLfoRate + kNumLfos)
-                        rateNew[c.dest - kDestLfoRate] += v * c.amt * 3.0;   // +/- 3 octavas
+                        rateNew[c.dest - kLfoDestFirstRate] += v * c.amt * 3.0;
                     break;
             }
         }
@@ -743,28 +900,44 @@ private:
         lfoDetune = det;
         lfoPw = pwMod;
         lfoSyncSemis = syncSt;
+        lfoWtPos = wtPosMod;
+        lfoWtWarp = wtWarpMod;
+        lfoGraPos = graPosMod;
+        lfoSpMorph = spMorphMod;
+        lfoSpForm = spFormMod;
+        lfoSpShift = spShiftMod;
+        lfoSpScan = spScanMod;
         for (int l = 0; l < kNumLfos; ++l)
             lfoRateOct[l] = rateNew[l];
         lfoVol = (float) juce::jlimit (0.0, 2.0, 1.0 + vol);
     }
 
-    void controlUpdate (double sr, int n, int mode, double detuneCents,
-                        double stereoAmt, double driftAmt, double glideTime, double tilt)
+    void controlUpdateUnit (const OscUnitParams& up, OscUnitRuntime& rt, double sr, int n, int stepSamples, bool single = false)
     {
-        // Glide (exponencial: llega al ~95% en el tiempo indicado)
+        const double glideTime = (double) up.glide->load();
+        const double driftAmt  = single ? 0.0 : (double) up.drift->load();
+        const int mode = single ? 0 : juce::jlimit (0, kNumModes - 1, (int) up.unisonMode->load());
+        const double detuneCents = single ? 0.0 : (double) up.detune->load();
+        const double stereoAmt = (double) up.stereo->load();
+        const double tilt = (double) up.tilt->load();
+
+        rt.tuneOffset = (double) up.octave->load() * 12.0
+                      + (double) up.semi->load()
+                      + (double) up.fine->load() / 100.0;
+
         if (glideTime > 0.0005)
         {
             const double tau = glideTime / 3.0;
-            const double coef = 1.0 - std::exp (-16.0 / (sr * tau));
-            glideNote += (targetNote - glideNote) * coef;
+            const double coef = 1.0 - std::exp (-(double) stepSamples / (sr * tau));
+            rt.glideNote += (targetNote - rt.glideNote) * coef;
         }
         else
         {
-            glideNote = targetNote;
+            rt.glideNote = targetNote;
         }
 
-        const double baseHz = 440.0 * std::exp2 ((glideNote - 69.0) / 12.0);
-        const double driftCoef = 16.0 / (0.5 * sr);
+        const double baseHz = 440.0 * std::exp2 ((rt.glideNote - 69.0) / 12.0);
+        const double driftCoef = (double) stepSamples / (0.5 * sr);
         const double detuneEff = juce::jmax (0.0, detuneCents + lfoDetune);
         const bool harmonic = (mode == kModeHarmonic);
 
@@ -774,46 +947,40 @@ private:
 
         for (int u = 0; u < n; ++u)
         {
-            // Drift: deriva lenta y aleatoria de cada oscilador (hasta +/- 20 cents)
-            if (driftTimer[u]-- <= 0)
+            if (rt.driftTimer[u]-- <= 0)
             {
-                driftTarget[u] = random.nextFloat() * 2.0f - 1.0f;
-                driftTimer[u] = (int) ((0.5 + (double) random.nextFloat()) * sr / 16.0);
+                rt.driftTarget[u] = random.nextFloat() * 2.0f - 1.0f;
+                rt.driftTimer[u] = (int) ((0.5 + (double) random.nextFloat()) * sr / (double) juce::jmax (1, stepSamples));
             }
-            driftVal[u] += (driftTarget[u] - driftVal[u]) * (float) driftCoef;
+            rt.driftVal[u] += (rt.driftTarget[u] - rt.driftVal[u]) * (float) driftCoef;
 
-            // Posicion de la voz entre -1 y 1
             const double pos = (n > 1) ? 2.0 * (double) u / (double) (n - 1) - 1.0 : 0.0;
-            const double cents = pos * detuneEff + (double) driftVal[u] * driftAmt * 20.0;
+            const double cents = pos * detuneEff + (double) rt.driftVal[u] * driftAmt * 20.0;
 
-            // Intervalo de la voz
             double interval = (double) kIntervals[mode][u];
             if (mode == kModeSub && n >= 2 && (u % 3) == 1)
-                interval = -12.0;                              // una de cada tres baja una octava
+                interval = -12.0;
             else if (harmonic)
-                interval = 12.0 * std::log2 ((double) (u + 1)); // parcial u+1 de la serie armonica
+                interval = 12.0 * std::log2 ((double) (u + 1));
             else if (mode == kModeChord)
             {
-                // Acorde de usuario: voz u = nota (u mod numero de notas) del acorde.
-                // Con mas voces que notas el acorde se repite; con menos suenan las mas graves.
                 const int cnt = juce::jlimit (1, kMaxUnison, params.chordCount->load (std::memory_order_relaxed));
                 interval = (double) params.chordIntervals[u % cnt].load (std::memory_order_relaxed);
             }
 
-            const double semis = (double) bendSemitones + tuneOffset + lfoPitch
+            const double semis = (double) bendSemitones + rt.tuneOffset + lfoPitch
                                + interval + cents / 100.0;
 
             const double dtRaw = baseHz * std::exp2 (semis / 12.0) / sr;
 
             if (harmonic && dtRaw > 0.45)
             {
-                // Parcial por encima de la frecuencia maxima audible: se silencia
-                dt[u] = 0.0;
+                rt.dt[u] = 0.0;
                 weight[u] = 0.0;
             }
             else
             {
-                dt[u] = juce::jmin (0.49, dtRaw);
+                rt.dt[u] = juce::jmin (0.49, dtRaw);
                 weight[u] = harmonic ? std::pow (1.0 / (double) (u + 1), tilt) : 1.0;
             }
 
@@ -821,44 +988,259 @@ private:
             panArr[u] = pos * stereoAmt;
         }
 
-        // Normalizacion: misma potencia total sea cual sea el modo
         const double norm = (sumW2 > 1.0e-9) ? 1.4142135 / std::sqrt (sumW2) : 0.0;
 
         for (int u = 0; u < n; ++u)
         {
             const double panPos = juce::jlimit (-1.0, 1.0, panArr[u]);
             const double angle = (panPos + 1.0) * juce::MathConstants<double>::pi / 4.0;
-            gainL[u] = (float) (std::cos (angle) * norm * weight[u]);
-            gainR[u] = (float) (std::sin (angle) * norm * weight[u]);
+            rt.gainL[u] = (float) (std::cos (angle) * norm * weight[u]);
+            rt.gainR[u] = (float) (std::sin (angle) * norm * weight[u]);
         }
     }
 
-    static float wheelToSemitones (int wheel)
+    void renderUnitChunk (const OscUnitParams& up, OscUnitRuntime& rt,
+                          int layer, int osc,
+                          juce::AudioBuffer<float>& out, int startPos, int chunk, double sr,
+                          bool publishDisplay)
     {
-        // Rango del pitch bend: +/- 2 semitonos
-        return ((float) wheel - 8192.0f) / 8192.0f * 2.0f;
-    }
+        const bool isGra = (osc == diffrakt::OscGRA);
+        const int n = isGra ? 1 : juce::jlimit (1, kMaxUnison, (int) up.unison->load());
+        controlUpdateUnit (up, rt, sr, n, chunk, isGra);
 
-    // Filtro de variable de estado (TPT). Salidas: 0 paso bajo, 1 paso alto,
-    // 2 paso banda, 3 notch
-    double processFilter (double x, int type, double& st1, double& st2)
-    {
-        const double hp = (x - (k + g) * st1 - st2) * h;
-        const double bp = g * hp + st1;
-        const double lp = g * bp + st2;
-        st1 = g * hp + bp;
-        st2 = g * bp + lp;
+        const double unitVol    = (double) up.vol->load (std::memory_order_relaxed);
+        const int filterType    = (int) up.filterType->load();
+        const double cutoffBase = (double) up.cutoff->load();
+        const double envAmt     = (double) up.envAmount->load();
+        const double resoBase   = (double) up.resonance->load();
+        const double keyTrack   = (up.keyTrack != nullptr) ? (double) up.keyTrack->load (std::memory_order_relaxed) : 0.0;
+        const double driveDb    = (up.filterDrive != nullptr) ? (double) up.filterDrive->load (std::memory_order_relaxed) : 0.0;
+        rt.filter.setDrive (driveDb);
 
-        switch (type)
+        const int waveType = (osc == diffrakt::OscVA && up.wave != nullptr) ? (int) up.wave->load() : 0;
+        const bool syncOn  = (osc == diffrakt::OscVA && up.sync != nullptr) && (up.sync->load() > 0.5f);
+        fm_synth::FMEngineParams fmParams;
+
+        if (osc == diffrakt::OscVA)
         {
-            case 0:  return lp;
-            case 1:  return hp;
-            case 2:  return k * bp;
-            default: return hp + lp;
+            const double pwBase   = (up.pw != nullptr) ? (double) up.pw->load() : 0.5;
+            const double syncBase = (up.syncFreq != nullptr) ? (double) up.syncFreq->load() : 0.0;
+            rt.pwNow = juce::jlimit (0.05, 0.95, pwBase + lfoPw);
+            rt.syncRatio = std::exp2 (juce::jlimit (0.0, 36.0, syncBase + lfoSyncSemis) / 12.0);
         }
+        else if (osc == diffrakt::OscWT && up.wavetableData != nullptr)
+        {
+            const float effWtPos  = std::clamp (up.wtPos->load() + static_cast<float> (lfoWtPos), 0.0f, 1.0f);
+            const float effWtWarp = std::clamp (up.wtWarpAmt->load() + static_cast<float> (lfoWtWarp), 0.0f, 1.0f);
+            const float wtInterp  = up.wtInterp->load();
+            const bool wtSpec     = up.wtMorphMode->load() > 0.5f;
+            const bool wtOneShot  = up.wtOneShot->load() > 0.5f;
+            const int wtWMode     = (int) up.wtWarpMode->load();
+            const bool wtHq       = up.wtHighQuality->load() > 0.5f;
+
+            for (int u = 0; u < n; ++u)
+            {
+                auto& wt = wtOscs[(size_t) layer][(size_t) u];
+                wt.setPosition (effWtPos);
+                wt.setInterpolation (wtInterp);
+                wt.setSpectralMode (wtSpec);
+                wt.setOneShot (wtOneShot);
+                wt.setWarpMode (wtWMode);
+                wt.setWarpAmount (effWtWarp);
+                wt.setHighQuality (wtHq);
+                wt.updateControl();
+                if (rt.dt[u] > 0.0)
+                    wt.setIncrement (static_cast<float> (rt.dt[u]), sr);
+            }
+
+            if (up.dispWt != nullptr && noteId == params.noteCounter->load (std::memory_order_relaxed))
+            {
+                up.dispWt->pos.store (effWtPos, std::memory_order_relaxed);
+                up.dispWt->warp.store (effWtWarp, std::memory_order_relaxed);
+            }
+        }
+        else if (osc == diffrakt::OscFM)
+        {
+            fmParams = up.fm.read();
+            for (int u = 0; u < n; ++u)
+            {
+                auto& fm = fmOscs[(size_t) layer][(size_t) u];
+                if (u >= rt.activeUnisonCount)
+                    fm.syncEnvelopesFrom (fmOscs[(size_t) layer][0]);
+                fm.updateControl (fmParams, rt.dt[u] * sr, chunk);
+            }
+            rt.activeUnisonCount = n;
+        }
+        else if (osc == diffrakt::OscSP && up.spStore != nullptr)
+        {
+            auto spp = up.sp.read();
+            spp.morph   = juce::jlimit (0.0f, 1.0f, spp.morph + (float) lfoSpMorph);
+            spp.formPos = juce::jlimit (0.0f, 1.0f, spp.formPos + (float) lfoSpForm);
+            spp.shift   = juce::jlimit (-1.0f, 1.0f, spp.shift + (float) lfoSpShift);
+            spp.scan    = juce::jlimit (0.0f, 1.0f, spp.scan + (float) lfoSpScan);
+
+            double maxHz = 0.0;
+            for (int u = 0; u < n; ++u)
+                maxHz = juce::jmax (maxHz, rt.dt[u] * sr);
+
+            spTables[(size_t) layer].update (*up.spStore, spp, maxHz, sr, chunk);
+        }
+        else if (isGra)
+        {
+            // Pitch: C4 (MIDI 60) = tono original si Key Track esta activo
+            const auto gp = up.gra.read();
+            const double semis = (double) bendSemitones + rt.tuneOffset + lfoPitch
+                               + (gp.keyTrack ? (rt.glideNote - 60.0) : 0.0);
+            const double sampleBpm = (up.infoGra != nullptr) ? (double) up.infoGra->bpm.load (std::memory_order_relaxed) : 0.0;
+            granEngines[(size_t) layer].updateControl (gp, std::exp2 (semis / 12.0), bpm, (float) lfoGraPos, sampleBpm);
+        }
+
+        const double resoEff = juce::jlimit (0.0, 1.0, resoBase + lfoReso);
+
+        float* outL = out.getWritePointer (0);
+        float* outR = (out.getNumChannels() > 1) ? out.getWritePointer (1) : nullptr;
+
+        for (int i = 0; i < chunk; ++i)
+        {
+            const float env  = (osc == diffrakt::OscFM) ? 1.0f : rt.adsr.getNextSample();
+            const float fenv = rt.filterAdsr.getNextSample();
+
+            if (osc != diffrakt::OscFM && ! rt.adsr.isActive())
+                break;
+
+            if (i == 0)
+            {
+                const double mod = std::pow (2.0, envAmt * 7.0 * (double) fenv + lfoCut);
+                // 100% Key Track = one octave of cutoff movement per octave played.
+                // Glide note is used so the filter follows portamento smoothly.
+                const double keyOctaves = ((rt.glideNote - 60.0) / 12.0) * keyTrack;
+                const double fc = juce::jlimit (20.0, 0.45 * sr, cutoffBase * mod * std::exp2 (keyOctaves));
+                rt.filter.setParams (filterType, fc, resoEff);
+
+                if (up.dispFilter != nullptr && noteId == params.noteCounter->load (std::memory_order_relaxed))
+                {
+                    up.dispFilter->cutoff.store ((float) fc, std::memory_order_relaxed);
+                    up.dispFilter->reso.store ((float) resoEff, std::memory_order_relaxed);
+                    up.dispFilter->writes.fetch_add (1, std::memory_order_relaxed);
+                }
+            }
+
+            double sumL = 0.0, sumR = 0.0;
+
+            if (osc == diffrakt::OscFM)
+            {
+                for (int u = 0; u < n; ++u)
+                {
+                    if (rt.dt[u] <= 0.0)
+                        continue;
+
+                    const double o = static_cast<double> (fmOscs[(size_t) layer][(size_t) u].processSample (fmParams));
+                    sumL += o * static_cast<double> (rt.gainL[u]);
+                    sumR += o * static_cast<double> (rt.gainR[u]);
+                }
+            }
+            else if (isGra)
+            {
+                float gl = 0.0f, gr = 0.0f;
+                granEngines[(size_t) layer].process (gl, gr);
+                sumL = (double) gl;
+                sumR = (double) gr;
+            }
+            else if (osc == diffrakt::OscSP)
+            {
+                auto& table = spTables[(size_t) layer];
+                for (int u = 0; u < n; ++u)
+                {
+                    const double dtM = rt.dt[u];
+                    if (dtM <= 0.0)
+                        continue;
+
+                    const double o = (double) table.read (rt.phase[u]);
+                    rt.phase[u] = frac (rt.phase[u] + dtM);
+                    sumL += o * (double) rt.gainL[u];
+                    sumR += o * (double) rt.gainR[u];
+                }
+                table.tickFade();
+            }
+            else if (osc == diffrakt::OscWT)
+            {
+                for (int u = 0; u < n; ++u)
+                {
+                    if (rt.dt[u] <= 0.0)
+                        continue;
+
+                    const double o = (double) wtOscs[(size_t) layer][(size_t) u].processSample();
+                    sumL += o * (double) rt.gainL[u];
+                    sumR += o * (double) rt.gainR[u];
+                }
+            }
+            else
+            {
+                for (int u = 0; u < n; ++u)
+                {
+                    const double dtM = rt.dt[u];
+                    if (dtM <= 0.0)
+                        continue;
+
+                    double o;
+                    if (! syncOn)
+                    {
+                        o = (double) oscillator (waveType, (float) rt.phase[u], (float) dtM, (float) rt.pwNow);
+                        rt.phase[u] = frac (rt.phase[u] + dtM);
+                        rt.masterPhase[u] = rt.phase[u];
+                    }
+                    else
+                    {
+                        const double dtS = juce::jmin (0.49, dtM * rt.syncRatio);
+                        const double mph = rt.masterPhase[u];
+
+                        o = (double) oscillator (waveType, (float) rt.phase[u], (float) dtS, (float) rt.pwNow);
+
+                        const double toWrap = (1.0 - mph) / dtM;
+                        const double slaveAtWrap = frac (rt.phase[u] + dtS * toWrap);
+
+                        if (mph > 1.0 - dtM)
+                        {
+                            const double delta = (double) naiveShape (waveType, 0.0f, (float) rt.pwNow)
+                                               - (double) naiveShape (waveType, (float) slaveAtWrap, (float) rt.pwNow);
+                            o += 0.5 * delta * (double) polyBlep ((float) mph, (float) dtM);
+                        }
+                        else if (mph < dtM)
+                        {
+                            o += 0.5 * rt.syncDelta[u] * (double) polyBlep ((float) mph, (float) dtM);
+                        }
+
+                        rt.phase[u] = frac (rt.phase[u] + dtS);
+                        double mnext = mph + dtM;
+                        if (mnext >= 1.0)
+                        {
+                            const double over = mnext - 1.0;
+                            rt.syncDelta[u] = (double) naiveShape (waveType, 0.0f, (float) rt.pwNow)
+                                            - (double) naiveShape (waveType, (float) slaveAtWrap, (float) rt.pwNow);
+                            rt.phase[u] = frac (over / dtM * dtS);
+                            mnext = over;
+                        }
+                        rt.masterPhase[u] = mnext;
+                    }
+
+                    sumL += o * (double) rt.gainL[u];
+                    sumR += o * (double) rt.gainR[u];
+                }
+            }
+
+            float sampleL = 0.0f, sampleR = 0.0f;
+            rt.filter.processStereo (sumL * unitVol, sumR * unitVol, sampleL, sampleR);
+
+            const float amp = env * level * lfoVol;
+            outL[startPos + i] += sampleL * amp;
+            if (outR != nullptr)
+                outR[startPos + i] += sampleR * amp;
+        }
+
+        if (isGra && publishDisplay && up.dispGra != nullptr)
+            granEngines[(size_t) layer].publish (*up.dispGra);
     }
 
-    // Correccion PolyBLEP: reduce el aliasing en sierra, cuadrada y en el reinicio del sync
     static float polyBlep (float t, float dt)
     {
         if (t < dt)
@@ -874,7 +1256,6 @@ private:
         return 0.0f;
     }
 
-    // Forma de onda "cruda" (sin antialiasing), usada para calcular saltos del sync
     static float naiveShape (int type, float ph, float pw)
     {
         switch (type)
@@ -890,16 +1271,16 @@ private:
     {
         switch (type)
         {
-            case 0: // Seno
+            case 0:
                 return std::sin (ph * juce::MathConstants<float>::twoPi);
 
-            case 1: // Triangulo: arranca en 0, sube a +1, baja a -1 y vuelve a 0
+            case 1:
                 return ph < 0.25f ? 4.0f * ph : (ph < 0.75f ? 2.0f - 4.0f * ph : 4.0f * ph - 4.0f);
 
-            case 2: // Sierra
+            case 2:
                 return 2.0f * ph - 1.0f - polyBlep (ph, dt);
 
-            default: // Cuadrada / pulso con ancho variable (pw entre 0.05 y 0.95)
+            default:
             {
                 float v = ph < pw ? 1.0f : -1.0f;
                 v += polyBlep (ph, dt);
@@ -907,48 +1288,28 @@ private:
                 if (t2 < 0.0f)
                     t2 += 1.0f;
                 v -= polyBlep (t2, dt);
-                return v - (2.0f * pw - 1.0f);   // quita el offset de continua
+                return v - (2.0f * pw - 1.0f);
             }
         }
     }
 
-    void updateEnvelopes()
-    {
-        adsr.setParameters (params.attack->load(),
-                            params.decay->load(),
-                            params.sustain->load(),
-                            params.release->load());
-
-        filterAdsr.setParameters (params.fAttack->load(),
-                                  params.fDecay->load(),
-                                  params.fSustain->load(),
-                                  params.fRelease->load());
-    }
-
     struct LfoCfg
     {
-        int wave = 0, sync = 0, dest = 0;
+        int wave = 0, dest = 0;
         double rate = 1.0, amt = 0.0, fade = 0.0;
-        bool poly = true;
+        bool sync = false, poly = true;
     };
 
     VoiceParams params;
-    Envelope adsr;         // AMP ENV
-    Envelope filterAdsr;   // FILTER ENV
     juce::Random random;
 
-    // Osciladores del unison
-    double phase[kMaxUnison] {};          // fase del oscilador (esclavo si hay sync)
-    double masterPhase[kMaxUnison] {};    // fase del maestro (solo con sync)
-    double syncDelta[kMaxUnison] {};      // ultimo salto provocado por el sync
-    double dt[kMaxUnison] {};
-    float gainL[kMaxUnison] {};
-    float gainR[kMaxUnison] {};
-    float driftVal[kMaxUnison] {};
-    float driftTarget[kMaxUnison] {};
-    int driftTimer[kMaxUnison] {};
+    std::array<std::array<OscUnitRuntime, diffrakt::kNumOscKinds>, diffrakt::kNumLayers> units;
+    std::array<std::array<wavetable::WTOscillator, kMaxUnison>, diffrakt::kNumLayers> wtOscs;
+    std::array<std::array<fm_synth::FMOscillator, kMaxUnison>, diffrakt::kNumLayers> fmOscs;
+    std::array<granular::GranularEngine, diffrakt::kNumLayers> granEngines;
+    std::array<spectral::Table, diffrakt::kNumLayers> spTables;
+    SamplerVoiceEngine samplerEngine;
 
-    // LFOs
     LfoCfg lfo[kNumLfos];
     double lfoPhase[kNumLfos] {};
     double lfoHold[kNumLfos] {};
@@ -956,23 +1317,14 @@ private:
     double lfoAge = 0.0;
     double lfoPitch = 0.0, lfoCut = 0.0, lfoDetune = 0.0, lfoPw = 0.0;
     double lfoReso = 0.0, lfoSyncSemis = 0.0;
+    double lfoWtPos = 0.0, lfoWtWarp = 0.0, lfoGraPos = 0.0;
+    double lfoSpMorph = 0.0, lfoSpForm = 0.0, lfoSpShift = 0.0, lfoSpScan = 0.0;
     float lfoVol = 1.0f;
     double bpm = 120.0;
 
-    double pwNow = 0.5;
-    double syncRatio = 1.0;
-    double tuneOffset = 0.0;
     double targetNote = 60.0;
-    double glideNote = 60.0;
+    bool noteHeld = false;
     float bendSemitones = 0.0f;
     float level = 0.0f;
-
-    // Estado del filtro (izquierda y derecha)
-    double sL1 = 0.0, sL2 = 0.0, sR1 = 0.0, sR2 = 0.0;
-    double g = 0.0, h = 1.0, k = 1.0;
-    int coefCounter = 0;
-    int noteId = 0;  
-
-    std::unique_ptr<wavetable::WTOscillator> wtOsc; 
-
+    int noteId = 0;
 };

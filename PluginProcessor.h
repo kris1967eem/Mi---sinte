@@ -2,12 +2,16 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <atomic>
 #include <memory>
-#include <array> 
+#include <array>
+#include "DiffraktParams.h"
 #include "Wavetable/WTData.h"
 #include "UserChord.h"
 #include "EffectChain.h"
 #include "FilterResponseDisplay.h"
-#include "SynthVoice.h" // Necesario para GlobalLfoBank y kNumLfos
+#include "NoiseSamplerEngine.h"
+#include "GranularParams.h"
+#include "SpectralCore.h"
+#include "SynthVoice.h"
 
 class MiSinteProcessor : public juce::AudioProcessor
 {
@@ -23,7 +27,7 @@ public:
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
 
-    const juce::String getName() const override { return "MiSinte"; }
+    const juce::String getName() const override { return "DIFFRAKT"; }
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
@@ -38,21 +42,87 @@ public:
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
 
+    juce::UndoManager undoManager;
     juce::AudioProcessorValueTreeState apvts;
 
-    // --- Getter para Wavetable ---
-    std::shared_ptr<const wavetable::WavetableData> getWavetable() const { return defaultWavetable; }
+    // --- Teclado y ruedas ---
+    juce::MidiKeyboardState& getKeyboardState() { return keyboardState; }
+    void queuePitchWheelFromUI (float v01) { pendingPb01.store (juce::jlimit (0.0f, 1.0f, v01), std::memory_order_relaxed); pendingPbFlag.store (true, std::memory_order_release); }
+    void queueModWheelFromUI (float v01)   { pendingMw01.store (juce::jlimit (0.0f, 1.0f, v01), std::memory_order_relaxed); pendingMwFlag.store (true, std::memory_order_release); }
+    float getWheelPitch01() const { return wheelPitch01.load (std::memory_order_relaxed); }
+    float getWheelMod01() const   { return wheelMod01.load (std::memory_order_relaxed); }
 
-    // --- Getter y funciones que pide el PluginEditor ---
-    FilterDisplayState& getFilterDisplay() { return filterDisplay; }
+    int getMidiInPulse() const  { return midiInPulse.load (std::memory_order_relaxed); }
+    float getOutputPeak() const { return outputPeak.load (std::memory_order_relaxed); }
+
+    // --- Wavetable por capa ---
+    std::shared_ptr<const wavetable::WavetableData> getWavetable (int layer) const
+    {
+        const int l = juce::jlimit (0, diffrakt::kNumLayers - 1, layer);
+        const juce::ScopedLock sl (getCallbackLock());
+        return layerWavetables[(size_t) l];
+    }
+    bool loadWavetable (int layer, const juce::File& file);
+    juce::String getWavetableName (int layer) const;
+    const WtDisplayState& getWtDisplay (int layer) const
+    {
+        return wtDisplays[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
+    }
+
+    // --- Oscilador granular (un sample por capa) ---
+    std::shared_ptr<const SamplerData> getGranularData (int layer) const
+    {
+        const int l = juce::jlimit (0, diffrakt::kNumLayers - 1, layer);
+        const juce::ScopedLock sl (getCallbackLock());
+        return granularData[(size_t) l];
+    }
+    bool loadGranularFile (int layer, const juce::File& file, bool enableUnit = true);
+    bool loadSpectralFile (int layer, const juce::File& file, bool enableUnit = true);
+    const granular::GranularDisplayState& getGranularDisplay (int layer) const
+    {
+        return granDisplays[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
+    }
+    const granular::GranularSampleInfo& getGranularInfo (int layer) const
+    {
+        return granInfo[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
+    }
+
+    // --- Oscilador espectral (espectros A y B por capa) ---
+    spectral::SpectrumStore& getSpectrumStore (int layer)
+    {
+        return spectra[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
+    }
+
+    // --- Sampler ---
+    std::shared_ptr<const SamplerData> getSamplerData() const
+    {
+        const juce::ScopedLock sl (getCallbackLock());
+        return samplerData;
+    }
+    bool loadSamplerFile (const juce::File& file);
+    const std::atomic<float>* getSamplerPlayheadPtr() const { return &samplerPlayhead01; }
+    FilterDisplayState& getNoiseFilterDisplay()   { return noiseFilterDisplay; }
+    FilterDisplayState& getSamplerFilterDisplay() { return samplerFilterDisplay; }
+
+    void initPatch();
+
+    FilterResponseDisplay::DisplayMatrix& getFilterDisplays() { return filterDisplays; }
     EffectChain& getEffectChain() { return effectChain; }
     UserChord& getUserChord() { return userChord; }
     bool isChordCaptureArmed() const { return chordCapture.isArmed(); }
     void armChordCapture() { chordCapture.arm(); }
     void cancelChordCapture() { chordCapture.cancel(); }
     bool loadChordFromMidi (const juce::File& f);
-    
-    juce::String getLfoWaveName (int index) const { return lfoWaveLoaded[index] ? lfoWaveName[index] : juce::String(); }
+
+    juce::String getLfoWaveName (int index) const
+    {
+        return (index >= 0 && index < kNumLfos && lfoWaveLoaded[(size_t) index]) ? lfoWaveName[(size_t) index] : juce::String();
+    }
+    bool isLfoWaveLoaded (int index) const { return (index >= 0 && index < kNumLfos) && lfoWaveLoaded[(size_t) index]; }
+    const std::atomic<float>* getLfoTable (int index) const
+    {
+        return (index >= 0 && index < kNumLfos) ? &lfoTables[(size_t) index * (size_t) kLfoTableSize] : nullptr;
+    }
     bool loadLfoWave (int index, const juce::File& file);
 
 private:
@@ -60,19 +130,43 @@ private:
     juce::Synthesiser synth;
     float lastGain = 0.7f;
     std::atomic<float> lastNote { -1.0f };
+    std::atomic<float> hostBpm { 120.0f };
 
-    // --- Objetos del motor y la UI ---
-    std::shared_ptr<const wavetable::WavetableData> defaultWavetable;
-    FilterDisplayState filterDisplay;
+    std::array<std::shared_ptr<const wavetable::WavetableData>, diffrakt::kNumLayers> layerWavetables;
+    std::shared_ptr<const SamplerData> samplerData;
+    std::atomic<float> samplerPlayhead01 { -1.0f };
+
+    std::array<std::shared_ptr<const SamplerData>, diffrakt::kNumLayers> granularData;
+    std::array<juce::String, diffrakt::kNumLayers> granularPath;
+    std::array<granular::GranularDisplayState, diffrakt::kNumLayers> granDisplays;
+    std::array<granular::GranularSampleInfo, diffrakt::kNumLayers> granInfo;
+    std::array<spectral::SpectrumStore, diffrakt::kNumLayers> spectra;
+    std::array<juce::String, diffrakt::kNumLayers> spectralPath;
+
+    NoiseEngine noiseEngine;
+    NoiseParams noiseParams;
+    FilterDisplayState noiseFilterDisplay;
+    FilterDisplayState samplerFilterDisplay;
+
+    FilterResponseDisplay::DisplayMatrix filterDisplays;
+    std::array<WtDisplayState, diffrakt::kNumLayers> wtDisplays;
     EffectChain effectChain { apvts };
     UserChord userChord;
     ChordCapture chordCapture;
     GlobalLfoBank globalLfo;
     std::atomic<int> noteCounter { 0 };
 
-    // --- LFOs custom (Tablas de usuario) ---
-    // Usamos 8192 floats para 4 LFOs de 2048 muestras
-    std::array<std::atomic<float>, 8192> lfoTables; 
+    juce::MidiKeyboardState keyboardState;
+    std::atomic<float> wheelPitch01 { 0.5f };
+    std::atomic<float> wheelMod01 { 0.0f };
+    std::atomic<float> pendingPb01 { 0.5f };
+    std::atomic<float> pendingMw01 { 0.0f };
+    std::atomic<bool>  pendingPbFlag { false };
+    std::atomic<bool>  pendingMwFlag { false };
+    std::atomic<int>   midiInPulse { 0 };
+    std::atomic<float> outputPeak { 0.0f };
+
+    std::array<std::atomic<float>, 8192> lfoTables;
     std::array<juce::String, kNumLfos> lfoWaveName;
     std::array<bool, kNumLfos> lfoWaveLoaded {};
 

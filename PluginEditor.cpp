@@ -3,163 +3,422 @@
 namespace
 {
     constexpr int kDesignW = 1000;
-    constexpr int kDesignH = 540;
-    constexpr int kTop = 62;
-    constexpr int kKnobW = 80;
-    constexpr int kDialH = 96;
+    constexpr int kDesignH = 656;
+    constexpr int kSubTop  = 76;
+    constexpr int kKnobW   = 78;
+    constexpr int kDialH   = 92;
 
-    constexpr int kTuningY = 93;
-    constexpr int kMidY = 251;
-    constexpr int kBottomY = 411;
-    constexpr int kRowLineY = 380;
-
+    constexpr int kMidY      = 244;
+    constexpr int kBottomY   = 412;
+    constexpr int kLfoTop    = 78;
     constexpr int kLfoBlockH = 236;
-    constexpr float kStartScale = 0.8f;
+    constexpr float kStartScale = 0.85f;
 
-    const juce::Colour kAmber  (0xffe9b44c);
-    const juce::Colour kOrange (0xfff08a5d);
-    const juce::Colour kCyan   (0xff3fd0d4);
-    const juce::Colour kGreen  (0xff8be04e);
-    const juce::Colour kPink   (0xffe0679f);
+    const juce::Colour kAmber  (0xfff2ba49);
+    const juce::Colour kOrange (0xfff5842a);
+    const juce::Colour kCyan   (0xff36d8e6);
+    const juce::Colour kGreen  (0xff89eb36);
+    const juce::Colour kPink   (0xffe85ca8);
+    const juce::Colour kBlue   (0xff1e7bf0);
 
     void fillCombo (juce::AudioProcessorValueTreeState& apvts, juce::ComboBox& box, const juce::String& paramID)
     {
         if (auto* choice = dynamic_cast<juce::AudioParameterChoice*> (apvts.getParameter (paramID)))
             box.addItemList (choice->choices, 1);
     }
+
+    void drawDiffraktLogo (juce::Graphics& g, float rightX, float y, float h)
+    {
+        const float fontH = h * 0.92f;
+        juce::Font logoFont (juce::FontOptions (fontH, juce::Font::bold));
+        g.setFont (logoFont);
+
+        const juce::String leftPart  ("DIFFRA");
+        const juce::String rightPart ("T");
+        const float leftW  = logoFont.getStringWidthFloat (leftPart);
+        const float kW     = fontH * 0.68f;
+        const float rightW = logoFont.getStringWidthFloat (rightPart);
+        const float totalW = leftW + kW + rightW + 4.0f;
+        const float startX = rightX - totalW;
+
+        juce::ColourGradient metal (juce::Colour (0xfff4f7ff), startX, y,
+                                    juce::Colour (0xff97a4bc), startX, y + h, false);
+        g.setGradientFill (metal);
+        g.drawText (leftPart, juce::roundToInt (startX), juce::roundToInt (y),
+                    juce::roundToInt (leftW + 4.0f), juce::roundToInt (h), juce::Justification::centredLeft);
+        g.drawText (rightPart, juce::roundToInt (startX + leftW + kW + 1.0f), juce::roundToInt (y),
+                    juce::roundToInt (rightW + 4.0f), juce::roundToInt (h), juce::Justification::centredLeft);
+
+        const float kx = startX + leftW + 1.5f;
+        const float ky = y + h * 0.16f;
+        const float kh = h * 0.68f;
+        const float kw = kW * 0.78f;
+
+        g.setGradientFill (metal);
+        g.fillRoundedRectangle (kx, ky, 3.0f, kh, 1.0f);
+
+        const float cx = kx + kw * 0.35f;
+        const float cy = ky + kh * 0.50f;
+        g.setColour (juce::Colour (0xff38e8ff).withAlpha (0.28f));
+        g.fillEllipse (cx - 9.0f, cy - 9.0f, 18.0f, 18.0f);
+        g.setColour (juce::Colour (0xffff4fd8).withAlpha (0.24f));
+        g.fillEllipse (cx - 5.0f, cy - 7.0f, 16.0f, 14.0f);
+
+        juce::Path upperLeg;
+        upperLeg.startNewSubPath (kx + 2.8f, cy);
+        upperLeg.lineTo (kx + kw, ky);
+        juce::ColourGradient prismUp (juce::Colour (0xff38e8ff), kx + 3.0f, cy,
+                                      juce::Colour (0xffffffff), kx + kw, ky, false);
+        g.setGradientFill (prismUp);
+        g.strokePath (upperLeg, juce::PathStrokeType (2.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+        juce::Path lowerLeg;
+        lowerLeg.startNewSubPath (kx + 2.8f, cy);
+        lowerLeg.lineTo (kx + kw, ky + kh);
+        juce::ColourGradient prismDown (juce::Colour (0xffff4fd8), kx + 3.0f, cy,
+                                        juce::Colour (0xffc9d6f0), kx + kw, ky + kh, false);
+        g.setGradientFill (prismDown);
+        g.strokePath (lowerLeg, juce::PathStrokeType (2.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
 }
 
 MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     : AudioProcessorEditor (&p), proc (p),
-      waveDisplay (p.apvts, p.getWavetable()),
-      filterDisplay (p.apvts, p.getFilterDisplay()),
-      effectsPage (p.apvts, p.getEffectChain())
+      samplerDisplay (p.apvts,
+                      p.getSamplerPlayheadPtr(),
+                      [this] { return proc.getSamplerData(); },
+                      [this] (const juce::File& f) { loadSamplerFile (f); }),
+      granDisplay (p.apvts,
+                   [this] (int l) { return proc.getGranularData (l); },
+                   [this] (int l) -> const granular::GranularDisplayState& { return proc.getGranularDisplay (l); },
+                   [this] (int l, const juce::File& f) { loadGranularFile (l, f); }),
+      fmAlgoPanel (p.apvts, [this] (int opIdx) { selectFmOperator (opIdx); }),
+      fmOperatorsPanel (p.apvts, [this] (int opIdx) { selectFmOperator (opIdx); }),
+      spDisplay (p.apvts),
+      waveDisplay (p.apvts,
+                   [this] (int layer) -> const WtDisplayState& { return proc.getWtDisplay (layer); },
+                   [this] (int layer) { return proc.getWavetable (layer); },
+                   [this] (int layer, const juce::File& f) { loadWavetableFile (layer, f); }),
+      filterDisplay (p.apvts, p.getFilterDisplays()),
+      effectsPage (p.apvts, p.getEffectChain()),
+      keyboardBar (p.getKeyboardState())
 {
-    waveRaw    = proc.apvts.getRawParameterValue ("wave");
-    syncRaw    = proc.apvts.getRawParameterValue ("oscsync");
-    modeRaw    = proc.apvts.getRawParameterValue ("umode");
-    oscTypeRaw = proc.apvts.getRawParameterValue ("oscType");
-    wtWarpRaw  = proc.apvts.getRawParameterValue ("wtWarpMode");
-    oscTypeParam = proc.apvts.getParameter ("oscType");
+    setLookAndFeel (&lookAndFeel);
 
-    // --- Pestanas ---
-    pageOscBtn.setButtonText ("OSC");
-    pageLfoBtn.setButtonText ("LFOs");
-    pageFxBtn.setButtonText ("EFFECTS");
-    for (auto* b : { &pageOscBtn, &pageLfoBtn, &pageFxBtn })
+    for (int l = 0; l < diffrakt::kNumLayers; ++l)
+        for (int o = 0; o < diffrakt::kNumOscKinds; ++o)
+            allOnRaws[(size_t) l][(size_t) o] = proc.apvts.getRawParameterValue (diffrakt::unitPrefix (l, o) + "on");
+
+    noiseTypeParam = proc.apvts.getParameter ("noise_type");
+    noiseTypeRaw   = proc.apvts.getRawParameterValue ("noise_type");
+    noiseOnRaw     = proc.apvts.getRawParameterValue ("noise_on");
+    smpOnRaw       = proc.apvts.getRawParameterValue ("smp_on");
+    smpWarpRaw     = proc.apvts.getRawParameterValue ("smp_warp");
+    smpWarpModeRaw = proc.apvts.getRawParameterValue ("smp_wmode");
+
+    // --- Cabecera DIFFRAKT ---
+    for (auto* b : { &layerABtn, &layerBBtn, &saveBtn, &initBtn, &undoBtn, &redoBtn,
+                     &prevPresetBtn, &nextPresetBtn, &settingsBtn })
+        addAndMakeVisible (*b);
+
+    layerABtn.setClickingTogglesState (false);
+    layerBBtn.setClickingTogglesState (false);
+    layerABtn.onClick = [this] { selectLayer (0); };
+    layerBBtn.onClick = [this] { selectLayer (1); };
+
+    saveBtn.onClick = [this]
     {
-        b->setClickingTogglesState (true);
-        b->setRadioGroupId (1001);
-        b->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff3a6ea5));
+        juce::AlertWindow::showMessageBoxAsync (
+            juce::MessageBoxIconType::InfoIcon, "DIFFRAKT Presets",
+            "El navegador y guardado de presets por categorias llega en la Fase 4.");
+    };
+    initBtn.onClick = [this]
+    {
+        proc.initPatch();
+        rebindActiveUnit();
+        repaint();
+    };
+    undoBtn.onClick = [this] { proc.undoManager.undo(); repaint(); };
+    redoBtn.onClick = [this] { proc.undoManager.redo(); repaint(); };
+    settingsBtn.onClick = [this] { showPage (currentPage == 6 ? 0 : 6); };
+
+    // --- Pestanas principales + Slider global OUTPUT ---
+    for (auto* b : { &pageOscBtn, &pageLfoBtn, &pageFxBtn, &pageMsegBtn, &pageMatrixBtn, &pageArpBtn })
+    {
+        b->setOnColour (kBlue, juce::Colours::white);
         addAndMakeVisible (*b);
     }
-    pageOscBtn.setToggleState (true, juce::dontSendNotification);
-    pageOscBtn.onClick = [this] { showPage (0); };
-    pageLfoBtn.onClick = [this] { showPage (1); };
-    pageFxBtn.onClick  = [this] { showPage (2); };
+    pageOscBtn.onClick    = [this] { showPage (0); };
+    pageLfoBtn.onClick    = [this] { showPage (1); };
+    pageFxBtn.onClick     = [this] { showPage (2); };
+    pageMsegBtn.onClick   = [this] { showPage (3); };
+    pageMatrixBtn.onClick = [this] { showPage (4); };
+    pageArpBtn.onClick    = [this] { showPage (5); };
 
-    // --- Selector VA / WT sobre el WaveDisplay ---
-    oscVaBtn.setButtonText ("VA");
-    oscWtBtn.setButtonText ("WT");
-    for (auto* b : { &oscVaBtn, &oscWtBtn })
-    {
-        b->setClickingTogglesState (false);
-        b->setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2c2c36));
-        b->setColour (juce::TextButton::textColourOffId, juce::Colour (0xff9a9aa8));
-        b->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffe9843a));
-        b->setColour (juce::TextButton::textColourOnId, juce::Colour (0xff1a1208));
+    outputVolSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    outputVolSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    outputVolSlider.setColour (juce::Slider::trackColourId, kPink);
+    addAndMakeVisible (outputVolSlider);
+    outputVolAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+        proc.apvts, "volume", outputVolSlider);
+
+    // --- Selector de generadores + LEDs ON/OFF ---
+    for (int k = 0; k < diffrakt::kNumOscKinds; ++k)
+        addToPage (0, oscLedBtn[k]);
+
+    for (auto* b : { &oscVaBtn, &oscWtBtn, &oscFmBtn, &oscGraBtn, &oscSpBtn, &oscNsBtn })
         addToPage (0, *b);
-    }
-    oscVaBtn.onClick = [this]
+
+    oscVaBtn.onClick  = [this] { selectOscKind (0); };
+    oscWtBtn.onClick  = [this] { selectOscKind (1); };
+    oscFmBtn.onClick  = [this] { selectOscKind (2); };
+    oscGraBtn.onClick = [this] { selectOscKind (3); };
+    oscSpBtn.onClick  = [this] { selectOscKind (diffrakt::OscSP); };
+    oscNsBtn.onClick  = [this] { selectOscKind (kTabNs); };
+
+    // --- Sub-conmutador N/S: NOISE / SAMPLER ---
+    addToPage (0, nsNoiseLedBtn);
+    addToPage (0, nsSmpLedBtn);
+    noiseOnAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "noise_on", nsNoiseLedBtn);
+    smpOnAttach   = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "smp_on",   nsSmpLedBtn);
+
+    addToPage (0, nsNoiseBtn);
+    addToPage (0, nsSmpBtn);
+    nsNoiseBtn.onClick = [this] { selectNsSubTab (0); };
+    nsSmpBtn.onClick   = [this] { selectNsSubTab (1); };
+
+    for (int i = 0; i < 6; ++i)
     {
-        if (oscTypeParam != nullptr)
+        addToPage (0, noiseTypeBtn[i]);
+        noiseTypeBtn[i].onClick = [this, i]
         {
-            oscTypeParam->beginChangeGesture();
-            oscTypeParam->setValueNotifyingHost (oscTypeParam->convertTo0to1 (0.0f));
-            oscTypeParam->endChangeGesture();
+            if (noiseTypeParam != nullptr)
+            {
+                noiseTypeParam->beginChangeGesture();
+                noiseTypeParam->setValueNotifyingHost (noiseTypeParam->convertTo0to1 ((float) i));
+                noiseTypeParam->endChangeGesture();
+            }
+        };
+    }
+
+    setupKnob (noiseLp,    "LOWPASS",  "noise_lp",    KnobFormat::Percent, kAmber);
+    setupKnob (noiseHp,    "HIGHPASS", "noise_hp",    KnobFormat::Percent, kAmber);
+    setupKnob (noiseWidth, "WIDTH",    "noise_width", KnobFormat::Percent, kAmber);
+    setupKnob (noiseRate,  "RATE",     "noise_rate",  KnobFormat::Percent, kOrange);
+
+    addToPage (0, samplerDisplay);
+    setupKnob (smpStart,    "START",    "smp_start",    KnobFormat::Percent, kGreen);
+    setupKnob (smpFormants, "FORMANTS", "smp_formants", KnobFormat::Percent, kCyan);
+
+    smpWarpBtn.setClickingTogglesState (true);
+    addToPage (0, smpWarpBtn);
+    smpWarpAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "smp_warp", smpWarpBtn);
+
+    fillCombo (proc.apvts, smpWarpModeBox, "smp_wmode");
+    addToPage (0, smpWarpModeBox);
+    smpWarpModeAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, "smp_wmode", smpWarpModeBox);
+
+    smpSyncBtn.setClickingTogglesState (true);
+    addToPage (0, smpSyncBtn);
+    smpSyncAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "smp_sync", smpSyncBtn);
+
+    smpWarpInfoLabel.setJustificationType (juce::Justification::topLeft);
+    smpWarpInfoLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.72f));
+    smpWarpInfoLabel.setBorderSize (juce::BorderSize<int> (0));
+    smpWarpInfoLabel.setInterceptsMouseClicks (false, false);
+    addToPage (0, smpWarpInfoLabel);
+
+    // --- Motor GRANULAR ---
+    addToPage (0, granDisplay);
+
+    const auto defGra = diffrakt::unitPrefix (0, diffrakt::OscGRA);
+    setupKnob (granPos,     "POSITION", defGra + "pos",    KnobFormat::Percent, kPink);
+    setupKnob (granScan,    "SCAN",     defGra + "scan",   KnobFormat::Bipolar, kPink);
+    setupKnob (granSize,    "SIZE",     defGra + "size",   KnobFormat::Percent, kPink);
+    setupKnob (granDens,    "DENSITY",  defGra + "dens",   KnobFormat::GrainCount, kPink);
+    setupKnob (granJitter,  "JITTER",   defGra + "jitter", KnobFormat::Percent, kPink);
+    setupKnob (granSpray,   "SPRAY",    defGra + "spray",  KnobFormat::Percent, kPink);
+    setupKnob (granPSpray,  "P.SPRAY",  defGra + "pspray", KnobFormat::Percent, kPink);
+    setupKnob (granReverse, "REVERSE",  defGra + "rev",    KnobFormat::Percent, kPink);
+    setupKnob (granSpread,  "SPREAD",   defGra + "spread", KnobFormat::Percent, kPink);
+    setupKnob (granGain,    "GAIN",     defGra + "gain",   KnobFormat::Decibels, kPink);
+
+    fillCombo (proc.apvts, granShapeBox, defGra + "shape");
+    fillCombo (proc.apvts, granDivBox,   defGra + "div");
+    fillCombo (proc.apvts, granQuantBox, defGra + "pquant");
+    fillCombo (proc.apvts, granModeBox,  defGra + "mode");
+    fillCombo (proc.apvts, granLinkBox,  defGra + "link");
+    addToPage (0, granShapeBox);
+    addToPage (0, granDivBox);
+    addToPage (0, granQuantBox);
+    addToPage (0, granModeBox);
+    addToPage (0, granLinkBox);
+
+    // Rotulos de los selectores
+    const std::pair<juce::Label*, const char*> graCaps[] =
+    {
+        { &granShapeCap, "SHAPE" }, { &granModeCap, "PLAY MODE" }, { &granLinkCap, "SCAN LINK" },
+        { &granQuantCap, "PITCH QUANTIZE" }, { &granDivCap, "DIV" }
+    };
+    for (const auto& c : graCaps)
+    {
+        c.first->setText (c.second, juce::dontSendNotification);
+        c.first->setFont (juce::Font (juce::FontOptions (9.0f, juce::Font::bold)));
+        c.first->setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.55f));
+        c.first->setJustificationType (juce::Justification::bottomLeft);
+        c.first->setBorderSize (juce::BorderSize<int> (0));
+        c.first->setInterceptsMouseClicks (false, false);
+        addToPage (0, *c.first);
+    }
+
+    granInfoLabel.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)));
+    granInfoLabel.setColour (juce::Label::textColourId, kPink.withAlpha (0.85f));
+    granInfoLabel.setJustificationType (juce::Justification::centredLeft);
+    granInfoLabel.setBorderSize (juce::BorderSize<int> (0));
+    granInfoLabel.setInterceptsMouseClicks (false, false);
+    addToPage (0, granInfoLabel);
+
+    granAutoBtn.setButtonText ("AUTO");
+    granAutoBtn.setTooltip ("Clean natural playback: SCAN 1x linked to pitch, no randomness, integer grain overlap");
+    granAutoBtn.onClick = [this] { applyGranularNatural(); };
+    addToPage (0, granAutoBtn);
+
+    granSyncBtn.setClickingTogglesState (true);
+    granKeyBtn.setClickingTogglesState (true);
+    addToPage (0, granSyncBtn);
+    addToPage (0, granKeyBtn);
+
+    granLoadBtn.setButtonText ("LOAD");
+    granLoadBtn.onClick = [this] { chooseGranularFile(); };
+    addToPage (0, granLoadBtn);
+
+    // --- Motor FM ---
+    addToPage (0, fmAlgoPanel);
+    addToPage (0, fmOperatorsPanel);
+    addToPage (0, fmSubOpsBtn);
+    addToPage (0, fmSubTuneBtn);
+    fmSubOpsBtn.onClick  = [this] { selectFmSubTab (0); };
+    fmSubTuneBtn.onClick = [this] { selectFmSubTab (1); };
+
+    // --- Oscilador ESPECTRAL ---
+    addToPage (0, spDisplay);
+    addToPage (0, spABtn);
+    addToPage (0, spBBtn);
+    addToPage (0, spRndBtn);
+    spAudioBtn.setClickingTogglesState (true);
+    addToPage (0, spAudioBtn);
+    addToPage (0, spPresetBox);
+
+    for (int i = 0; i < spectral::kNumPresets; ++i)
+        spPresetBox.addItem (spectral::presetNames()[i], i + 1);
+    spPresetBox.addItem ("Load audio file...", 100);
+    spPresetBox.setTextWhenNothingSelected ("PRESET");
+
+    auto selectSpSlot = [this] (int slot)
+    {
+        spEditSlot = slot;
+        spDisplay.setEditSlot (slot);
+        spABtn.setToggleState (slot == 0, juce::dontSendNotification);
+        spBBtn.setToggleState (slot == 1, juce::dontSendNotification);
+    };
+    spABtn.onClick = [selectSpSlot] { selectSpSlot (0); };
+    spBBtn.onClick = [selectSpSlot] { selectSpSlot (1); };
+    spABtn.setToggleState (true, juce::dontSendNotification);
+
+    spPresetBox.onChange = [this]
+    {
+        const int id = spPresetBox.getSelectedId();
+        if (id == 100)
+        {
+            spPresetBox.setSelectedId (0, juce::dontSendNotification);
+            chooseSpectralFile();
+        }
+        else if (id > 0)
+        {
+            proc.getSpectrumStore (activeLayer).setPreset (spEditSlot, id - 1);
+            spPresetBox.setSelectedId (0, juce::dontSendNotification);
         }
     };
-    oscWtBtn.onClick = [this]
+    spRndBtn.onClick = [this]
     {
-        if (oscTypeParam != nullptr)
-        {
-            oscTypeParam->beginChangeGesture();
-            oscTypeParam->setValueNotifyingHost (oscTypeParam->convertTo0to1 (1.0f));
-            oscTypeParam->endChangeGesture();
-        }
+        proc.getSpectrumStore (activeLayer).randomize (spEditSlot, (uint32_t) juce::Time::getMillisecondCounter());
     };
 
-    // --- Oscilador ---
+    const auto defSp = diffrakt::unitPrefix (0, diffrakt::OscSP);
+    const juce::Colour kSp = diffrakt::oscAccent (diffrakt::OscSP);
+    setupKnob (spScan,    "SCAN",    defSp + "sp_scan",  KnobFormat::Percent, kSp);
+    setupKnob (spMorph,   "MORPH",   defSp + "sp_morph", KnobFormat::Percent, kSp);
+    setupKnob (spTilt,    "TILT",    defSp + "sp_tilt",  KnobFormat::Bipolar, kSp);
+    setupKnob (spFormPos, "FORMANT", defSp + "sp_fpos",  KnobFormat::Percent, kSp);
+    setupKnob (spFormAmt, "FORM AMT", defSp + "sp_famt", KnobFormat::Percent, kSp);
+    setupKnob (spComb,    "COMB",    defSp + "sp_comb",  KnobFormat::Bipolar, kSp);
+    setupKnob (spBlur,    "BLUR",    defSp + "sp_blur",  KnobFormat::Percent, kSp);
+    setupKnob (spShift,   "SHIFT",   defSp + "sp_shift", KnobFormat::Bipolar, kSp);
+    setupKnob (spPhase,   "PHASE",   defSp + "sp_phase", KnobFormat::Percent, kSp);
+
+    // --- Oscilador VA / WT ---
     addToPage (0, waveDisplay);
 
     oscVolLabel.setText ("VOL", juce::dontSendNotification);
     oscVolLabel.setJustificationType (juce::Justification::centredLeft);
-    oscVolLabel.setColour (juce::Label::textColourId, kOrange);
+    oscVolLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.75f));
     oscVolLabel.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
     addToPage (0, oscVolLabel);
 
     oscVolSlider.setSliderStyle (juce::Slider::LinearHorizontal);
     oscVolSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     oscVolSlider.setColour (juce::Slider::trackColourId, kOrange);
-    oscVolSlider.setColour (juce::Slider::thumbColourId, kOrange.brighter (0.35f));
-    oscVolSlider.setColour (juce::Slider::backgroundColourId, juce::Colour (0xff3a3a46));
     addToPage (0, oscVolSlider);
-    oscVolAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
-        proc.apvts, "volume", oscVolSlider);
 
-    syncBtn.setButtonText ("SYNC");
-    resetBtn.setButtonText ("RESET");
-    for (auto* b : { &syncBtn, &resetBtn })
+    syncBtn.setClickingTogglesState (true);
+    resetBtn.setClickingTogglesState (true);
+    addToPage (0, syncBtn);
+    addToPage (0, resetBtn);
+
+    const auto defP = diffrakt::unitPrefix (0, 0);
+    setupKnob (pulseWidth, "PW",    defP + "pw",       KnobFormat::Percent, kOrange);
+    setupKnob (syncFreq,   "FREQ",  defP + "syncfreq", KnobFormat::Percent, kOrange);
+
+    const auto defWt = diffrakt::unitPrefix (0, 1);
+    setupKnob (wtPos,     "POS",    defWt + "wtPos",     KnobFormat::Percent, kCyan);
+    setupKnob (wtInterp,  "INTERP", defWt + "wtInterp",  KnobFormat::Percent, kCyan);
+    setupKnob (wtWarpAmt, "WARP",   defWt + "wtWarpAmt", KnobFormat::Percent, kCyan);
+
+    wtWarpModeBtn.onClick = [this] { showWarpMenu(); };
+    addToPage (0, wtWarpModeBtn);
+
+    wtMorphBtn.onClick = [this]
     {
-        b->setClickingTogglesState (true);
-        b->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffe9843a));
-        b->setColour (juce::TextButton::textColourOnId, juce::Colour (0xff1a1208));
-        addToPage (0, *b);
-    }
-    syncA  = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "oscsync", syncBtn);
-    resetA = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "oscreset", resetBtn);
+        if (wtMorphParam != nullptr)
+        {
+            const int next = (cachedWtMorph == 1) ? 0 : 1;
+            wtMorphParam->beginChangeGesture();
+            wtMorphParam->setValueNotifyingHost (wtMorphParam->convertTo0to1 (static_cast<float> (next)));
+            wtMorphParam->endChangeGesture();
+        }
+    };
+    addToPage (0, wtMorphBtn);
 
-    setupKnob (pulseWidth, "PW",    "pw",       KnobFormat::Percent, kOrange);
-    setupKnob (syncFreq,   "FREQ",  "syncfreq", KnobFormat::Percent, kOrange);
-
-    // --- Controles Wavetable ---
-    setupKnob (wtPos,     "POS",  "wtPos",     KnobFormat::Percent, kCyan);
-    setupKnob (wtWarpAmt, "WARP", "wtWarpAmt", KnobFormat::Percent, kCyan);
-
-    fillCombo (proc.apvts, wtWarpBox, "wtWarpMode");
-    addToPage (0, wtWarpBox);
-    wtWarpAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
-        proc.apvts, "wtWarpMode", wtWarpBox);
-
-    wtHqBtn.setButtonText ("HQ");
+    addToPage (0, wtOneShotBtn);
     wtHqBtn.setClickingTogglesState (true);
-    wtHqBtn.setColour (juce::TextButton::buttonOnColourId, kCyan);
-    wtHqBtn.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff10181a));
     addToPage (0, wtHqBtn);
-    wtHqAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
-        proc.apvts, "wtHighQuality", wtHqBtn);
 
-    setupKnob (octave, "OCT",    "octave", KnobFormat::Discrete, kAmber);
-    setupKnob (semi,   "SEMI",   "semi",   KnobFormat::Discrete, kAmber);
-    setupKnob (fine,   "FINE",   "fine",   KnobFormat::Bipolar,  kAmber);
-    setupKnob (glide,  "GLIDE",  "glide",  KnobFormat::Percent,  kAmber);
-    setupKnob (drift,  "DRIFT",  "drift",  KnobFormat::Percent,  kAmber);
-    setupKnob (volume, "VOLUME", "volume", KnobFormat::Percent,  kGreen);
+    setupKnob (octave, "OCT",   defP + "oct",   KnobFormat::Discrete, kAmber);
+    setupKnob (semi,   "SEMI",  defP + "semi",  KnobFormat::Discrete, kAmber);
+    setupKnob (fine,   "FINE",  defP + "fine",  KnobFormat::Bipolar,  kAmber);
+    setupKnob (drift,  "DRIFT", defP + "drift", KnobFormat::Percent,  kAmber);
+    setupKnob (glide,  "GLIDE", defP + "glide", KnobFormat::Percent,  kAmber);
 
-    // --- Unison ---
-    fillCombo (proc.apvts, unisonModeBox, "umode");
+    fillCombo (proc.apvts, unisonModeBox, defP + "umode");
     addToPage (0, unisonModeBox);
-    unisonModeAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
-        proc.apvts, "umode", unisonModeBox);
 
-    setupKnob (unisonVoices, "VOICES", "unison",  KnobFormat::Discrete, kCyan);
-    setupKnob (unisonDetune, "DETUNE", "udetune", KnobFormat::Percent,  kCyan);
-    setupKnob (unisonSpread, "SPREAD", "ustereo", KnobFormat::Percent,  kCyan);
-    setupKnob (harmTilt,     "TILT",   "uharm",   KnobFormat::Percent,  kCyan);
+    setupKnob (unisonVoices, "VOICES", defP + "unison",  KnobFormat::Discrete, kCyan);
+    setupKnob (unisonDetune, "DETUNE", defP + "udetune", KnobFormat::Percent,  kCyan);
+    setupKnob (unisonSpread, "SPREAD", defP + "ustereo", KnobFormat::Percent,  kCyan);
+    setupKnob (harmTilt,     "TILT",   defP + "uharm",   KnobFormat::Percent,  kCyan);
 
-    // --- CHORD (USER) ---
     captureBtn.setButtonText ("CAPTURE");
-    captureBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffe9843a));
+    captureBtn.setColour (juce::TextButton::buttonOnColourId, kOrange);
     captureBtn.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff1a1208));
     captureBtn.onClick = [this]
     {
@@ -179,71 +438,575 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     chordLabel.setMinimumHorizontalScale (0.6f);
     addToPage (0, chordLabel);
 
-    // --- Filtro ---
-    fillCombo (proc.apvts, filterBox, "ftype");
+    fillCombo (proc.apvts, filterBox, defP + "ftype");
     addToPage (0, filterBox);
-    filterAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
-        proc.apvts, "ftype", filterBox);
-
     addToPage (0, filterDisplay);
 
-    setupKnob (cutoff,   "CUTOFF",  "cutoff",    KnobFormat::Percent, kOrange);
-    setupKnob (reso,     "RESO",    "resonance", KnobFormat::Percent, kOrange);
-    setupKnob (envAmt,   "ENV AMT", "envamt",    KnobFormat::Bipolar, kOrange);
+    setupKnob (cutoff,      "CUTOFF",    defP + "cutoff",    KnobFormat::Percent, kOrange);
+    setupKnob (reso,        "RESO",      defP + "resonance", KnobFormat::Percent, kOrange);
+    setupKnob (envAmt,      "ENV AMT",   defP + "envamt",    KnobFormat::Bipolar, kOrange);
+    setupKnob (keyTrack,    "KEY TRACK", defP + "keytrack",  KnobFormat::Percent, kOrange);
+    setupKnob (filterDrive, "DRIVE",     defP + "drive",     KnobFormat::Decibels, kOrange);
 
-    // --- Envolvente del filtro ---
-    setupKnob (fAttack,  "ATTACK",  "fattack",   KnobFormat::Percent, kPink);
-    setupKnob (fDecay,   "DECAY",   "fdecay",    KnobFormat::Percent, kPink);
-    setupKnob (fSustain, "SUSTAIN", "fsustain",  KnobFormat::Percent, kPink);
-    setupKnob (fRelease, "RELEASE", "frelease",  KnobFormat::Percent, kPink);
+    setupKnob (attack,  "ATTACK",  defP + "attack",  KnobFormat::Percent, kGreen);
+    setupKnob (decay,   "DECAY",   defP + "decay",   KnobFormat::Percent, kGreen);
+    setupKnob (sustain, "SUSTAIN", defP + "sustain", KnobFormat::Percent, kGreen);
+    setupKnob (release, "RELEASE", defP + "release", KnobFormat::Percent, kGreen);
 
-    // --- Envolvente de amplitud ---
-    setupKnob (attack,  "ATTACK",  "attack",  KnobFormat::Percent, kGreen);
-    setupKnob (decay,   "DECAY",   "decay",   KnobFormat::Percent, kGreen);
-    setupKnob (sustain, "SUSTAIN", "sustain", KnobFormat::Percent, kGreen);
-    setupKnob (release, "RELEASE", "release", KnobFormat::Percent, kGreen);
+    setupKnob (fAttack,  "ATTACK",  defP + "fattack",   KnobFormat::Percent, kPink);
+    setupKnob (fDecay,   "DECAY",   defP + "fdecay",    KnobFormat::Percent, kPink);
+    setupKnob (fSustain, "SUSTAIN", defP + "fsustain",  KnobFormat::Percent, kPink);
+    setupKnob (fRelease, "RELEASE", defP + "frelease",  KnobFormat::Percent, kPink);
 
-    // --- LFOs ---
+    addToPage (0, softClipBtn);
+    softClipAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "softClip", softClipBtn);
+
+    polyLabel.setText ("MAX VOICES", juce::dontSendNotification);
+    polyLabel.setJustificationType (juce::Justification::centred);
+    polyLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.68f));
+    addToPage (0, polyLabel);
+
+    fillCombo (proc.apvts, polyBox, "polyphony");
+    addToPage (0, polyBox);
+    polyAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, "polyphony", polyBox);
+
     for (int i = 0; i < kNumLfos; ++i)
         setupLfo (lfoUI[i], i);
 
-    // --- Pagina EFFECTS ---
     addToPage (2, effectsPage);
 
+    placeholderLabel.setJustificationType (juce::Justification::centred);
+    placeholderLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.68f));
+    placeholderLabel.setFont (juce::Font (juce::FontOptions (15.0f, juce::Font::bold)));
+    addChildComponent (placeholderLabel);
+
+    keyboardBar.pbWheel.onValueChanged = [this] (float v) { proc.queuePitchWheelFromUI (v); };
+    keyboardBar.mwWheel.onValueChanged = [this] (float v) { proc.queueModWheelFromUI (v); };
+    addAndMakeVisible (keyboardBar);
+
+    rebindActiveUnit();
     showPage (0);
 
     setResizable (true, true);
-    setResizeLimits ((int) (kDesignW * 0.5f), (int) (kDesignH * 0.5f),
+    setResizeLimits ((int) (kDesignW * 0.55f), (int) (kDesignH * 0.55f),
                      (int) (kDesignW * 2.0f), (int) (kDesignH * 2.0f));
     getConstrainer()->setFixedAspectRatio ((double) kDesignW / (double) kDesignH);
-
     setSize ((int) (kDesignW * kStartScale), (int) (kDesignH * kStartScale));
 
     timerCallback();
-    startTimerHz (15);
+    startTimerHz (24);
+}
+
+MiSinteEditor::~MiSinteEditor()
+{
+    setLookAndFeel (nullptr);
 }
 
 // ------------------------------------------------------------------------------------
 
+void MiSinteEditor::selectLayer (int layer)
+{
+    const int l = juce::jlimit (0, diffrakt::kNumLayers - 1, layer);
+    if (l != activeLayer)
+    {
+        activeLayer = l;
+        rebindActiveUnit();
+        repaint();
+    }
+}
+
+void MiSinteEditor::selectOscKind (int oscKind)
+{
+    const int o = juce::jlimit (0, kTabNs, oscKind);
+    if (o != activeOscTab)
+    {
+        activeOscTab = o;
+        rebindActiveUnit();
+        repaint();
+    }
+}
+
+void MiSinteEditor::selectNsSubTab (int sub)
+{
+    const int s = juce::jlimit (0, 1, sub);
+    if (s != nsSubTab || activeOscTab != kTabNs)
+    {
+        nsSubTab = s;
+        activeOscTab = kTabNs;
+        rebindActiveUnit();
+        repaint();
+    }
+}
+
+void MiSinteEditor::selectFmSubTab (int sub)
+{
+    const int s = juce::jlimit (0, 1, sub);
+    if (s != fmSubTab || activeOscTab != diffrakt::OscFM)
+    {
+        fmSubTab = s;
+        activeOscTab = diffrakt::OscFM;
+        updateOscVisibility();
+        updateChordControls();
+        repaint();
+    }
+}
+
+void MiSinteEditor::selectFmOperator (int opIdx)
+{
+    const int clamped = juce::jlimit (0, fm_synth::kNumOperators - 1, opIdx);
+    if (selectedFmOp != clamped)
+    {
+        selectedFmOp = clamped;
+        fmAlgoPanel.setSelectedOperator (selectedFmOp);
+        fmOperatorsPanel.setSelectedOperator (selectedFmOp);
+        if (activeOscTab == diffrakt::OscFM)
+        {
+            const auto p = diffrakt::unitPrefix (activeLayer, diffrakt::OscFM);
+            const juce::String opP = p + "op" + juce::String (selectedFmOp + 1) + "_";
+            rebindKnob (attack,  opP + "a");
+            rebindKnob (decay,   opP + "d");
+            rebindKnob (sustain, opP + "s");
+            rebindKnob (release, opP + "r");
+            repaint();
+        }
+    }
+}
+
+void MiSinteEditor::rebindActiveUnit()
+{
+    const bool isNs      = (activeOscTab == kTabNs);
+    const bool isNoise   = isNs && (nsSubTab == 0);
+    const bool isSampler = isNs && (nsSubTab == 1);
+    const int unitOsc    = (! isNs && activeOscTab < diffrakt::kNumOscKinds) ? activeOscTab : diffrakt::OscVA;
+    const bool isFm      = (! isNs && unitOsc == diffrakt::OscFM);
+
+    const juce::String p = isNoise ? "noise_" : (isSampler ? "smp_" : diffrakt::unitPrefix (activeLayer, unitOsc));
+
+    layerABtn.setToggleState (activeLayer == 0, juce::dontSendNotification);
+    layerBBtn.setToggleState (activeLayer == 1, juce::dontSendNotification);
+
+    oscVaBtn.setToggleState  (activeOscTab == 0, juce::dontSendNotification);
+    oscWtBtn.setToggleState  (activeOscTab == 1, juce::dontSendNotification);
+    oscFmBtn.setToggleState  (activeOscTab == 2, juce::dontSendNotification);
+    oscGraBtn.setToggleState (activeOscTab == 3, juce::dontSendNotification);
+    oscSpBtn.setToggleState  (activeOscTab == diffrakt::OscSP, juce::dontSendNotification);
+    oscNsBtn.setToggleState  (activeOscTab == kTabNs, juce::dontSendNotification);
+
+    nsNoiseBtn.setToggleState (nsSubTab == 0, juce::dontSendNotification);
+    nsSmpBtn.setToggleState   (nsSubTab == 1, juce::dontSendNotification);
+
+    for (int k = 0; k < diffrakt::kNumOscKinds; ++k)
+    {
+        oscOnAttach[k].reset();
+        oscOnAttach[k] = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+            proc.apvts, diffrakt::unitPrefix (activeLayer, k) + "on", oscLedBtn[k]);
+    }
+
+    // Volumen independiente (oscilador activo, Noise o Sampler)
+    oscVolAttach.reset();
+    oscVolAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+        proc.apvts, p + "vol", oscVolSlider);
+
+    // Filtro, Amp Env y Filter Env propios del motor activo (incluidos Noise y Sampler)
+    filterAttach.reset();
+    filterAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
+        proc.apvts, p + "ftype", filterBox);
+
+    rebindKnob (cutoff, p + "cutoff");
+    rebindKnob (reso,   p + "resonance");
+    rebindKnob (envAmt, p + "envamt");
+    rebindKnob (keyTrack, p + "keytrack");
+    rebindKnob (filterDrive, p + "drive");
+
+    if (isFm)
+    {
+        const juce::String opP = p + "op" + juce::String (selectedFmOp + 1) + "_";
+        rebindKnob (attack,  opP + "a");
+        rebindKnob (decay,   opP + "d");
+        rebindKnob (sustain, opP + "s");
+        rebindKnob (release, opP + "r");
+    }
+    else
+    {
+        rebindKnob (attack,  p + "attack");
+        rebindKnob (decay,   p + "decay");
+        rebindKnob (sustain, p + "sustain");
+        rebindKnob (release, p + "release");
+    }
+
+    rebindKnob (fAttack,  p + "fattack");
+    rebindKnob (fDecay,   p + "fdecay");
+    rebindKnob (fSustain, p + "fsustain");
+    rebindKnob (fRelease, p + "frelease");
+
+    if (isNoise)
+        filterDisplay.setCustomPrefix ("noise_", proc.getNoiseFilterDisplay());
+    else if (isSampler)
+        filterDisplay.setCustomPrefix ("smp_", proc.getSamplerFilterDisplay());
+    else
+        filterDisplay.setActiveUnit (activeLayer, unitOsc);
+
+    // Tuning (Sampler usa OCT, SEMI, FINE + START; Noise no usa Tuning)
+    if (! isNoise)
+    {
+        rebindKnob (octave, p + "oct");
+        rebindKnob (semi,   p + "semi");
+        rebindKnob (fine,   p + "fine");
+    }
+
+    // Controles exclusivos de los 8 osciladores (VA/WT/FM/GRA)
+    syncA.reset();
+    resetA.reset();
+    wtOneShotAttach.reset();
+    wtHqAttach.reset();
+    unisonModeAttach.reset();
+    granShapeA.reset();
+    granDivA.reset();
+    granQuantA.reset();
+    granSyncA.reset();
+    granKeyA.reset();
+    granModeA.reset();
+    granLinkA.reset();
+    spAudioA.reset();
+
+    if (! isNs)
+    {
+        resetA = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, p + "reset", resetBtn);
+        rebindKnob (drift, p + "drift");
+        rebindKnob (glide, p + "glide");
+
+        unisonModeAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
+            proc.apvts, p + "umode", unisonModeBox);
+
+        rebindKnob (unisonVoices, p + "unison");
+        rebindKnob (unisonDetune, p + "udetune");
+        rebindKnob (unisonSpread, p + "ustereo");
+        rebindKnob (harmTilt,     p + "uharm");
+
+        if (unitOsc == diffrakt::OscVA)
+        {
+            syncA = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, p + "oscsync", syncBtn);
+            rebindKnob (pulseWidth, p + "pw");
+            rebindKnob (syncFreq,   p + "syncfreq");
+        }
+        else if (unitOsc == diffrakt::OscWT)
+        {
+            rebindKnob (wtPos,     p + "wtPos");
+            rebindKnob (wtInterp,  p + "wtInterp");
+            rebindKnob (wtWarpAmt, p + "wtWarpAmt");
+            wtOneShotAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, p + "wtOneShot", wtOneShotBtn);
+            wtHqAttach      = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, p + "wtHighQuality", wtHqBtn);
+        }
+        else if (unitOsc == diffrakt::OscSP)
+        {
+            rebindKnob (spScan,    p + "sp_scan");
+            rebindKnob (spMorph,   p + "sp_morph");
+            spAudioA = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, p + "sp_audio", spAudioBtn);
+            rebindKnob (spTilt,    p + "sp_tilt");
+            rebindKnob (spFormPos, p + "sp_fpos");
+            rebindKnob (spFormAmt, p + "sp_famt");
+            rebindKnob (spComb,    p + "sp_comb");
+            rebindKnob (spBlur,    p + "sp_blur");
+            rebindKnob (spShift,   p + "sp_shift");
+            rebindKnob (spPhase,   p + "sp_phase");
+            spDisplay.setUnit (&proc.getSpectrumStore (activeLayer), p);
+            spDisplay.setEditSlot (spEditSlot);
+        }
+        else if (unitOsc == diffrakt::OscFM)
+        {
+            fmAlgoPanel.setUnitPrefix (p);
+            fmOperatorsPanel.setUnitPrefix (p);
+            fmAlgoPanel.setSelectedOperator (selectedFmOp);
+            fmOperatorsPanel.setSelectedOperator (selectedFmOp);
+            fmSubOpsBtn.setToggleState  (fmSubTab == 0, juce::dontSendNotification);
+            fmSubTuneBtn.setToggleState (fmSubTab == 1, juce::dontSendNotification);
+        }
+        else if (unitOsc == diffrakt::OscGRA)
+        {
+            rebindKnob (granPos,     p + "pos");
+            rebindKnob (granScan,    p + "scan");
+            rebindKnob (granSize,    p + "size");
+            rebindKnob (granDens,    p + "dens");
+            rebindKnob (granJitter,  p + "jitter");
+            rebindKnob (granSpray,   p + "spray");
+            rebindKnob (granPSpray,  p + "pspray");
+            rebindKnob (granReverse, p + "rev");
+            rebindKnob (granSpread,  p + "spread");
+            rebindKnob (granGain,    p + "gain");
+
+            granShapeA = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, p + "shape",  granShapeBox);
+            granDivA   = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, p + "div",    granDivBox);
+            granQuantA = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, p + "pquant", granQuantBox);
+            granSyncA  = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>   (proc.apvts, p + "sync",   granSyncBtn);
+            granKeyA   = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>   (proc.apvts, p + "keytrk", granKeyBtn);
+            granModeA  = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, p + "mode",   granModeBox);
+            granLinkA  = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, p + "link",   granLinkBox);
+            granDisplay.setActiveLayer (activeLayer);
+            updateGranularInfo();
+        }
+    }
+
+    const auto vaP = diffrakt::unitPrefix (activeLayer, diffrakt::OscVA);
+    const auto wtP = diffrakt::unitPrefix (activeLayer, diffrakt::OscWT);
+
+    unitOnRaw    = proc.apvts.getRawParameterValue (p + "on");
+    waveRaw      = proc.apvts.getRawParameterValue (vaP + "wave");
+    syncRaw      = proc.apvts.getRawParameterValue (vaP + "oscsync");
+    modeRaw      = proc.apvts.getRawParameterValue (isNs ? (vaP + "umode") : (p + "umode"));
+    wtMorphRaw   = proc.apvts.getRawParameterValue (wtP + "wtMorphMode");
+    wtWarpRaw    = proc.apvts.getRawParameterValue (wtP + "wtWarpMode");
+    wtMorphParam = proc.apvts.getParameter (wtP + "wtMorphMode");
+    wtWarpParam  = proc.apvts.getParameter (wtP + "wtWarpMode");
+    graSyncRaw   = proc.apvts.getRawParameterValue (diffrakt::unitPrefix (activeLayer, diffrakt::OscGRA) + "sync");
+
+    if (! isNs && unitOsc != diffrakt::OscFM && unitOsc != diffrakt::OscGRA && unitOsc != diffrakt::OscSP)
+        waveDisplay.setActiveUnit (activeLayer, activeOscTab);
+
+    cachedWtName = proc.getWavetableName (activeLayer);
+    cachedValid = false;
+    updateSamplerWarpInfo();
+    timerCallback();
+}
+
+void MiSinteEditor::showWarpMenu()
+{
+    static const char* labels[] = { "OFF", "BEND+", "BEND-", "SYNC", "SQUZ" };
+    juce::PopupMenu menu;
+    for (int i = 0; i < 5; ++i)
+        menu.addItem (i + 1, labels[i], true, cachedWtWarp == i);
+
+    juce::Component::SafePointer<MiSinteEditor> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&wtWarpModeBtn),
+                        [safe] (int result)
+    {
+        if (safe == nullptr || result <= 0 || safe->wtWarpParam == nullptr)
+            return;
+
+        safe->wtWarpParam->beginChangeGesture();
+        safe->wtWarpParam->setValueNotifyingHost (safe->wtWarpParam->convertTo0to1 (static_cast<float> (result - 1)));
+        safe->wtWarpParam->endChangeGesture();
+    });
+}
+
+void MiSinteEditor::loadWavetableFile (int layer, const juce::File& file)
+{
+    if (proc.loadWavetable (layer, file))
+    {
+        cachedWtName = proc.getWavetableName (activeLayer);
+        activeLayer = layer;
+        activeOscTab = diffrakt::OscWT;
+        rebindActiveUnit();
+        repaint();
+    }
+}
+
+void MiSinteEditor::loadSamplerFile (const juce::File& file)
+{
+    if (proc.loadSamplerFile (file))
+    {
+        activeOscTab = kTabNs;
+        nsSubTab = 1;
+        rebindActiveUnit();
+        updateSamplerWarpInfo();
+        repaint();
+    }
+}
+
+void MiSinteEditor::updateSamplerWarpInfo()
+{
+    const auto data = proc.getSamplerData();
+    if (data == nullptr || data->numSamples < 8)
+    {
+        smpWarpInfoLabel.setText (
+            "Arrastra .WAV o .MP3 al visor.\nActiva WARP para mantener la duracion al cambiar de nota.",
+            juce::dontSendNotification);
+        return;
+    }
+
+    juce::String info;
+    if (data->detectedBpm > 0.0f)
+    {
+        info << juce::String (data->detectedBpm, 1) << " BPM";
+        if (data->detectedBeats > 0)
+            info << "  |  " << juce::String (data->detectedBeats) << " beats";
+        info << "\n";
+    }
+    else
+    {
+        info << juce::String (data->lengthSec, 2) << " s  |  Sin tempo detectado\n";
+    }
+
+    if (! cachedSmpWarp)
+        info << "WARP OFF: modo clasico (0% CPU extra)";
+    else if (cachedSmpWarpMode == 0)
+        info << "BEATS: transitorios intactos (CPU bajo)";
+    else if (cachedSmpWarpMode == 1)
+        info << "TONES: armonicos limpios (CPU bajo)";
+    else
+        info << "PRO: Signalsmith + formantes naturales";
+
+    smpWarpInfoLabel.setText (info, juce::dontSendNotification);
+}
+
+void MiSinteEditor::loadGranularFile (int layer, const juce::File& file)
+{
+    if (proc.loadGranularFile (layer, file))
+    {
+        activeLayer = layer;
+        activeOscTab = diffrakt::OscGRA;
+
+        rebindActiveUnit();
+        updateGranularInfo();
+        repaint();
+    }
+}
+
+void MiSinteEditor::setGranularParam (const juce::String& idSuffix, float value)
+{
+    if (auto* prm = proc.apvts.getParameter (diffrakt::unitPrefix (activeLayer, diffrakt::OscGRA) + idSuffix))
+    {
+        prm->beginChangeGesture();
+        prm->setValueNotifyingHost (prm->convertTo0to1 (value));
+        prm->endChangeGesture();
+    }
+}
+
+// Ajuste de "reproduccion limpia": el sample suena fiel al original (sin flanger ni modulacion de amplitud)
+void MiSinteEditor::applyGranularNatural()
+{
+    setGranularParam ("scan",   1.0f);     // velocidad natural
+    setGranularParam ("link",   1.0f);     // SCAN LINK = Pitch: sigue al tono de cada nota
+    setGranularParam ("mode",   0.0f);     // Forward
+    setGranularParam ("sync",   0.0f);     // densidad libre
+    setGranularParam ("shape",  0.0f);     // Hann
+    setGranularParam ("size",   100.0f);   // 100 ms x 40 Hz = solape exacto de 4 granos (la suma de ventanas Hann es constante)
+    setGranularParam ("dens",   40.0f);
+    setGranularParam ("spray",  0.0f);     // sin aleatoriedad: todos los granos leen el mismo material
+    setGranularParam ("jitter", 0.0f);
+    setGranularParam ("pspray", 0.0f);
+    setGranularParam ("pquant", 0.0f);
+    setGranularParam ("rev",    0.0f);
+    setGranularParam ("spread", 0.0f);
+    updateGranularInfo();
+}
+
+void MiSinteEditor::updateGranularInfo()
+{
+    const auto& info = proc.getGranularInfo (activeLayer);
+    const float bpm = info.bpm.load();
+    const int beats = info.beats.load();
+
+    juce::String t;
+    if (bpm > 0.0f)
+    {
+        t = juce::String (bpm, 1) + " BPM";
+        if (beats > 0)
+            t << "  |  " << juce::String (beats) << " beats";
+    }
+    else
+    {
+        t = "No tempo detected";
+    }
+    granInfoLabel.setText (t, juce::dontSendNotification);
+}
+
+void MiSinteEditor::chooseGranularFile()
+{
+    chooser = std::make_unique<juce::FileChooser> (
+        "Choose an audio file for the granular oscillator",
+        juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.mp3");
+
+    juce::Component::SafePointer<MiSinteEditor> safe (this);
+    const int layer = activeLayer;
+
+    chooser->launchAsync (juce::FileBrowserComponent::openMode
+                              | juce::FileBrowserComponent::canSelectFiles,
+                          [safe, layer] (const juce::FileChooser& fc)
+    {
+        if (safe == nullptr)
+            return;
+
+        const auto file = fc.getResult();
+        if (file.existsAsFile())
+            safe->loadGranularFile (layer, file);
+    });
+}
+
+void MiSinteEditor::chooseSpectralFile()
+{
+    chooser = std::make_unique<juce::FileChooser> (
+        "Choose an audio file to analyse for the spectral oscillator",
+        juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.mp3");
+
+    juce::Component::SafePointer<MiSinteEditor> safe (this);
+    const int layer = activeLayer;
+
+    chooser->launchAsync (juce::FileBrowserComponent::openMode
+                              | juce::FileBrowserComponent::canSelectFiles,
+                          [safe, layer] (const juce::FileChooser& fc)
+    {
+        if (safe == nullptr)
+            return;
+
+        const auto file = fc.getResult();
+        if (file.existsAsFile())
+            safe->proc.loadSpectralFile (layer, file);
+    });
+}
+
 void MiSinteEditor::timerCallback()
 {
-    const int w  = (int) waveRaw->load();
-    const bool sy = syncRaw->load() > 0.5f;
-    const int m  = (int) modeRaw->load();
-    const int ot = (oscTypeRaw != nullptr) ? (int) oscTypeRaw->load() : 0;
-    const int wm = (wtWarpRaw != nullptr) ? (int) wtWarpRaw->load() : 0;
+    const int w    = (waveRaw != nullptr)        ? (int) waveRaw->load() : 0;
+    const bool sy  = (syncRaw != nullptr)        && (syncRaw->load() > 0.5f);
+    const int m    = (modeRaw != nullptr)        ? (int) modeRaw->load() : 0;
+    const bool uo  = (unitOnRaw != nullptr)      && (unitOnRaw->load (std::memory_order_relaxed) > 0.5f);
+    const int mm   = (wtMorphRaw != nullptr)     ? (int) wtMorphRaw->load() : 0;
+    const int wm   = (wtWarpRaw != nullptr)      ? (int) wtWarpRaw->load() : 0;
+    const int nt   = (noiseTypeRaw != nullptr)   ? (int) noiseTypeRaw->load() : 0;
+    const bool no  = (noiseOnRaw != nullptr)     && (noiseOnRaw->load (std::memory_order_relaxed) > 0.5f);
+    const bool so  = (smpOnRaw != nullptr)       && (smpOnRaw->load (std::memory_order_relaxed) > 0.5f);
+    const bool sw  = (smpWarpRaw != nullptr)     && (smpWarpRaw->load (std::memory_order_relaxed) > 0.5f);
+    const int swm  = (smpWarpModeRaw != nullptr) ? (int) smpWarpModeRaw->load (std::memory_order_relaxed) : 2;
+    const bool gs  = (graSyncRaw != nullptr)     && (graSyncRaw->load (std::memory_order_relaxed) > 0.5f);
 
-    if (! cachedValid || w != cachedWave || sy != cachedSync || m != cachedMode
-        || ot != cachedOscType || wm != cachedWtWarp)
+    if (! cachedValid || gs != cachedGraSync || w != cachedWave || sy != cachedSync || m != cachedMode
+        || uo != cachedUnitOn || mm != cachedWtMorph || wm != cachedWtWarp
+        || nt != cachedNoiseType || no != cachedNoiseOn || so != cachedSmpOn
+        || sw != cachedSmpWarp || swm != cachedSmpWarpMode)
     {
         cachedValid = true;
         cachedWave = w;
         cachedSync = sy;
         cachedMode = m;
-        cachedOscType = ot;
+        cachedUnitOn = uo;
+        cachedWtMorph = mm;
         cachedWtWarp = wm;
+        cachedNoiseType = nt;
+        cachedNoiseOn = no;
+        cachedSmpOn = so;
+        cachedSmpWarp = sw;
+        cachedSmpWarpMode = swm;
+        cachedGraSync = gs;
         applyEnabledStates();
         repaint();
+    }
+
+    for (int i = 0; i < kNumLfos; ++i)
+    {
+        const bool lsync = (lfoSyncRaw[(size_t) i] != nullptr)
+                        && (lfoSyncRaw[(size_t) i]->load (std::memory_order_relaxed) > 0.5f);
+        if (lsync != cachedLfoSync[(size_t) i])
+        {
+            cachedLfoSync[(size_t) i] = lsync;
+            lfoUI[i].syncBtn.setButtonText (lsync ? "SYNC" : "FREE");
+            lfoUI[i].rate.slider.updateText();
+        }
+    }
+
+    if (currentPage == 0 && activeOscTab == diffrakt::OscFM)
+    {
+        fmAlgoPanel.refresh();
+        fmOperatorsPanel.refresh();
     }
 
     const int chordVersion = proc.getUserChord().getVersion();
@@ -256,6 +1019,26 @@ void MiSinteEditor::timerCallback()
     const bool armed = proc.isChordCaptureArmed();
     if (armed != captureBtn.getToggleState())
         captureBtn.setToggleState (armed, juce::dontSendNotification);
+
+    const int pulse = proc.getMidiInPulse();
+    if (pulse != lastMidiPulse)
+    {
+        lastMidiPulse = pulse;
+        midiLedAlpha = 1.0f;
+    }
+    else if (midiLedAlpha > 0.01f)
+    {
+        midiLedAlpha *= 0.78f;
+    }
+
+    const float pk = proc.getOutputPeak();
+    outMeterLevel = pk > outMeterLevel ? pk : outMeterLevel * 0.85f;
+
+    keyboardBar.pbWheel.setVisualValue (proc.getWheelPitch01());
+    keyboardBar.mwWheel.setVisualValue (proc.getWheelMod01());
+
+    if (midiLedAlpha > 0.02f || outMeterLevel > 0.01f)
+        repaint (0, 0, getWidth(), juce::roundToInt (80.0f * (float) getWidth() / (float) kDesignW));
 }
 
 void MiSinteEditor::setKnobEnabled (Knob& k, bool enabled)
@@ -277,30 +1060,212 @@ void MiSinteEditor::applyEnabledStates()
     setKnobEnabled (syncFreq,   cachedSync);
     setKnobEnabled (wtWarpAmt,  cachedWtWarp != 0);
     setKnobEnabled (harmTilt,   cachedMode == 8);
-    updateOscTypeControls();
+    setKnobEnabled (noiseRate,  cachedNoiseType >= 4);
+    setKnobEnabled (granDens,   true);
+    granDens.label.setText (cachedGraSync ? "GRAINS" : "DENSITY", juce::dontSendNotification);
+    granDens.slider.updateText();
+    granDivBox.setEnabled (cachedGraSync);
+    granDivBox.setAlpha (cachedGraSync ? 1.0f : 0.4f);
+
+    smpWarpModeBox.setEnabled (cachedSmpWarp);
+    smpWarpModeBox.setAlpha (cachedSmpWarp ? 1.0f : 0.4f);
+    smpSyncBtn.setEnabled (cachedSmpWarp);
+    smpSyncBtn.setAlpha (cachedSmpWarp ? 1.0f : 0.4f);
+    setKnobEnabled (smpFormants, cachedSmpWarp && cachedSmpWarpMode == 2);
+    updateSamplerWarpInfo();
+
+    static const char* warpShort[] = { "OFF", "BEND+", "BEND-", "SYNC", "SQUZ" };
+    wtWarpModeBtn.setButtonText (warpShort[juce::jlimit (0, 4, cachedWtWarp)]);
+    wtWarpModeBtn.setToggleState (cachedWtWarp != 0, juce::dontSendNotification);
+    wtMorphBtn.setToggleState (cachedWtMorph == 1, juce::dontSendNotification);
+
+    for (int i = 0; i < 6; ++i)
+        noiseTypeBtn[i].setToggleState (cachedNoiseType == i, juce::dontSendNotification);
+
+    updateOscVisibility();
     updateChordControls();
 }
-
-void MiSinteEditor::updateOscTypeControls()
+void MiSinteEditor::updateOscVisibility()
 {
-    const bool isWt = (cachedOscType == 1);
-    oscVaBtn.setToggleState (! isWt, juce::dontSendNotification);
-    oscWtBtn.setToggleState (isWt,   juce::dontSendNotification);
+    const bool onOsc     = (currentPage == 0);
+    const bool isVa      = (activeOscTab == 0);
+    const bool isWt      = (activeOscTab == 1);
+    const bool isFm      = (activeOscTab == diffrakt::OscFM);
+    const bool isFmOps   = isFm && (fmSubTab == 0);
+    const bool isGra     = (activeOscTab == diffrakt::OscGRA);
+    const bool isNs      = (activeOscTab == kTabNs);
+    const bool isNoise   = isNs && (nsSubTab == 0);
+    const bool isSampler = isNs && (nsSubTab == 1);
 
-    const bool onOscPage = (currentPage == 0);
-    setKnobVisible (pulseWidth, onOscPage && ! isWt);
-    setKnobVisible (syncFreq,   onOscPage && ! isWt);
-    syncBtn.setVisible (onOscPage && ! isWt);
+    setKnobVisible (keyTrack, onOsc);
+    setKnobVisible (filterDrive, onOsc);
 
-    setKnobVisible (wtPos,     onOscPage && isWt);
-    setKnobVisible (wtWarpAmt, onOscPage && isWt);
-    wtWarpBox.setVisible (onOscPage && isWt);
-    wtHqBtn.setVisible   (onOscPage && isWt);
+    const float s = (float) getWidth() / (float) kDesignW;
+    auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
+
+    const juce::Colour accent = isNs ? kAmber : diffrakt::oscAccent (juce::jmin (diffrakt::kNumOscKinds - 1, activeOscTab));
+    oscVolSlider.setColour (juce::Slider::trackColourId, accent);
+    oscVolSlider.setAlpha (cachedUnitOn ? 1.0f : 0.45f);
+    oscVolLabel.setAlpha (cachedUnitOn ? 0.85f : 0.45f);
+    const bool isSp = (activeOscTab == diffrakt::OscSP);
+    const bool showVol = onOsc && (isVa || isWt || isFm || isGra || isSp || isNoise || isSampler);
+    oscVolLabel.setVisible (showVol);
+    oscVolSlider.setVisible (showVol);
+
+    if (isNoise)
+    {
+        oscVolLabel.setBounds  (S (22), S (198), S (30),  S (16));
+        oscVolSlider.setBounds (S (54), S (197), S (262), S (18));
+    }
+    else if (isSampler || isFm || isGra || isSp)
+    {
+        oscVolLabel.setBounds  (S (22), S (344), S (30),  S (16));
+        oscVolSlider.setBounds (S (54), S (343), S (262), S (18));
+    }
+    else
+    {
+        oscVolLabel.setBounds  (S (22), S (221), S (30),  S (16));
+        oscVolSlider.setBounds (S (54), S (220), S (262), S (18));
+    }
+
+    // Visores
+    waveDisplay.setVisible (onOsc && ! isNs && ! isFm && ! isGra && ! isSp);
+
+    // Controles del oscilador espectral
+    spDisplay.setVisible   (onOsc && isSp);
+    spABtn.setVisible      (onOsc && isSp);
+    spBBtn.setVisible      (onOsc && isSp);
+    spRndBtn.setVisible    (onOsc && isSp);
+    spAudioBtn.setVisible  (onOsc && isSp);
+    spPresetBox.setVisible (onOsc && isSp);
+    for (auto* k : { &spScan, &spMorph, &spTilt, &spFormPos, &spFormAmt, &spComb, &spBlur, &spShift, &spPhase })
+        setKnobVisible (*k, onOsc && isSp);
+
+    // Controles Granular
+    granDisplay.setVisible (onOsc && isGra);
+    for (auto* k : { &granPos, &granScan, &granSize, &granDens, &granJitter, &granSpray, &granPSpray, &granReverse, &granSpread, &granGain })
+        setKnobVisible (*k, onOsc && isGra);
+    granShapeBox.setVisible (onOsc && isGra);
+    granModeBox.setVisible  (onOsc && isGra);
+    granLinkBox.setVisible  (onOsc && isGra);
+    for (auto* l : { &granShapeCap, &granModeCap, &granLinkCap, &granQuantCap, &granDivCap, &granInfoLabel })
+        l->setVisible (onOsc && isGra);
+    granAutoBtn.setVisible  (onOsc && isGra);
+    granDivBox.setVisible   (onOsc && isGra);
+    granQuantBox.setVisible (onOsc && isGra);
+    granSyncBtn.setVisible  (onOsc && isGra);
+    granKeyBtn.setVisible   (onOsc && isGra);
+    granLoadBtn.setVisible  (onOsc && isGra);
+
+    // Sub-conmutador N/S
+    nsNoiseLedBtn.setVisible (onOsc && isNs);
+    nsNoiseBtn.setVisible    (onOsc && isNs);
+    nsSmpLedBtn.setVisible   (onOsc && isNs);
+    nsSmpBtn.setVisible      (onOsc && isNs);
+
+    // Controles Noise
+    for (int i = 0; i < 6; ++i)
+        noiseTypeBtn[i].setVisible (onOsc && isNoise);
+    setKnobVisible (noiseLp,    onOsc && isNoise);
+    setKnobVisible (noiseHp,    onOsc && isNoise);
+    setKnobVisible (noiseWidth, onOsc && isNoise);
+    setKnobVisible (noiseRate,  onOsc && isNoise);
+
+    // Controles Sampler
+    samplerDisplay.setVisible   (onOsc && isSampler);
+    setKnobVisible (smpStart,    onOsc && isSampler);
+    setKnobVisible (smpFormants, onOsc && isSampler);
+    smpWarpBtn.setVisible       (onOsc && isSampler);
+    smpWarpModeBox.setVisible   (onOsc && isSampler);
+    smpSyncBtn.setVisible       (onOsc && isSampler);
+    smpWarpInfoLabel.setVisible (onOsc && isSampler);
+
+    // Controles FM
+    fmAlgoPanel.setVisible      (onOsc && isFm);
+    fmSubOpsBtn.setVisible      (onOsc && isFm);
+    fmSubTuneBtn.setVisible     (onOsc && isFm);
+    fmOperatorsPanel.setVisible (onOsc && isFmOps);
+    fmSubOpsBtn.setToggleState  (fmSubTab == 0, juce::dontSendNotification);
+    fmSubTuneBtn.setToggleState (fmSubTab == 1, juce::dontSendNotification);
+
+    // Controles VA / WT
+    setKnobVisible (pulseWidth, onOsc && isVa);
+    setKnobVisible (syncFreq,   onOsc && isVa);
+    syncBtn.setVisible (onOsc && isVa);
+
+    setKnobVisible (wtPos,     onOsc && isWt);
+    setKnobVisible (wtInterp,  onOsc && isWt);
+    setKnobVisible (wtWarpAmt, onOsc && isWt);
+    wtWarpModeBtn.setVisible (onOsc && isWt);
+    wtMorphBtn.setVisible    (onOsc && isWt);
+    wtOneShotBtn.setVisible  (onOsc && isWt);
+    wtHqBtn.setVisible       (onOsc && isWt);
+
+    resetBtn.setVisible (onOsc && (isVa || isWt || isFm));
+    if (isWt)
+    {
+        resetBtn.setOnColour (kCyan, juce::Colour (0xff0b181c));
+        resetBtn.setBounds (S (242), S (342), S (68), S (17));
+    }
+    else if (isFm)
+    {
+        resetBtn.setOnColour (kGreen, juce::Colour (0xff0d1808));
+        resetBtn.setBounds (S (242), S (282), S (68), S (22));
+    }
+    else
+    {
+        resetBtn.setOnColour (kOrange, juce::Colour (0xff1a1006));
+        resetBtn.setBounds (S (222), S (304), S (66), S (22));
+    }
+
+    // Tuning: Noise NO tiene Tuning; Sampler usa OCT, SEMI, FINE + START (sin Drift ni Glide); FM en OPERATORS oculta Tuning/Unison
+    const bool showTune = onOsc && ! isNoise && ! isFmOps;
+    setKnobVisible (octave, showTune);
+    setKnobVisible (semi,   showTune);
+    setKnobVisible (fine,   showTune);
+    setKnobVisible (drift,  onOsc && ! isNs && ! isFmOps && ! isGra);
+    setKnobVisible (glide,  onOsc && ! isNs && ! isFmOps);
+
+    // Unison: NI Noise NI Sampler NI FM-Operators lo muestran en la vista principal
+    const bool showUnison = onOsc && ! isNs && ! isFmOps && ! isGra;
+    unisonModeBox.setVisible (showUnison);
+    setKnobVisible (unisonVoices, showUnison);
+    setKnobVisible (unisonDetune, showUnison);
+    setKnobVisible (unisonSpread, showUnison);
+    setKnobVisible (harmTilt,     showUnison);
+
+    // En SP el Unison vive en el panel izquierdo; los knobs del espectro ocupan el derecho
+    if (isSp)
+    {
+        unisonModeBox.setBounds (S (20),  S (240), S (110), S (20));
+        captureBtn.setBounds    (S (134), S (240), S (66),  S (20));
+        loadChordBtn.setBounds  (S (204), S (240), S (44),  S (20));
+        chordLabel.setBounds    (S (252), S (240), S (66),  S (20));
+        placeKnob (unisonVoices, 22,  262, 70, 60, s);
+        placeKnob (unisonDetune, 96,  262, 70, 60, s);
+        placeKnob (unisonSpread, 170, 262, 70, 60, s);
+        placeKnob (harmTilt,     244, 262, 70, 60, s);
+    }
+    else
+    {
+        unisonModeBox.setBounds (S (416), S (204), S (118), S (22));
+        captureBtn.setBounds    (S (538), S (204), S (66),  S (22));
+        loadChordBtn.setBounds  (S (608), S (204), S (44),  S (22));
+        chordLabel.setBounds    (S (655), S (204), S (48),  S (22));
+        placeKnob (unisonVoices, 352, kMidY, kKnobW, kDialH, s);
+        placeKnob (unisonDetune, 440, kMidY, kKnobW, kDialH, s);
+        placeKnob (unisonSpread, 528, kMidY, kKnobW, kDialH, s);
+        placeKnob (harmTilt,     616, kMidY, kKnobW, kDialH, s);
+    }
 }
 
 void MiSinteEditor::updateChordControls()
 {
-    const bool show = (currentPage == 0) && (cachedMode == 9);
+    const bool show = (currentPage == 0)
+                   && (activeOscTab < kTabNs)
+                   && (activeOscTab != diffrakt::OscGRA)
+                   && ! (activeOscTab == diffrakt::OscFM && fmSubTab == 0)
+                   && (cachedMode == 9);
     captureBtn.setVisible (show);
     loadChordBtn.setVisible (show);
     chordLabel.setVisible (show);
@@ -344,10 +1309,22 @@ void MiSinteEditor::showPage (int page)
         for (auto* c : pages[i])
             c->setVisible (i == page);
 
-    pageOscBtn.setToggleState (page == 0, juce::dontSendNotification);
-    pageLfoBtn.setToggleState (page == 1, juce::dontSendNotification);
-    pageFxBtn.setToggleState (page == 2, juce::dontSendNotification);
-    updateOscTypeControls();
+    pageOscBtn.setToggleState    (page == 0, juce::dontSendNotification);
+    pageLfoBtn.setToggleState    (page == 1, juce::dontSendNotification);
+    pageFxBtn.setToggleState     (page == 2, juce::dontSendNotification);
+    pageMsegBtn.setToggleState   (page == 3, juce::dontSendNotification);
+    pageMatrixBtn.setToggleState (page == 4, juce::dontSendNotification);
+    pageArpBtn.setToggleState    (page == 5, juce::dontSendNotification);
+    settingsBtn.setToggleState   (page == 6, juce::dontSendNotification);
+
+    const bool isPlaceholder = (page >= 3);
+    placeholderLabel.setVisible (isPlaceholder);
+    if (page == 3)      placeholderLabel.setText ("MSEGs (4 Envolventes Multisegmento) - Fase 3", juce::dontSendNotification);
+    else if (page == 4) placeholderLabel.setText ("MODULATION MATRIX - Fase 3", juce::dontSendNotification);
+    else if (page == 5) placeholderLabel.setText ("ARPs (4 Arpegiadores) - Fase 4", juce::dontSendNotification);
+    else if (page == 6) placeholderLabel.setText ("SETTINGS (Asignacion Global) - Fase 4", juce::dontSendNotification);
+
+    updateOscVisibility();
     updateChordControls();
     repaint();
 }
@@ -355,31 +1332,63 @@ void MiSinteEditor::showPage (int page)
 void MiSinteEditor::setupKnob (Knob& k, const juce::String& text, const juce::String& paramID,
                                KnobFormat format, juce::Colour accent, int page)
 {
+    k.format = format;
     k.slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
-    k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 70, 18);
+    k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 68, 16);
     k.slider.setColour (juce::Slider::rotarySliderFillColourId, accent);
-    k.slider.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff3a3a46));
-    k.slider.setColour (juce::Slider::thumbColourId, accent.brighter (0.4f));
+    k.slider.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff23293a));
+    k.slider.setColour (juce::Slider::thumbColourId, accent.brighter (0.5f));
     k.slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+    k.slider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white.withAlpha (0.85f));
     addToPage (page, k.slider);
 
     k.label.setText (text, juce::dontSendNotification);
     k.label.setJustificationType (juce::Justification::centred);
-    k.label.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.75f));
+    k.label.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.74f));
     addToPage (page, k.label);
 
+    rebindKnob (k, paramID);
+}
+
+void MiSinteEditor::rebindKnob (Knob& k, const juce::String& paramID)
+{
+    k.attach.reset();
     k.attach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
         proc.apvts, paramID, k.slider);
+    applyKnobFormat (k);
+}
 
-    if (format == KnobFormat::Discrete)
+void MiSinteEditor::applyKnobFormat (Knob& k)
+{
+    if (k.format == KnobFormat::Discrete)
     {
         k.slider.setNumDecimalPlacesToDisplay (0);
-        k.slider.textFromValueFunction = [] (double val)
+        k.slider.textFromValueFunction = [] (double val) { return juce::String (juce::roundToInt (val)); };
+    }
+    else if (k.format == KnobFormat::Decibels)
+    {
+        k.slider.textFromValueFunction = [] (double val) { return juce::String (juce::roundToInt (val)) + " dB"; };
+        k.slider.valueFromTextFunction = [] (const juce::String& str) { return (double) juce::jlimit (-36.0f, 36.0f, str.getFloatValue()); };
+    }
+    else if (k.format == KnobFormat::GrainCount)
+    {
+        k.slider.textFromValueFunction = [this, &s = k.slider] (double val)
         {
-            return juce::String (juce::roundToInt (val));
+            if (cachedGraSync)
+                return juce::String (granular::grainsPerStep ((float) val));
+            return juce::String (juce::roundToInt (s.valueToProportionOfLength (val) * 100.0));
+        };
+        k.slider.valueFromTextFunction = [this, &s = k.slider] (const juce::String& str)
+        {
+            if (cachedGraSync)
+            {
+                const int n = juce::jlimit (1, 8, str.getIntValue());
+                return std::exp (std::log (100.0) * ((double) n - 0.5) / 8.0);      // centro del tramo de n granos
+            }
+            return s.proportionOfLengthToValue (juce::jlimit (0.0, 100.0, str.getDoubleValue()) / 100.0);
         };
     }
-    else if (format == KnobFormat::Bipolar)
+    else if (k.format == KnobFormat::Bipolar)
     {
         k.slider.setDoubleClickReturnValue (true, 0.0);
         k.slider.textFromValueFunction = [&s = k.slider] (double val)
@@ -420,22 +1429,29 @@ void MiSinteEditor::setupLfo (LfoUI& u, int index)
     u.title.setText ("LFO " + n, juce::dontSendNotification);
     addToPage (1, u.title);
 
-    u.waveL.setText ("WAVE", juce::dontSendNotification);
+    u.waveDisplay.setup (
+        proc.apvts, index,
+        [this] (int idx) { return proc.getLfoTable (idx); },
+        [this] (int idx) { return proc.isLfoWaveLoaded (idx); },
+        [this] (int idx) { return proc.getLfoWaveName (idx); },
+        [this] (int idx, const juce::File& file) { loadLfoWaveFile (idx, file); },
+        [this] (int idx) { chooseLfoWave (idx); });
+    addToPage (1, u.waveDisplay);
+
     u.destL.setText ("DESTINATION", juce::dontSendNotification);
-    u.syncL.setText ("SYNC", juce::dontSendNotification);
-    for (auto* l : { &u.waveL, &u.destL, &u.syncL })
+    u.syncL.setText ("MODE", juce::dontSendNotification);
+    for (auto* l : { &u.destL, &u.syncL })
     {
         l->setJustificationType (juce::Justification::centredRight);
         l->setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.75f));
         addToPage (1, *l);
     }
 
-    fillCombo (proc.apvts, u.wave, "lfo" + n + "wave");
     fillCombo (proc.apvts, u.dest, "lfo" + n + "dest");
-    fillCombo (proc.apvts, u.sync, "lfo" + n + "sync");
-    addToPage (1, u.wave);
     addToPage (1, u.dest);
-    addToPage (1, u.sync);
+
+    u.syncBtn.setClickingTogglesState (true);
+    addToPage (1, u.syncBtn);
 
     u.retrig.setButtonText ("RETRIG");
     addToPage (1, u.retrig);
@@ -454,21 +1470,77 @@ void MiSinteEditor::setupLfo (LfoUI& u, int index)
     u.waveName.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.55f));
     addToPage (1, u.waveName);
 
-    u.waveA = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
-        proc.apvts, "lfo" + n + "wave", u.wave);
+    lfoSyncRaw[(size_t) index] = proc.apvts.getRawParameterValue ("lfo" + n + "sync");
+    cachedLfoSync[(size_t) index] = (lfoSyncRaw[(size_t) index] != nullptr)
+                                 && (lfoSyncRaw[(size_t) index]->load (std::memory_order_relaxed) > 0.5f);
+    u.syncBtn.setButtonText (cachedLfoSync[(size_t) index] ? "SYNC" : "FREE");
+
     u.destA = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
         proc.apvts, "lfo" + n + "dest", u.dest);
-    u.syncA = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
-        proc.apvts, "lfo" + n + "sync", u.sync);
+    u.syncA = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+        proc.apvts, "lfo" + n + "sync", u.syncBtn);
     u.retrigA = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
         proc.apvts, "lfo" + n + "retrig", u.retrig);
     u.polyA = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
         proc.apvts, "lfo" + n + "poly", u.poly);
 
     setupKnob (u.rate,  "RATE",    "lfo" + n + "rate",  KnobFormat::Percent, kCyan, 1);
+    u.rate.slider.textFromValueFunction = [this, index, &s = u.rate.slider] (double val)
+    {
+        if (cachedLfoSync[(size_t) index])
+        {
+            const double norm = s.valueToProportionOfLength (val);
+            const int divIdx = juce::jlimit (0, kNumLfoSyncDivs - 1,
+                                             juce::roundToInt (norm * (double) (kNumLfoSyncDivs - 1)));
+            return juce::String (kLfoSyncNames[divIdx]);
+        }
+        return juce::String (val, val >= 10.0 ? 1 : 2) + " Hz";
+    };
+    u.rate.slider.valueFromTextFunction = [this, index, &s = u.rate.slider] (const juce::String& str)
+    {
+        if (cachedLfoSync[(size_t) index])
+        {
+            const auto trimmed = str.trim();
+            for (int d = 0; d < kNumLfoSyncDivs; ++d)
+            {
+                if (trimmed.equalsIgnoreCase (kLfoSyncNames[d]))
+                {
+                    const double norm = (double) d / (double) (kNumLfoSyncDivs - 1);
+                    return s.proportionOfLengthToValue (norm);
+                }
+            }
+        }
+        return (double) juce::jlimit (0.01f, 20.0f, str.getFloatValue());
+    };
+    u.rate.slider.updateText();
+
     setupKnob (u.amt,   "AMOUNT",  "lfo" + n + "amt",   KnobFormat::Bipolar, kCyan, 1);
     setupKnob (u.fade,  "FADE IN", "lfo" + n + "fade",  KnobFormat::Percent, kCyan, 1);
     setupKnob (u.phase, "PHASE",   "lfo" + n + "phase", KnobFormat::Percent, kCyan, 1);
+}
+
+void MiSinteEditor::loadLfoWaveFile (int index, const juce::File& file)
+{
+    if (index < 0 || index >= kNumLfos || ! file.existsAsFile())
+        return;
+
+    auto& ui = lfoUI[index];
+    if (proc.loadLfoWave (index, file))
+    {
+        ui.waveName.setText ("USER WAVE: " + proc.getLfoWaveName (index),
+                             juce::dontSendNotification);
+        if (auto* param = proc.apvts.getParameter ("lfo" + juce::String (index + 1) + "wave"))
+        {
+            param->beginChangeGesture();
+            param->setValueNotifyingHost (param->convertTo0to1 (5.0f));
+            param->endChangeGesture();
+        }
+        ui.waveDisplay.refresh();
+    }
+    else
+    {
+        ui.waveName.setText ("COULD NOT LOAD FILE", juce::dontSendNotification);
+    }
 }
 
 void MiSinteEditor::chooseLfoWave (int index)
@@ -487,26 +1559,14 @@ void MiSinteEditor::chooseLfoWave (int index)
             return;
 
         const auto file = fc.getResult();
-        if (! file.existsAsFile())
-            return;
-
-        auto& ui = safe->lfoUI[index];
-        if (safe->proc.loadLfoWave (index, file))
-        {
-            ui.waveName.setText ("USER WAVE: " + safe->proc.getLfoWaveName (index),
-                                 juce::dontSendNotification);
-            ui.wave.setSelectedId (6, juce::sendNotificationSync);
-        }
-        else
-        {
-            ui.waveName.setText ("COULD NOT LOAD FILE", juce::dontSendNotification);
-        }
+        if (file.existsAsFile())
+            safe->loadLfoWaveFile (index, file);
     });
 }
 
 void MiSinteEditor::scaleLabel (juce::Label& l, float s)
 {
-    l.setFont (juce::Font (juce::FontOptions (13.0f * s)));
+    l.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
 }
 
 void MiSinteEditor::placeKnob (Knob& k, int x, int y, int w, int sliderH, float s)
@@ -514,10 +1574,10 @@ void MiSinteEditor::placeKnob (Knob& k, int x, int y, int w, int sliderH, float 
     auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
 
     scaleLabel (k.label, s);
-    k.label.setBounds (S (x), S (y), S (w), S (22));
+    k.label.setBounds (S (x), S (y), S (w), S (18));
 
-    k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, S (w - 8), S (18));
-    k.slider.setBounds (S (x), S (y + 24), S (w), S (sliderH));
+    k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, S (w - 6), S (16));
+    k.slider.setBounds (S (x), S (y + 18), S (w), S (sliderH));
 }
 
 void MiSinteEditor::layoutLfo (LfoUI& u, int index, float s)
@@ -525,7 +1585,7 @@ void MiSinteEditor::layoutLfo (LfoUI& u, int index, float s)
     auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
 
     const int bx = (index % 2 == 0) ? 24 : 512;
-    const int by = kTop + 8 + (index / 2) * kLfoBlockH;
+    const int by = kLfoTop + 6 + (index / 2) * kLfoBlockH;
 
     u.title.setFont (juce::Font (juce::FontOptions (16.0f * s, juce::Font::bold)));
     u.title.setBounds (S (bx), S (by), S (60), S (26));
@@ -533,23 +1593,22 @@ void MiSinteEditor::layoutLfo (LfoUI& u, int index, float s)
     u.poly.setBounds (S (bx + 154), S (by), S (68), S (26));
     u.loadBtn.setBounds (S (bx + 228), S (by), S (70), S (26));
 
-    scaleLabel (u.waveL, s);
+    u.waveDisplay.setBounds (S (bx), S (by + 34), S (194), S (68));
+
     scaleLabel (u.destL, s);
     scaleLabel (u.syncL, s);
     u.waveName.setFont (juce::Font (juce::FontOptions (12.0f * s)));
 
-    u.waveL.setBounds (S (bx), S (by + 38), S (88), S (26));
-    u.wave.setBounds (S (bx + 92), S (by + 38), S (100), S (26));
-    u.destL.setBounds (S (bx), S (by + 74), S (88), S (26));
-    u.dest.setBounds (S (bx + 92), S (by + 74), S (100), S (26));
-    u.syncL.setBounds (S (bx), S (by + 110), S (88), S (26));
-    u.sync.setBounds (S (bx + 92), S (by + 110), S (100), S (26));
-    u.waveName.setBounds (S (bx), S (by + 152), S (200), S (20));
+    u.destL.setBounds   (S (bx),      S (by + 110), S (88),  S (24));
+    u.dest.setBounds    (S (bx + 92), S (by + 110), S (102), S (24));
+    u.syncL.setBounds   (S (bx),      S (by + 140), S (88),  S (24));
+    u.syncBtn.setBounds (S (bx + 92), S (by + 140), S (102), S (24));
+    u.waveName.setBounds (S (bx), S (by + 172), S (200), S (20));
 
     int x = bx + 200;
     for (auto* k : { &u.rate, &u.amt, &u.fade, &u.phase })
     {
-        placeKnob (*k, x, by + 38, 66, 120, s);
+        placeKnob (*k, x, by + 34, 66, 124, s);
         x += 66;
     }
 }
@@ -561,59 +1620,195 @@ void MiSinteEditor::paint (juce::Graphics& g)
     const float s = (float) getWidth() / (float) kDesignW;
     auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
 
-    const juce::Colour titleColour = juce::Colours::white.withAlpha (0.65f);
-    const juce::Colour lineColour = juce::Colours::white.withAlpha (0.10f);
+    juce::ColourGradient bgGrad (juce::Colour (0xff090c14), 0.0f, 0.0f,
+                                 juce::Colour (0xff0e1422), 0.0f, (float) getHeight(), false);
+    g.setGradientFill (bgGrad);
+    g.fillAll();
 
-    g.fillAll (juce::Colour (0xff1b1c21));
+    juce::ColourGradient ambientGlow (juce::Colour (0xff1c5b96).withAlpha (0.20f),
+                                      (float) getWidth() * 0.5f, (float) S (240),
+                                      juce::Colours::transparentBlack,
+                                      (float) getWidth() * 0.5f, (float) S (550), true);
+    g.setGradientFill (ambientGlow);
+    g.fillRect (0, 0, getWidth(), getHeight());
 
-    g.setColour (juce::Colour (0xff15161a));
-    g.fillRect (0, 0, getWidth(), S (kTop - 1));
-    g.setColour (juce::Colour (0xff101115));
-    g.fillRoundedRectangle ((float) S (290), (float) S (10), (float) S (274), (float) S (33), 6.0f * s);
-    g.setColour (lineColour);
-    g.drawHorizontalLine (S (kTop - 1), 0.0f, (float) getWidth());
+    g.setColour (juce::Colour (0xff0c1019).withAlpha (0.88f));
+    g.fillRect (0, 0, getWidth(), S (kSubTop));
+    g.setColour (juce::Colour (0xff274770).withAlpha (0.75f));
+    g.drawHorizontalLine (S (39), 0.0f, (float) getWidth());
+    g.drawHorizontalLine (S (kSubTop - 1), 0.0f, (float) getWidth());
 
-    auto caption = [&] (const juce::String& text, int x, int y, int w)
+    g.setColour (juce::Colours::white.withAlpha (0.60f));
+    g.setFont (juce::Font (juce::FontOptions (10.5f * s, juce::Font::bold)));
+    g.drawText ("VOICES", S (12), S (11), S (46), S (18), juce::Justification::left);
+
+    bool layerHasActive[2] = { false, false };
+    for (int layer = 0; layer < 2; ++layer)
     {
-        g.setColour (titleColour);
-        g.setFont (juce::Font (juce::FontOptions (12.5f * s, juce::Font::bold)));
-        g.drawText (text, S (x), S (y), S (w), S (18), juce::Justification::left);
+        const int baseX = (layer == 0) ? 60 : 94;
+        for (int o = 0; o < diffrakt::kNumOscKinds; ++o)
+        {
+            const bool on = (allOnRaws[(size_t) layer][(size_t) o] != nullptr)
+                            && (allOnRaws[(size_t) layer][(size_t) o]->load (std::memory_order_relaxed) > 0.5f);
+            if (on)
+                layerHasActive[layer] = true;
+            g.setColour (on ? diffrakt::oscAccent (o) : juce::Colour (0xff2c3346));
+            g.fillEllipse ((float) S (baseX + o * 6), (float) S (32), 3.4f * s, 3.4f * s);
+        }
+    }
+
+    const auto presetRect = juce::Rectangle<float> ((float) S (266), (float) S (6), (float) S (278), (float) S (26));
+    g.setColour (juce::Colour (0xff070a10));
+    g.fillRoundedRectangle (presetRect, 5.0f * s);
+    g.setColour (juce::Colour (0xff2a4870));
+    g.drawRoundedRectangle (presetRect, 5.0f * s, 1.0f);
+    g.setColour (juce::Colours::white.withAlpha (0.85f));
+    g.setFont (juce::Font (juce::FontOptions (11.5f * s)));
+    g.drawText ("Default Init", S (276), S (6), S (212), S (26), juce::Justification::centredLeft);
+
+    drawDiffraktLogo (g, (float) S (930), (float) S (4), 30.0f * s);
+
+    g.setColour (juce::Colours::white.withAlpha (0.65f));
+    g.setFont (juce::Font (juce::FontOptions (10.5f * s, juce::Font::bold)));
+    g.drawText ("OSCILLATOR", S (12), S (47), S (78), S (18), juce::Justification::left);
+
+    for (int l = 0; l < 2; ++l)
+    {
+        const float ox = (float) S (96 + l * 22);
+        const float oy = (float) S (50);
+        const float od = 11.0f * s;
+        const bool lit = layerHasActive[l];
+        const juce::Colour orbCol = lit ? kOrange : juce::Colour (0xff2f3648);
+        if (lit)
+        {
+            g.setColour (orbCol.withAlpha (0.35f));
+            g.fillEllipse (ox - 3.5f * s, oy - 3.5f * s, od + 7.0f * s, od + 7.0f * s);
+        }
+        g.setColour (orbCol);
+        g.fillEllipse (ox, oy, od, od);
+        if (l == activeLayer)
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.75f));
+            g.drawEllipse (ox - 1.5f * s, oy - 1.5f * s, od + 3.0f * s, od + 3.0f * s, 1.0f);
+        }
+    }
+
+    const float midX = (float) S (746);
+    const float midY = (float) S (46);
+    const float midD = 12.0f * s;
+    const auto midiCol = juce::Colour (0xffff4eb5).interpolatedWith (juce::Colour (0xff662952), 1.0f - midiLedAlpha * 0.85f);
+    g.setColour (midiCol.withAlpha (0.28f + 0.32f * midiLedAlpha));
+    g.fillEllipse (midX - 4.0f * s, midY - 4.0f * s, midD + 8.0f * s, midD + 8.0f * s);
+    g.setColour (midiCol);
+    g.fillEllipse (midX, midY, midD, midD);
+    g.setColour (juce::Colours::white.withAlpha (0.72f));
+    g.fillEllipse (midX + midD * 0.28f, midY + midD * 0.22f, midD * 0.44f, midD * 0.44f);
+
+    g.setColour (juce::Colours::white.withAlpha (0.60f));
+    g.setFont (juce::Font (juce::FontOptions (8.5f * s, juce::Font::bold)));
+    g.drawText ("MIDI IN", S (728), S (60), S (48), S (12), juce::Justification::centred);
+    g.drawText ("OUTPUT",  S (820), S (60), S (160), S (12), juce::Justification::centred);
+
+    auto drawGlassPanel = [&] (int x, int y, int w, int h, const juce::String& title)
+    {
+        const auto r = juce::Rectangle<float> ((float) S (x), (float) S (y), (float) S (w), (float) S (h));
+        const float rad = 9.0f * s;
+
+        g.setColour (juce::Colour (0xff2b88d8).withAlpha (0.09f));
+        g.drawRoundedRectangle (r.expanded (2.0f), rad + 2.0f, 3.0f);
+        g.setColour (juce::Colour (0xff3aaeff).withAlpha (0.14f));
+        g.drawRoundedRectangle (r.expanded (0.8f), rad + 0.8f, 1.5f);
+
+        juce::ColourGradient glass (juce::Colour (0xff131926).withAlpha (0.94f), r.getX(), r.getY(),
+                                    juce::Colour (0xff0b0f18).withAlpha (0.96f), r.getX(), r.getBottom(), false);
+        g.setGradientFill (glass);
+        g.fillRoundedRectangle (r, rad);
+
+        juce::ColourGradient rim (juce::Colour (0xff3b7bb8).withAlpha (0.75f), r.getX(), r.getY(),
+                                  juce::Colour (0xff1f3654).withAlpha (0.55f), r.getX(), r.getBottom(), false);
+        g.setGradientFill (rim);
+        g.drawRoundedRectangle (r, rad, 1.15f);
+
+        if (title.isNotEmpty())
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.72f));
+            g.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
+            g.drawText (title, S (x + 12), S (y + 6), S (220), S (16), juce::Justification::left);
+        }
     };
 
     if (currentPage == 0)
     {
-        caption ("OSCILLATOR", 44, 70, 120);
-        caption ("TUNING", 303, 69, 80);
-        caption ("UNISON", 308, 227, 70);
+        const bool isNs      = (activeOscTab == kTabNs);
+        const bool isNoise   = isNs && (nsSubTab == 0);
+        const bool isSampler = isNs && (nsSubTab == 1);
+        const bool isFm      = (activeOscTab == diffrakt::OscFM);
+        const bool isFmOps   = isFm && (fmSubTab == 0);
+        const bool isGra     = (activeOscTab == diffrakt::OscGRA);
 
-        // FM aun no implementado (VA y WT ya son botones reales arriba)
-        const juce::Rectangle<float> rFm ((float) S (140), (float) S (95), (float) S (44), (float) S (22));
-        g.setColour (juce::Colour (0xff2c2c36));
-        g.fillRoundedRectangle (rFm, 11.0f * s);
-        g.setColour (juce::Colour (0xff6c6c78));
-        g.setFont (juce::Font (juce::FontOptions (12.0f * s, juce::Font::bold)));
-        g.drawText ("FM", rFm.toNearestInt(), juce::Justification::centred);
+        drawGlassPanel (12, 82, 316, 294, {});
 
-        g.setColour (juce::Colours::white.withAlpha (0.35f));
-        g.setFont (juce::Font (juce::FontOptions (11.0f * s)));
-        g.drawText (cachedOscType == 1 ? "WAVETABLE" : "WAVEFORM",
-                    S (44), S (213), S (228), S (16), juce::Justification::centred);
+        if (cachedNoiseOn || cachedSmpOn)
+        {
+            g.setColour (kOrange);
+            g.fillEllipse ((float) S (312), (float) S (87), 4.5f * s, 4.5f * s);
+        }
 
-        caption ("FILTER", 729, 70, 60);
+        if (isNoise)
+        {
+            drawGlassPanel (336, 82, 372, 294, "GLOBAL NOISE");
+            g.setColour (juce::Colours::white.withAlpha (0.35f));
+            g.setFont (juce::Font (juce::FontOptions (11.5f * s)));
+            g.drawText ("Sin Tuning ni Unison\nUsa el Filtro y las Envolventes propias",
+                        S (350), S (150), S (344), S (120), juce::Justification::centred);
+        }
+        else if (isSampler)
+        {
+            drawGlassPanel (336, 82, 372, 110, "SAMPLER TUNING");
+            drawGlassPanel (336, 198, 372, 178, "GLOBAL SAMPLER");
+        }
+        else if (isFmOps)
+        {
+            drawGlassPanel (336, 82, 372, 294, "FM OPERATORS");
+        }
+        else
+        {
+            drawGlassPanel (336, 82, 372, 110, "TUNING");
+            drawGlassPanel (336, 198, 372, 178, isGra ? "GRAIN ENGINE"
+                                            : (activeOscTab == diffrakt::OscSP ? "SPECTRAL ENGINE" : "UNISON"));
+        }
 
-        g.setColour (lineColour);
-        g.drawHorizontalLine (S (kRowLineY), 0.0f, (float) getWidth());
+        drawGlassPanel (716, 82, 272, 294, isNoise ? "NOISE FILTER" : (isSampler ? "SAMPLER FILTER" : "FILTER"));
 
-        caption ("AMP ENV", 12, 386, 100);
-        caption ("OUTPUT", 447, 388, 100);
-        caption ("FILTER ENV", 657, 386, 100);
+        const juce::String ampEnvTitle = isFm
+            ? ("OP " + juce::String (selectedFmOp + 1) + " ADSR")
+            : (isNoise ? "NOISE AMP ENV" : (isSampler ? "SAMPLER AMP ENV" : "AMP ENV"));
+        drawGlassPanel (12, 384, 316, 162, ampEnvTitle);
+
+        drawGlassPanel (336, 384, 328, 162, "VOICES & MASTER");
+        drawGlassPanel (672, 384, 316, 162, isNoise ? "NOISE FILTER ENV" : (isSampler ? "SAMPLER FILTER ENV" : "FILTER ENV"));
+
+        if (! isNs && ! isFm && ! isGra && activeOscTab != diffrakt::OscSP)
+        {
+            g.setColour (activeOscTab == 1 ? kCyan.withAlpha (0.82f) : juce::Colours::white.withAlpha (0.42f));
+            g.setFont (juce::Font (juce::FontOptions (10.5f * s)));
+            const juce::String cap = (activeOscTab == 1)
+                ? (cachedWtName.isNotEmpty() ? cachedWtName : juce::String ("DROP WAV / AIFF"))
+                : (activeOscTab == 0 ? juce::String ("WAVEFORM") : juce::String ("FASE 2"));
+            g.drawText (cap, S (22), S (204), S (294), S (14), juce::Justification::centred);
+        }
     }
     else if (currentPage == 1)
     {
-        g.setColour (lineColour);
-        g.drawVerticalLine (S (500), (float) S (kTop + 10), (float) S (kDesignH - 20));
-        g.drawHorizontalLine (S (kTop + 8 + kLfoBlockH - 14), (float) S (20), (float) S (kDesignW - 20));
+        g.setColour (juce::Colours::white.withAlpha (0.10f));
+        g.drawVerticalLine (S (500), (float) S (kSubTop + 10), (float) S (548));
+        g.drawHorizontalLine (S (kLfoTop + 6 + kLfoBlockH - 12), (float) S (20), (float) S (kDesignW - 20));
     }
+
+    g.setColour (juce::Colour (0xff080a10));
+    g.fillRect (0, S (554), getWidth(), getHeight() - S (554));
+    g.setColour (juce::Colour (0xff274770).withAlpha (0.75f));
+    g.drawHorizontalLine (S (554), 0.0f, (float) getWidth());
 }
 
 void MiSinteEditor::paintOverChildren (juce::Graphics& g)
@@ -628,11 +1823,11 @@ void MiSinteEditor::paintOverChildren (juce::Graphics& g)
         if (! k.slider.isVisible() || k.slider.isEnabled())
             return;
 
-        const auto area = k.slider.getBounds().toFloat().withTrimmedBottom (18.0f * s);
+        const auto area = k.slider.getBounds().toFloat().withTrimmedBottom (16.0f * s);
         const auto c = area.getCentre();
         const float r = juce::jmin (area.getWidth(), area.getHeight()) * 0.2f;
 
-        g.setColour (juce::Colours::white.withAlpha (0.5f));
+        g.setColour (juce::Colours::white.withAlpha (0.50f));
         g.drawEllipse (c.x - r * 1.5f, c.y - r * 1.5f, r * 3.0f, r * 3.0f, 1.2f);
         g.drawLine (c.x - r * 0.7f, c.y - r * 0.7f, c.x + r * 0.7f, c.y + r * 0.7f, 1.6f);
         g.drawLine (c.x - r * 0.7f, c.y + r * 0.7f, c.x + r * 0.7f, c.y - r * 0.7f, 1.6f);
@@ -642,6 +1837,8 @@ void MiSinteEditor::paintOverChildren (juce::Graphics& g)
     drawX (syncFreq);
     drawX (wtWarpAmt);
     drawX (harmTilt);
+    drawX (noiseRate);
+    drawX (smpFormants);
 }
 
 void MiSinteEditor::resized()
@@ -649,68 +1846,195 @@ void MiSinteEditor::resized()
     const float s = (float) getWidth() / (float) kDesignW;
     auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
 
-    pageOscBtn.setBounds (S (297), S (13), S (79), S (26));
-    pageLfoBtn.setBounds (S (382), S (13), S (80), S (26));
-    pageFxBtn.setBounds (S (467), S (13), S (90), S (26));
+    layerABtn.setBounds     (S (60),  S (7),  S (28), S (22));
+    layerBBtn.setBounds     (S (92),  S (7),  S (28), S (22));
+    saveBtn.setBounds       (S (146), S (4),  S (48), S (16));
+    initBtn.setBounds       (S (198), S (4),  S (48), S (16));
+    undoBtn.setBounds       (S (146), S (21), S (48), S (16));
+    redoBtn.setBounds       (S (198), S (21), S (48), S (16));
+    prevPresetBtn.setBounds (S (492), S (9),  S (22), S (20));
+    nextPresetBtn.setBounds (S (516), S (9),  S (22), S (20));
+    settingsBtn.setBounds   (S (944), S (8),  S (44), S (22));
 
-    oscVaBtn.setBounds (S (44), S (95), S (44), S (22));
-    oscWtBtn.setBounds (S (92), S (95), S (44), S (22));
+    pageOscBtn.setBounds    (S (200), S (44), S (68), S (24));
+    pageLfoBtn.setBounds    (S (274), S (44), S (68), S (24));
+    pageFxBtn.setBounds     (S (348), S (44), S (82), S (24));
+    pageMsegBtn.setBounds   (S (436), S (44), S (76), S (24));
+    pageMatrixBtn.setBounds (S (518), S (44), S (78), S (24));
+    pageArpBtn.setBounds    (S (602), S (44), S (68), S (24));
+    outputVolSlider.setBounds (S (816), S (42), S (168), S (18));
 
-    waveDisplay.setBounds (S (44), S (127), S (228), S (83));
-    oscVolLabel.setBounds (S (44), S (232), S (30), S (17));
+    oscLedBtn[0].setBounds (S (18),  S (90), S (12), S (18));
+    oscVaBtn.setBounds     (S (30),  S (89), S (31), S (20));
+    oscLedBtn[1].setBounds (S (63),  S (90), S (12), S (18));
+    oscWtBtn.setBounds     (S (75),  S (89), S (31), S (20));
+    oscLedBtn[2].setBounds (S (108), S (90), S (12), S (18));
+    oscFmBtn.setBounds     (S (120), S (89), S (31), S (20));
+    oscLedBtn[3].setBounds (S (153), S (90), S (12), S (18));
+    oscGraBtn.setBounds    (S (165), S (89), S (37), S (20));
+    oscLedBtn[4].setBounds (S (204), S (90), S (12), S (18));
+    oscSpBtn.setBounds     (S (216), S (89), S (31), S (20));
+    oscNsBtn.setBounds     (S (252), S (89), S (66), S (20));
+
+    // Sub-conmutador N/S
+    nsNoiseLedBtn.setBounds (S (28),  S (115), S (14), S (18));
+    nsNoiseBtn.setBounds    (S (44),  S (114), S (92), S (20));
+    nsSmpLedBtn.setBounds   (S (168), S (115), S (14), S (18));
+    nsSmpBtn.setBounds      (S (184), S (114), S (104), S (20));
+
+    // Controles Noise (3x2 tipos + 4 knobs)
+    for (int i = 0; i < 6; ++i)
+    {
+        const int col = i % 3;
+        const int row = i / 3;
+        noiseTypeBtn[i].setBounds (S (22 + col * 100), S (142 + row * 24), S (94), S (20));
+    }
+    placeKnob (noiseLp,    22,  238, 70, 88, s);
+    placeKnob (noiseHp,    96,  238, 70, 88, s);
+    placeKnob (noiseWidth, 170, 238, 70, 88, s);
+    placeKnob (noiseRate,  244, 238, 70, 88, s);
+
+    // Visor gigante de Sampler + controles de WARP en GLOBAL SAMPLER
+    samplerDisplay.setBounds (S (20),  S (140), S (298), S (192));
+    smpWarpBtn.setBounds     (S (352), S (232), S (78),  S (24));
+    smpWarpModeBox.setBounds (S (438), S (232), S (124), S (24));
+    smpSyncBtn.setBounds     (S (570), S (232), S (116), S (24));
+    placeKnob (smpFormants, 352, 268, 78, 84, s);
+    smpWarpInfoLabel.setFont (juce::Font (juce::FontOptions (11.0f * s)));
+    smpWarpInfoLabel.setBounds (S (442), S (272), S (250), S (92));
+
+    // Motor FM
+    fmAlgoPanel.setBounds      (S (18),  S (114), S (304), S (226));
+    fmSubOpsBtn.setBounds      (S (524), S (87),  S (86),  S (18));
+    fmSubTuneBtn.setBounds     (S (614), S (87),  S (86),  S (18));
+    fmOperatorsPanel.setBounds (S (342), S (108), S (360), S (262));
+
+    // Motor GRANULAR (visor grande + selectores a la izquierda, knobs en el panel GRAIN ENGINE)
+    granDisplay.setBounds   (S (20),  S (112), S (298), S (126));
+
+    granShapeCap.setBounds  (S (20),  S (240), S (84),  S (10));
+    granModeCap.setBounds   (S (108), S (240), S (100), S (10));
+    granLinkCap.setBounds   (S (212), S (240), S (106), S (10));
+    granShapeBox.setBounds  (S (20),  S (251), S (84),  S (20));
+    granModeBox.setBounds   (S (108), S (251), S (100), S (20));
+    granLinkBox.setBounds   (S (212), S (251), S (106), S (20));
+
+    granQuantCap.setBounds  (S (20),  S (275), S (112), S (10));
+    granDivCap.setBounds    (S (136), S (275), S (62),  S (10));
+    granQuantBox.setBounds  (S (20),  S (286), S (112), S (20));
+    granDivBox.setBounds    (S (136), S (286), S (62),  S (20));
+    granSyncBtn.setBounds   (S (202), S (286), S (44),  S (20));
+    granKeyBtn.setBounds    (S (250), S (286), S (68),  S (20));
+
+    granLoadBtn.setBounds   (S (20),  S (312), S (52),  S (20));
+    granAutoBtn.setBounds   (S (76),  S (312), S (52),  S (20));
+    granInfoLabel.setBounds (S (136), S (312), S (182), S (20));
+
+    placeKnob (granPos,     340, 222, 70, 56, s);
+    placeKnob (granScan,    412, 222, 70, 56, s);
+    placeKnob (granSize,    484, 222, 70, 56, s);
+    placeKnob (granDens,    556, 222, 70, 56, s);
+    placeKnob (granJitter,  628, 222, 70, 56, s);
+    placeKnob (granSpray,   340, 298, 70, 56, s);
+    placeKnob (granPSpray,  412, 298, 70, 56, s);
+    placeKnob (granReverse, 484, 298, 70, 56, s);
+    placeKnob (granSpread,  556, 298, 70, 56, s);
+    placeKnob (granGain,    628, 298, 70, 56, s);
+
+    // Oscilador espectral: editor de espectro a la izquierda, controles en el panel derecho
+    spDisplay.setBounds    (S (20),  S (114), S (298), S (120));
+    spABtn.setBounds       (S (458), S (202), S (26),  S (20));
+    spBBtn.setBounds       (S (488), S (202), S (26),  S (20));
+    spPresetBox.setBounds  (S (518), S (202), S (92),  S (20));
+    spRndBtn.setBounds     (S (614), S (202), S (36),  S (20));
+    spAudioBtn.setBounds   (S (654), S (202), S (50),  S (20));
+    placeKnob (spMorph,   342, 224, 66, 54, s);
+    placeKnob (spScan,    410, 224, 66, 54, s);
+    placeKnob (spTilt,    478, 224, 66, 54, s);
+    placeKnob (spFormPos, 546, 224, 66, 54, s);
+    placeKnob (spFormAmt, 614, 224, 66, 54, s);
+    placeKnob (spComb,    342, 298, 66, 54, s);
+    placeKnob (spBlur,    410, 298, 66, 54, s);
+    placeKnob (spShift,   478, 298, 66, 54, s);
+    placeKnob (spPhase,   546, 298, 66, 54, s);
+
+    waveDisplay.setBounds (S (22), S (116), S (294), S (86));
     oscVolLabel.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
-    oscVolSlider.setBounds (S (77), S (232), S (195), S (17));
 
-    // Controles VA
-    placeKnob (pulseWidth, 45,  kMidY, kKnobW, kDialH, s);
-    placeKnob (syncFreq,   129, kMidY, kKnobW, kDialH, s);
-    syncBtn.setBounds  (S (217), S (279), S (57), S (25));
-    resetBtn.setBounds (S (217), S (313), S (57), S (25));
+    placeKnob (pulseWidth, 38,  kMidY, 78, 92, s);
+    placeKnob (syncFreq,   126, kMidY, 78, 92, s);
+    syncBtn.setBounds (S (222), S (272), S (66), S (22));
 
-    // Controles WT (ocupan el mismo hueco cuando seleccionas WT)
-    placeKnob (wtPos,     45,  kMidY, kKnobW, kDialH, s);
-    placeKnob (wtWarpAmt, 129, kMidY, kKnobW, kDialH, s);
-    wtWarpBox.setBounds (S (213), S (252), S (68), S (24));
-    wtHqBtn.setBounds   (S (217), S (282), S (57), S (24));
+    placeKnob (wtPos,     20,  kMidY, 68, 90, s);
+    placeKnob (wtInterp,  92,  kMidY, 68, 90, s);
+    placeKnob (wtWarpAmt, 164, kMidY, 68, 90, s);
+    wtWarpModeBtn.setBounds (S (242), S (250), S (68), S (17));
+    wtMorphBtn.setBounds    (S (242), S (273), S (68), S (17));
+    wtOneShotBtn.setBounds  (S (242), S (296), S (68), S (17));
+    wtHqBtn.setBounds       (S (242), S (319), S (68), S (17));
 
-    placeKnob (octave, 304, kTuningY, kKnobW, kDialH, s);
-    placeKnob (semi,   384, kTuningY, kKnobW, kDialH, s);
-    placeKnob (fine,   464, kTuningY, kKnobW, kDialH, s);
-    placeKnob (glide,  544, kTuningY, kKnobW, kDialH, s);
-    placeKnob (drift,  624, kTuningY, kKnobW, kDialH, s);
+    // Tuning: OCT, SEMI, FINE, DRIFT, GLIDE (y START para Sampler)
+    placeKnob (octave,   344, 100, 70, 72, s);
+    placeKnob (semi,     416, 100, 70, 72, s);
+    placeKnob (fine,     488, 100, 70, 72, s);
+    placeKnob (drift,    560, 100, 70, 72, s);
+    placeKnob (glide,    632, 100, 70, 72, s);
+    placeKnob (smpStart, 560, 100, 70, 72, s);
 
-    unisonModeBox.setBounds (S (413), S (224), S (130), S (24));
-    captureBtn.setBounds (S (549), S (224), S (70), S (24));
-    loadChordBtn.setBounds (S (623), S (224), S (46), S (24));
-    chordLabel.setBounds (S (673), S (224), S (66), S (24));
-    chordLabel.setFont (juce::Font (juce::FontOptions (12.0f * s)));
-    placeKnob (unisonVoices, 349, kMidY, kKnobW, kDialH, s);
-    placeKnob (unisonDetune, 429, kMidY, kKnobW, kDialH, s);
-    placeKnob (unisonSpread, 509, kMidY, kKnobW, kDialH, s);
-    placeKnob (harmTilt,     589, kMidY, kKnobW, kDialH, s);
+    unisonModeBox.setBounds (S (416), S (204), S (118), S (22));
+    captureBtn.setBounds    (S (538), S (204), S (66),  S (22));
+    loadChordBtn.setBounds  (S (608), S (204), S (44),  S (22));
+    chordLabel.setBounds    (S (655), S (204), S (48),  S (22));
+    chordLabel.setFont (juce::Font (juce::FontOptions (11.5f * s)));
+    placeKnob (unisonVoices, 352, kMidY, kKnobW, kDialH, s);
+    placeKnob (unisonDetune, 440, kMidY, kKnobW, kDialH, s);
+    placeKnob (unisonSpread, 528, kMidY, kKnobW, kDialH, s);
+    placeKnob (harmTilt,     616, kMidY, kKnobW, kDialH, s);
 
-    filterBox.setBounds (S (784), S (91), S (129), S (24));
-    filterDisplay.setBounds (S (744), S (127), S (228), S (83));
+    filterBox.setBounds     (S (784), S (88),  S (126), S (22));
+    filterDisplay.setBounds (S (728), S (116), S (248), S (86));
+    // FILTER: disposición y proporciones tomadas de FILTER Definitivo.
+    // Los valores numéricos se muestran debajo de cada knob, como en la referencia.
+    auto placeFilterKnob = [&] (Knob& k, int x, int labelY, int w, int dialH)
+    {
+        scaleLabel (k.label, s);
+        k.label.setJustificationType (juce::Justification::centred);
+        k.label.setBounds (S (x), S (labelY), S (w), S (18));
+        k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, S (w - 6), S (16));
+        k.slider.setBounds (S (x), S (labelY + 18), S (w), S (dialH));
+    };
 
-    placeKnob (cutoff, 733, kMidY, kKnobW, kDialH, s);
-    placeKnob (reso,   813, kMidY, kKnobW, kDialH, s);
-    placeKnob (envAmt, 893, kMidY, kKnobW, kDialH, s);
+    // Fila superior: KEY TRACK y DRIVE, simétricos y centrados.
+    placeFilterKnob (keyTrack,    776, 204, 76, 62);
+    placeFilterKnob (filterDrive, 852, 204, 76, 62);
 
-    placeKnob (attack,  12,  kBottomY, kKnobW, kDialH, s);
-    placeKnob (decay,   92,  kBottomY, kKnobW, kDialH, s);
-    placeKnob (sustain, 172, kBottomY, kKnobW, kDialH, s);
-    placeKnob (release, 252, kBottomY, kKnobW, kDialH, s);
+    // Fila inferior: CUTOFF, RESO y ENV AMT, con knobs de mayor tamaño.
+    // Se baja ligeramente para dejar espacio a los valores de la fila superior.
+    placeFilterKnob (cutoff, 716, 286, 88, 76);
+    placeFilterKnob (reso,   808, 286, 88, 76);
+    placeFilterKnob (envAmt, 900, 286, 88, 76);
 
-    placeKnob (volume, 447, kBottomY, kKnobW, kDialH, s);
+    placeKnob (attack,  20,  kBottomY, 72, 92, s);
+    placeKnob (decay,   96,  kBottomY, 72, 92, s);
+    placeKnob (sustain, 172, kBottomY, 72, 92, s);
+    placeKnob (release, 248, kBottomY, 72, 92, s);
 
-    placeKnob (fAttack,  657, kBottomY, kKnobW, kDialH, s);
-    placeKnob (fDecay,   737, kBottomY, kKnobW, kDialH, s);
-    placeKnob (fSustain, 817, kBottomY, kKnobW, kDialH, s);
-    placeKnob (fRelease, 897, kBottomY, kKnobW, kDialH, s);
+    polyLabel.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
+    polyLabel.setBounds   (S (390), S (430), S (110), S (18));
+    polyBox.setBounds     (S (390), S (452), S (110), S (24));
+    softClipBtn.setBounds (S (524), S (454), S (100), S (22));
+
+    placeKnob (fAttack,  680, kBottomY, 72, 92, s);
+    placeKnob (fDecay,   756, kBottomY, 72, 92, s);
+    placeKnob (fSustain, 832, kBottomY, 72, 92, s);
+    placeKnob (fRelease, 908, kBottomY, 72, 92, s);
 
     for (int i = 0; i < kNumLfos; ++i)
         layoutLfo (lfoUI[i], i, s);
 
-    effectsPage.setBounds (0, S (kTop), S (kDesignW), S (EffectsPage::kDesignH));
-}
+    effectsPage.setBounds (0, S (kSubTop), S (1000), S (EffectsPage::kDesignH));
+    placeholderLabel.setBounds (0, S (kSubTop), getWidth(), S (EffectsPage::kDesignH));
+    keyboardBar.setBounds (0, S (556), getWidth(), getHeight() - S (556));
 
+    updateOscVisibility();
+}

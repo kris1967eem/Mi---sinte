@@ -1,174 +1,214 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "ParamLayout.h"
 #include "SynthVoice.h"
-#include "Wavetable/WTDefault.h"
-#include "DelayParameters.h"
+#include "Wavetable/WTLoader.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 
 static constexpr int kNumVoices = 16;
 
 MiSinteProcessor::MiSinteProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
-      apvts (*this, nullptr, "STATE", createLayout())
+      apvts (*this, &undoManager, "STATE", createLayout())
 {
-    // 1. Cargar la wavetable por defecto
-    defaultWavetable = wavetable::createDefaultWavetable();
+    // Los osciladores Wavetable y Granular arrancan vacios (nullptr), listos para cargar archivos
 
-    // 2. Inicializar las tablas de los LFOs (a cero para evitar basura)
-    for (auto& t : lfoTables) t.store(0.0f);
+    for (auto& t : lfoTables) t.store (0.0f);
     for (int i = 0; i < kNumLfos; ++i) {
         lfoWaveName[i] = "";
         lfoWaveLoaded[i] = false;
     }
 
-    // 3. Configurar la voz
     VoiceParams vp;
-    vp.wave       = apvts.getRawParameterValue ("wave");
-    vp.attack     = apvts.getRawParameterValue ("attack");
-    vp.decay      = apvts.getRawParameterValue ("decay");
-    vp.sustain    = apvts.getRawParameterValue ("sustain");
-    vp.release    = apvts.getRawParameterValue ("release");
-    vp.filterType = apvts.getRawParameterValue ("ftype");
-    vp.cutoff     = apvts.getRawParameterValue ("cutoff");
-    vp.resonance  = apvts.getRawParameterValue ("resonance");
-    vp.envAmount  = apvts.getRawParameterValue ("envamt");
-    vp.fAttack    = apvts.getRawParameterValue ("fattack");
-    vp.fDecay     = apvts.getRawParameterValue ("fdecay");
-    vp.fSustain   = apvts.getRawParameterValue ("fsustain");
-    vp.fRelease   = apvts.getRawParameterValue ("frelease");
-    vp.unison     = apvts.getRawParameterValue ("unison");
-    vp.unisonMode = apvts.getRawParameterValue ("umode");
-    vp.detune     = apvts.getRawParameterValue ("udetune");
-    vp.stereo     = apvts.getRawParameterValue ("ustereo");
-    vp.drift      = apvts.getRawParameterValue ("drift");
-    vp.glide      = apvts.getRawParameterValue ("glide");
-    vp.lastNote   = &lastNote;
 
-    vp.octave = apvts.getRawParameterValue("octave");
-    vp.semi = apvts.getRawParameterValue("semi");
-    vp.fine = apvts.getRawParameterValue("fine");
-    vp.pw = apvts.getRawParameterValue("pw");
-    vp.sync = apvts.getRawParameterValue("oscsync");
-    vp.syncFreq = apvts.getRawParameterValue("syncfreq");
-    vp.reset = apvts.getRawParameterValue("oscreset");
-    vp.oscVol = apvts.getRawParameterValue("volume"); 
-    vp.tilt = apvts.getRawParameterValue("uharm");
-    
-    // Wavetable params
-    vp.oscType       = apvts.getRawParameterValue ("oscType");
-    vp.wtPos         = apvts.getRawParameterValue ("wtPos");
-    vp.wtWarpMode    = apvts.getRawParameterValue ("wtWarpMode");
-    vp.wtWarpAmt     = apvts.getRawParameterValue ("wtWarpAmt");
-    vp.wtHighQuality = apvts.getRawParameterValue ("wtHighQuality");
-    vp.wavetableData = defaultWavetable;
+    for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+    {
+        for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
+        {
+            const auto p = diffrakt::unitPrefix (layer, osc);
+            auto& u = vp.units[layer][osc];
 
-    // BPM y LFOs
-    vp.bpm = apvts.getRawParameterValue("bpm");
-    for (int l = 0; l < kNumLfos; ++l) {
-        juce::String n(l+1);
-        vp.lfoWave[l] = apvts.getRawParameterValue("lfo" + n + "wave");
-        vp.lfoRate[l] = apvts.getRawParameterValue("lfo" + n + "rate");
-        vp.lfoSync[l] = apvts.getRawParameterValue("lfo" + n + "sync");
-        vp.lfoAmt[l] = apvts.getRawParameterValue("lfo" + n + "amt");
-        vp.lfoDest[l] = apvts.getRawParameterValue("lfo" + n + "dest");
-        vp.lfoRetrig[l] = apvts.getRawParameterValue("lfo" + n + "retrig");
-        vp.lfoFade[l] = apvts.getRawParameterValue("lfo" + n + "fade");
-        vp.lfoPhaseStart[l] = apvts.getRawParameterValue("lfo" + n + "phase");
-        vp.lfoPoly[l] = apvts.getRawParameterValue("lfo" + n + "poly");
-        vp.lfoTable[l] = &lfoTables[l * kLfoTableSize]; // Asignar tabla de LFO
+            u.on       = apvts.getRawParameterValue (p + "on");
+            u.vol      = apvts.getRawParameterValue (p + "vol");
+            u.reset    = apvts.getRawParameterValue (p + "reset");
+            u.octave   = apvts.getRawParameterValue (p + "oct");
+            u.semi     = apvts.getRawParameterValue (p + "semi");
+            u.fine     = apvts.getRawParameterValue (p + "fine");
+            u.drift    = apvts.getRawParameterValue (p + "drift");
+            u.glide    = apvts.getRawParameterValue (p + "glide");
+
+            u.unison     = apvts.getRawParameterValue (p + "unison");
+            u.unisonMode = apvts.getRawParameterValue (p + "umode");
+            u.detune     = apvts.getRawParameterValue (p + "udetune");
+            u.stereo     = apvts.getRawParameterValue (p + "ustereo");
+            u.tilt       = apvts.getRawParameterValue (p + "uharm");
+
+            u.filterType = apvts.getRawParameterValue (p + "ftype");
+            u.cutoff     = apvts.getRawParameterValue (p + "cutoff");
+            u.resonance  = apvts.getRawParameterValue (p + "resonance");
+            u.envAmount  = apvts.getRawParameterValue (p + "envamt");
+            u.keyTrack   = apvts.getRawParameterValue (p + "keytrack");
+            u.filterDrive= apvts.getRawParameterValue (p + "drive");
+
+            u.attack   = apvts.getRawParameterValue (p + "attack");
+            u.decay    = apvts.getRawParameterValue (p + "decay");
+            u.sustain  = apvts.getRawParameterValue (p + "sustain");
+            u.release  = apvts.getRawParameterValue (p + "release");
+
+            u.fAttack  = apvts.getRawParameterValue (p + "fattack");
+            u.fDecay   = apvts.getRawParameterValue (p + "fdecay");
+            u.fSustain = apvts.getRawParameterValue (p + "fsustain");
+            u.fRelease = apvts.getRawParameterValue (p + "frelease");
+
+            if (osc == diffrakt::OscVA)
+            {
+                u.wave     = apvts.getRawParameterValue (p + "wave");
+                u.pw       = apvts.getRawParameterValue (p + "pw");
+                u.sync     = apvts.getRawParameterValue (p + "oscsync");
+                u.syncFreq = apvts.getRawParameterValue (p + "syncfreq");
+            }
+            else if (osc == diffrakt::OscWT)
+            {
+                u.wtPos         = apvts.getRawParameterValue (p + "wtPos");
+                u.wtInterp      = apvts.getRawParameterValue (p + "wtInterp");
+                u.wtMorphMode   = apvts.getRawParameterValue (p + "wtMorphMode");
+                u.wtOneShot     = apvts.getRawParameterValue (p + "wtOneShot");
+                u.wtWarpMode    = apvts.getRawParameterValue (p + "wtWarpMode");
+                u.wtWarpAmt     = apvts.getRawParameterValue (p + "wtWarpAmt");
+                u.wtHighQuality = apvts.getRawParameterValue (p + "wtHighQuality");
+                u.wavetableData = layerWavetables[(size_t) layer];
+                u.dispWt        = &wtDisplays[(size_t) layer];
+            }
+            else if (osc == diffrakt::OscFM)
+            {
+                u.fm.bind (apvts, p);
+            }
+            else if (osc == diffrakt::OscGRA)
+            {
+                u.gra.bind (apvts, p);
+                u.granData = granularData[(size_t) layer];
+                u.dispGra  = &granDisplays[(size_t) layer];
+                u.infoGra  = &granInfo[(size_t) layer];
+            }
+            else if (osc == diffrakt::OscSP)
+            {
+                u.sp.bind (apvts, p);
+                u.spStore = &spectra[(size_t) layer];
+            }
+
+            u.dispFilter = &filterDisplays[(size_t) layer][(size_t) osc];
+        }
     }
-    
-    vp.dispCutoff  = &filterDisplay.cutoff;
-    vp.dispReso    = &filterDisplay.reso;
-    vp.dispWrites  = &filterDisplay.writes;
+
+    noiseParams.on         = apvts.getRawParameterValue ("noise_on");
+    noiseParams.vol        = apvts.getRawParameterValue ("noise_vol");
+    noiseParams.type       = apvts.getRawParameterValue ("noise_type");
+    noiseParams.lp         = apvts.getRawParameterValue ("noise_lp");
+    noiseParams.hp         = apvts.getRawParameterValue ("noise_hp");
+    noiseParams.width      = apvts.getRawParameterValue ("noise_width");
+    noiseParams.rate       = apvts.getRawParameterValue ("noise_rate");
+    noiseParams.ftype      = apvts.getRawParameterValue ("noise_ftype");
+    noiseParams.cutoff     = apvts.getRawParameterValue ("noise_cutoff");
+    noiseParams.resonance  = apvts.getRawParameterValue ("noise_resonance");
+    noiseParams.envamt     = apvts.getRawParameterValue ("noise_envamt");
+    noiseParams.keytrack   = apvts.getRawParameterValue ("noise_keytrack");
+    noiseParams.drive      = apvts.getRawParameterValue ("noise_drive");
+    noiseParams.attack     = apvts.getRawParameterValue ("noise_attack");
+    noiseParams.decay      = apvts.getRawParameterValue ("noise_decay");
+    noiseParams.sustain    = apvts.getRawParameterValue ("noise_sustain");
+    noiseParams.release    = apvts.getRawParameterValue ("noise_release");
+    noiseParams.fattack    = apvts.getRawParameterValue ("noise_fattack");
+    noiseParams.fdecay     = apvts.getRawParameterValue ("noise_fdecay");
+    noiseParams.fsustain   = apvts.getRawParameterValue ("noise_fsustain");
+    noiseParams.frelease   = apvts.getRawParameterValue ("noise_frelease");
+    noiseParams.dispFilter = &noiseFilterDisplay;
+
+    vp.sampler.on             = apvts.getRawParameterValue ("smp_on");
+    vp.sampler.vol            = apvts.getRawParameterValue ("smp_vol");
+    vp.sampler.oct            = apvts.getRawParameterValue ("smp_oct");
+    vp.sampler.semi           = apvts.getRawParameterValue ("smp_semi");
+    vp.sampler.fine           = apvts.getRawParameterValue ("smp_fine");
+    vp.sampler.start          = apvts.getRawParameterValue ("smp_start");
+    vp.sampler.loopStart      = apvts.getRawParameterValue ("smp_lstart");
+    vp.sampler.loopEnd        = apvts.getRawParameterValue ("smp_lend");
+    vp.sampler.dirMode        = apvts.getRawParameterValue ("smp_dir");
+    vp.sampler.loopOn         = apvts.getRawParameterValue ("smp_loop");
+    vp.sampler.oneShot        = apvts.getRawParameterValue ("smp_oneshot");
+    vp.sampler.warpOn         = apvts.getRawParameterValue ("smp_warp");
+    vp.sampler.warpMode       = apvts.getRawParameterValue ("smp_wmode");
+    vp.sampler.formants       = apvts.getRawParameterValue ("smp_formants");
+    vp.sampler.bpmSync        = apvts.getRawParameterValue ("smp_sync");
+    vp.sampler.hostBpm        = &hostBpm;
+    vp.sampler.ftype          = apvts.getRawParameterValue ("smp_ftype");
+    vp.sampler.cutoff         = apvts.getRawParameterValue ("smp_cutoff");
+    vp.sampler.resonance      = apvts.getRawParameterValue ("smp_resonance");
+    vp.sampler.envamt         = apvts.getRawParameterValue ("smp_envamt");
+    vp.sampler.keytrack       = apvts.getRawParameterValue ("smp_keytrack");
+    vp.sampler.drive          = apvts.getRawParameterValue ("smp_drive");
+    vp.sampler.attack         = apvts.getRawParameterValue ("smp_attack");
+    vp.sampler.decay          = apvts.getRawParameterValue ("smp_decay");
+    vp.sampler.sustain        = apvts.getRawParameterValue ("smp_sustain");
+    vp.sampler.release        = apvts.getRawParameterValue ("smp_release");
+    vp.sampler.fattack        = apvts.getRawParameterValue ("smp_fattack");
+    vp.sampler.fdecay         = apvts.getRawParameterValue ("smp_fdecay");
+    vp.sampler.fsustain       = apvts.getRawParameterValue ("smp_fsustain");
+    vp.sampler.frelease       = apvts.getRawParameterValue ("smp_frelease");
+    vp.sampler.data           = samplerData;
+    vp.sampler.dispPlayhead01 = &samplerPlayhead01;
+    vp.sampler.dispFilter     = &samplerFilterDisplay;
+
+    vp.bpm = &hostBpm;
+    vp.pbRange = apvts.getRawParameterValue ("pbRange");
+    vp.lastNote = &lastNote;
     vp.noteCounter = &noteCounter;
+
+    for (int l = 0; l < kNumLfos; ++l) {
+        juce::String n (l + 1);
+        vp.lfoWave[l]       = apvts.getRawParameterValue ("lfo" + n + "wave");
+        vp.lfoRate[l]       = apvts.getRawParameterValue ("lfo" + n + "rate");
+        vp.lfoSync[l]       = apvts.getRawParameterValue ("lfo" + n + "sync");
+        vp.lfoAmt[l]        = apvts.getRawParameterValue ("lfo" + n + "amt");
+        vp.lfoDest[l]       = apvts.getRawParameterValue ("lfo" + n + "dest");
+        vp.lfoRetrig[l]     = apvts.getRawParameterValue ("lfo" + n + "retrig");
+        vp.lfoFade[l]       = apvts.getRawParameterValue ("lfo" + n + "fade");
+        vp.lfoPhaseStart[l] = apvts.getRawParameterValue ("lfo" + n + "phase");
+        vp.lfoPoly[l]       = apvts.getRawParameterValue ("lfo" + n + "poly");
+        vp.lfoTable[l]      = &lfoTables[l * kLfoTableSize];
+    }
 
     vp.chordIntervals = userChord.intervalsData();
     vp.chordCount     = userChord.countPtr();
     vp.globalLfo      = &globalLfo;
 
+    globalLfo.setParams (vp);
+    effectChain.setLastNotePtr (&lastNote);
+
     for (int i = 0; i < kNumVoices; ++i)
         synth.addVoice (new SynthVoice (vp));
 
     synth.addSound (new SynthSound());
+    undoManager.clearUndoHistory();
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout MiSinteProcessor::createLayout()
 {
-    using namespace juce;
-    AudioProcessorValueTreeState::ParameterLayout layout;
-
-    auto timeRange = [] (float maxSeconds) { return NormalisableRange<float> (0.001f, maxSeconds, 0.0f, 0.3f); };
-
-    // 1. Controles básicos del oscilador
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "volume", 1 }, "Volumen", NormalisableRange<float> (0.0f, 1.0f), 0.7f));
-    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "wave", 1 }, "Onda", StringArray { "Seno", "Triangulo", "Sierra", "Cuadrada" }, 2));
-    layout.add (std::make_unique<AudioParameterInt> (ParameterID { "octave", 1 }, "Octava", -4, 4, 0));
-    layout.add (std::make_unique<AudioParameterInt> (ParameterID { "semi", 1 }, "Semitono", -12, 12, 0));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "fine", 1 }, "Fine", NormalisableRange<float> (-100.0f, 100.0f, 1.0f), 0.0f));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "pw", 1 }, "PW", NormalisableRange<float> (0.05f, 0.95f), 0.5f));
-    layout.add (std::make_unique<AudioParameterBool> (ParameterID { "oscsync", 1 }, "Sync", false));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "syncfreq", 1 }, "Sync Freq", NormalisableRange<float> (0.0f, 36.0f, 1.0f), 0.0f));
-    layout.add (std::make_unique<AudioParameterBool> (ParameterID { "oscreset", 1 }, "Reset Fase", false));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "uharm", 1 }, "Tilt Armonico", NormalisableRange<float> (0.0f, 1.0f), 0.5f));
-
-    // 2. Parámetros NUEVOS del Wavetable
-    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "oscType", 1 }, "Oscilador", StringArray { "VA", "Wavetable" }, 0));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "wtPos", 1 }, "WT Position", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
-    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "wtWarpMode", 1 }, "WT Warp Mode", StringArray { "Off", "Bend+", "Bend-", "Sync", "Squeeze" }, 0));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "wtWarpAmt", 1 }, "WT Warp Amount", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
-    layout.add (std::make_unique<AudioParameterBool> (ParameterID { "wtHighQuality", 1 }, "WT High Quality", true));
-
-    // 3. Envolventes, Filtro y Unison
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "attack", 1 }, "Ataque", timeRange (10.0f), 0.01f));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "decay", 1 }, "Decay", timeRange (10.0f), 0.3f));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "sustain", 1 }, "Sustain", NormalisableRange<float> (0.0f, 1.0f), 0.7f));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "release", 1 }, "Release", timeRange (15.0f), 0.3f));
-    
-    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "ftype", 1 }, "Tipo filtro", StringArray { "LP", "HP", "BP", "Notch" }, 0));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "cutoff", 1 }, "Cutoff", NormalisableRange<float> (20.0f, 20000.0f, 0.0f, 0.3f), 20000.0f));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "resonance", 1 }, "Reso", NormalisableRange<float> (0.0f, 1.0f), 0.1f));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "envamt", 1 }, "Env Amt", NormalisableRange<float> (-1.0f, 1.0f), 0.0f));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "fattack", 1 }, "F Ataque", timeRange (10.0f), 0.01f));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "fdecay", 1 }, "F Decay", timeRange (10.0f), 0.3f));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "fsustain", 1 }, "F Sustain", NormalisableRange<float> (0.0f, 1.0f), 1.0f));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "frelease", 1 }, "F Release", timeRange (15.0f), 0.3f));
-    layout.add (std::make_unique<AudioParameterInt> (ParameterID { "unison", 1 }, "Voces", 1, 16, 1));
-    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "umode", 1 }, "Modo", StringArray { "Normal", "Octavas", "Quinta", "Mayor", "Menor", "Mayor 7", "Menor 7", "Sub", "Swarm", "Chord" }, 0));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "udetune", 1 }, "Detune", NormalisableRange<float> (0.0f, 1200.0f, 0.0f, 0.3f), 25.0f));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "ustereo", 1 }, "Stereo", NormalisableRange<float> (0.0f, 1.0f), 0.7f));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "drift", 1 }, "Drift", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "glide", 1 }, "Glide", NormalisableRange<float> (0.0f, 5.0f, 0.0f, 0.5f), 0.0f));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "bpm", 1 }, "BPM", NormalisableRange<float> (20.0f, 300.0f, 1.0f), 120.0f));
-
-    // 4. Parámetros de los LFOs
-    for (int i = 1; i <= kNumLfos; ++i) {
-        juce::String n(i);
-        layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "lfo" + n + "wave", 1 }, "LFO" + n + " Wave", StringArray { "Sin", "Tri", "Saw", "Sqr", "S&H", "Custom" }, 0));
-        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "lfo" + n + "rate", 1 }, "LFO" + n + " Rate", NormalisableRange<float> (0.01f, 20.0f, 0.0f, 0.3f), 2.0f));
-        layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "lfo" + n + "sync", 1 }, "LFO" + n + " Sync", StringArray { "Free", "1/1", "1/2", "1/4", "1/8", "1/16" }, 0));
-        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "lfo" + n + "amt", 1 }, "LFO" + n + " Amt", NormalisableRange<float> (-1.0f, 1.0f), 0.0f));
-        layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "lfo" + n + "dest", 1 }, "LFO" + n + " Dest", StringArray { "Off", "Pitch", "Cutoff", "Reso", "Volume", "Detune", "PW", "Sync", "Rate 1", "Rate 2", "Rate 3", "Rate 4" }, 0));
-        layout.add (std::make_unique<AudioParameterBool> (ParameterID { "lfo" + n + "retrig", 1 }, "LFO" + n + " Retrig", false));
-        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "lfo" + n + "fade", 1 }, "LFO" + n + " Fade", NormalisableRange<float> (0.0f, 5.0f, 0.0f, 0.5f), 0.0f));
-        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "lfo" + n + "phase", 1 }, "LFO" + n + " Phase", NormalisableRange<float> (0.0f, 360.0f, 1.0f), 0.0f));
-        layout.add (std::make_unique<AudioParameterBool> (ParameterID { "lfo" + n + "poly", 1 }, "LFO" + n + " Poly", false));
-    }
-    
-    // Registrar todos los parámetros que necesita el motor Delay.
-    // EffectChain/DelayEngine obtiene estos parámetros durante la construcción
-    // del procesador y los utiliza en prepareToPlay().
-    DelayParams::addDelayParameters (layout);
-
-    return layout;
+    return diffrakt_layout::createLayout();
 }
 
 void MiSinteProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     synth.setCurrentPlaybackSampleRate (sampleRate);
-    globalLfo.prepare(sampleRate);
+    noiseEngine.prepare (sampleRate);
+
+    for (auto& row : filterDisplays)
+        for (auto& d : row)
+            d.sampleRate.store ((float) sampleRate, std::memory_order_relaxed);
+    noiseFilterDisplay.sampleRate.store ((float) sampleRate, std::memory_order_relaxed);
+    samplerFilterDisplay.sampleRate.store ((float) sampleRate, std::memory_order_relaxed);
+
+    globalLfo.prepare (sampleRate);
     lastGain = apvts.getRawParameterValue ("volume")->load();
-    effectChain.prepare(sampleRate, samplesPerBlock);
+    effectChain.prepare (sampleRate, samplesPerBlock);
 }
 
 bool MiSinteProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -181,39 +221,129 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     juce::ScopedNoDenormals noDenormals;
     buffer.clear();
 
-    // Obtener el BPM del host si está disponible
-    float hostBpm = 120.0f;
+    if (pendingPbFlag.exchange (false, std::memory_order_acquire))
+    {
+        const int pbVal = juce::jlimit (0, 16383, juce::roundToInt (pendingPb01.load (std::memory_order_relaxed) * 16383.0f));
+        midi.addEvent (juce::MidiMessage::pitchWheel (1, pbVal), 0);
+        wheelPitch01.store ((float) pbVal / 16383.0f, std::memory_order_relaxed);
+    }
+    if (pendingMwFlag.exchange (false, std::memory_order_acquire))
+    {
+        const int mwVal = juce::jlimit (0, 127, juce::roundToInt (pendingMw01.load (std::memory_order_relaxed) * 127.0f));
+        midi.addEvent (juce::MidiMessage::controllerEvent (1, 1, mwVal), 0);
+        wheelMod01.store ((float) mwVal / 127.0f, std::memory_order_relaxed);
+    }
+
+    keyboardState.processNextMidiBuffer (midi, 0, buffer.getNumSamples(), true);
+
+    for (const auto metadata : midi)
+    {
+        const auto msg = metadata.getMessage();
+        if (msg.isNoteOn())
+            midiInPulse.fetch_add (1, std::memory_order_relaxed);
+        else if (msg.isPitchWheel())
+            wheelPitch01.store ((float) msg.getPitchWheelValue() / 16383.0f, std::memory_order_relaxed);
+        else if (msg.isControllerOfType (1))
+            wheelMod01.store ((float) msg.getControllerValue() / 127.0f, std::memory_order_relaxed);
+    }
+
+    float currentBpm = 120.0f;
     if (auto* hostPlayHead = getPlayHead()) {
         if (auto pos = hostPlayHead->getPosition()) {
             if (auto bpm = pos->getBpm()) {
-                hostBpm = static_cast<float> (*bpm);
-                if (auto* param = apvts.getParameter("bpm")) 
-                    param->setValueNotifyingHost(param->convertTo0to1(hostBpm));
+                currentBpm = juce::jlimit (20.0f, 300.0f, static_cast<float> (*bpm));
+            }
+        }
+    }
+    hostBpm.store (currentBpm, std::memory_order_relaxed);
+
+    const int polyIdx = juce::jlimit (0, 3, (int) apvts.getRawParameterValue ("polyphony")->load (std::memory_order_relaxed));
+    static constexpr int kPolyMap[4] = { 4, 8, 12, 16 };
+    const int maxPoly = kPolyMap[polyIdx];
+    int activeVoicesNow = 0;
+    for (int v = 0; v < synth.getNumVoices(); ++v)
+    {
+        auto* voice = synth.getVoice (v);
+        if (voice->isVoiceActive())
+        {
+            if (activeVoicesNow >= maxPoly)
+                voice->stopNote (0.0f, false);
+            else
+                ++activeVoicesNow;
+        }
+    }
+
+    int retrigSample = -1;
+    if (activeVoicesNow == 0) {
+        for (const auto metadata : midi) {
+            if (metadata.getMessage().isNoteOn()) {
+                retrigSample = metadata.samplePosition;
+                break;
             }
         }
     }
 
-    // Procesar el chord capture y los LFOs globales
-    chordCapture.process(midi, buffer.getNumSamples(), getSampleRate(), userChord);
-    globalLfo.renderBlock(buffer.getNumSamples(), 0); // TODO: Ajustar retrigger si es necesario
+    const bool noiseOn = (noiseParams.on != nullptr) && (noiseParams.on->load (std::memory_order_relaxed) > 0.5f);
+    noiseEngine.processMidi (midi, noiseOn);
 
-    // Renderizar las voces
+    chordCapture.process (midi, buffer.getNumSamples(), getSampleRate(), userChord);
+    globalLfo.renderBlock (buffer.getNumSamples(), retrigSample);
+
     synth.renderNextBlock (buffer, midi, 0, buffer.getNumSamples());
+    noiseEngine.process (buffer, noiseParams);
 
-    // Procesar la cadena de efectos
-    effectChain.process(buffer, hostBpm);
+    int activeAfter = 0;
+    for (int v = 0; v < synth.getNumVoices(); ++v)
+        if (synth.getVoice (v)->isVoiceActive())
+            ++activeAfter;
+    for (auto& d : wtDisplays)
+        d.activeVoices.store (activeAfter, std::memory_order_relaxed);
 
-    // Ganancia maestra
+    effectChain.process (buffer, static_cast<double> (currentBpm));
+
     const float gain = apvts.getRawParameterValue ("volume")->load();
     buffer.applyGainRamp (0, buffer.getNumSamples(), lastGain, gain);
     lastGain = gain;
+
+    const bool softClip = apvts.getRawParameterValue ("softClip")->load (std::memory_order_relaxed) > 0.5f;
+    float peak = 0.0f;
+    for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+    {
+        float* data = buffer.getWritePointer (ch);
+        for (int i = 0; i < buffer.getNumSamples(); ++i)
+        {
+            float s = data[i];
+            if (softClip && std::abs (s) > 0.85f)
+            {
+                s = std::tanh (s);
+                data[i] = s;
+            }
+            peak = juce::jmax (peak, std::abs (s));
+        }
+    }
+    outputPeak.store (peak, std::memory_order_relaxed);
 }
 
 juce::AudioProcessorEditor* MiSinteProcessor::createEditor() { return new MiSinteEditor (*this); }
 
 void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData) {
     auto state = apvts.copyState();
-    // Guardar la wavetable también si es necesario
+    // Mark the compact filter-choice layout so future sessions are not migrated twice.
+    state.setProperty ("filterSchemaVersion", 2, nullptr);
+
+    // Ruta del sample cargado en el oscilador granular de cada capa (vacia = sin sample)
+    for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+        state.setProperty ("granularPath" + juce::String (layer), granularPath[(size_t) layer], nullptr);
+
+    // Espectros A/B del oscilador espectral de cada capa
+    for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+    {
+        char hex[2 * spectral::kNumSlots * spectral::kSrcHarm + 1];
+        spectra[(size_t) layer].toHex (hex);
+        state.setProperty ("spectra" + juce::String (layer), juce::String (hex), nullptr);
+        state.setProperty ("spectralPath" + juce::String (layer), spectralPath[(size_t) layer], nullptr);
+    }
+
     std::unique_ptr<juce::XmlElement> xml (state.createXml());
     copyXmlToBinary (*xml, destData);
 }
@@ -221,12 +351,258 @@ void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData) {
 void MiSinteProcessor::setStateInformation (const void* data, int size) {
     std::unique_ptr<juce::XmlElement> xml (getXmlFromBinary (data, size));
     if (xml != nullptr && xml->hasTagName (apvts.state.getType()))
-        apvts.replaceState (juce::ValueTree::fromXml (*xml));
+    {
+        auto restored = juce::ValueTree::fromXml (*xml);
+
+        // Older builds exposed All-Pass / Dual Notch / Modal in the choice list.
+        // Translate their stored indices to the new compact list, preserving the
+        // remaining filters (notably Flanger, DJ Filter and Lo-Fi S&H).
+        if (! restored.hasProperty ("filterSchemaVersion"))
+        {
+            for (int i = 0; i < restored.getNumChildren(); ++i)
+            {
+                auto parameter = restored.getChild (i);
+                if (! parameter.hasProperty ("id") || ! parameter.hasProperty ("value"))
+                    continue;
+
+                const auto id = parameter.getProperty ("id").toString();
+                if (! id.endsWith ("ftype"))
+                    continue;
+
+                const int oldIndex = (int) parameter.getProperty ("value");
+                int newIndex = oldIndex;
+                switch (oldIndex)
+                {
+                    case 11: newIndex = 0;  break; // removed All-Pass -> LP12
+                    case 12: newIndex = 11; break; // Flanger
+                    case 13: newIndex = 12; break; // DJ Filter
+                    case 14: newIndex = 0;  break; // removed Dual Notch -> LP12
+                    case 15: newIndex = 0;  break; // removed Modal -> LP12
+                    case 16: newIndex = 13; break; // Lo-Fi S&H
+                    default: break;
+                }
+                parameter.setProperty ("value", newIndex, nullptr);
+            }
+            restored.setProperty ("filterSchemaVersion", 2, nullptr);
+        }
+
+        apvts.replaceState (restored);
+
+        // Espectros del oscilador espectral (si faltan, vuelven a los de fabrica)
+        for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+        {
+            const auto hex = restored.getProperty ("spectra" + juce::String (layer)).toString();
+            if (! spectra[(size_t) layer].fromHex (hex.toRawUTF8(), (int) hex.getNumBytesAsUTF8()))
+                spectra[(size_t) layer].reset();
+
+            // Audio analizado (si el archivo ya no existe, el espectro A vuelve a ser el dibujado)
+            spectra[(size_t) layer].clearFrames();
+            spectralPath[(size_t) layer].clear();
+            const auto audioPath = restored.getProperty ("spectralPath" + juce::String (layer)).toString();
+            if (audioPath.isNotEmpty())
+            {
+                const juce::File audioFile (audioPath);
+                if (audioFile.existsAsFile())
+                    loadSpectralFile (layer, audioFile, false);
+            }
+        }
+
+        // Recarga los samples del oscilador granular (si el archivo ya no existe se queda vacio)
+        for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+        {
+            const auto path = restored.getProperty ("granularPath" + juce::String (layer)).toString();
+            if (path.isNotEmpty())
+            {
+                const juce::File f (path);
+                if (f.existsAsFile())
+                    loadGranularFile (layer, f, false);
+            }
+        }
+    }
+}
+
+void MiSinteProcessor::initPatch()
+{
+    undoManager.beginNewTransaction ("Init Patch");
+    for (auto* p : getParameters())
+    {
+        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
+            rp->setValueNotifyingHost (rp->getDefaultValue());
+    }
+
+    const juce::ScopedLock sl (getCallbackLock());
+    for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+    {
+        layerWavetables[(size_t) layer] = nullptr;
+        granularData[(size_t) layer] = nullptr;
+        granularPath[(size_t) layer].clear();
+        granInfo[(size_t) layer].bpm.store (0.0f);
+        granInfo[(size_t) layer].beats.store (0);
+        spectra[(size_t) layer].reset();
+        spectra[(size_t) layer].clearFrames();
+        spectralPath[(size_t) layer].clear();
+
+        for (int i = 0; i < synth.getNumVoices(); ++i)
+        {
+            if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
+            {
+                voice->setWavetable (layer, nullptr);
+                voice->setGranularData (layer, nullptr);
+            }
+        }
+    }
+}
+
+bool MiSinteProcessor::loadWavetable (int layer, const juce::File& file)
+{
+    if (layer < 0 || layer >= diffrakt::kNumLayers)
+        return false;
+
+    wavetable::WavetableLoader loader;
+    auto loaded = loader.loadFromFile (file);
+    if (loaded == nullptr)
+        return false;
+
+    {
+        const juce::ScopedLock sl (getCallbackLock());
+        layerWavetables[(size_t) layer] = loaded;
+        for (int i = 0; i < synth.getNumVoices(); ++i)
+        {
+            if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
+                voice->setWavetable (layer, loaded);
+        }
+    }
+
+    const auto pId = diffrakt::unitPrefix (layer, diffrakt::OscWT) + "on";
+    if (auto* p = apvts.getParameter (pId))
+    {
+        p->beginChangeGesture();
+        p->setValueNotifyingHost (1.0f);
+        p->endChangeGesture();
+    }
+    return true;
+}
+
+juce::String MiSinteProcessor::getWavetableName (int layer) const
+{
+    const int l = juce::jlimit (0, diffrakt::kNumLayers - 1, layer);
+    const juce::ScopedLock sl (getCallbackLock());
+    return (layerWavetables[(size_t) l] != nullptr) ? layerWavetables[(size_t) l]->name : juce::String();
+}
+
+bool MiSinteProcessor::loadGranularFile (int layer, const juce::File& file, bool enableUnit)
+{
+    if (layer < 0 || layer >= diffrakt::kNumLayers)
+        return false;
+
+    // La carga, el calculo de picos y el analisis de tempo se hacen aqui, fuera del hilo de audio
+    SamplerLoader loader;
+    auto loaded = loader.loadFromFile (file);
+    if (loaded == nullptr)
+        return false;
+
+    const auto tempo = granular::analyzeTempo (*loaded);
+
+    {
+        const juce::ScopedLock sl (getCallbackLock());
+        granInfo[(size_t) layer].bpm.store ((float) tempo.bpm);
+        granInfo[(size_t) layer].beats.store (tempo.beats);
+        granularData[(size_t) layer] = loaded;
+        granularPath[(size_t) layer] = file.getFullPathName();
+        for (int i = 0; i < synth.getNumVoices(); ++i)
+        {
+            if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
+                voice->setGranularData (layer, loaded);
+        }
+    }
+
+    if (enableUnit)
+    {
+        const auto pId = diffrakt::unitPrefix (layer, diffrakt::OscGRA) + "on";
+        if (auto* p = apvts.getParameter (pId))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (1.0f);
+            p->endChangeGesture();
+        }
+    }
+    return true;
+}
+
+bool MiSinteProcessor::loadSpectralFile (int layer, const juce::File& file, bool enableUnit)
+{
+    if (layer < 0 || layer >= diffrakt::kNumLayers)
+        return false;
+
+    // Carga y analisis fuera del hilo de audio
+    SamplerLoader loader;
+    auto loaded = loader.loadFromFile (file);
+    if (loaded == nullptr)
+        return false;
+
+    std::vector<float> mono ((size_t) loaded->numSamples);
+    for (int i = 0; i < loaded->numSamples; ++i)
+        mono[(size_t) i] = (loaded->numChannels > 1) ? 0.5f * (loaded->ch0[(size_t) i] + loaded->ch1[(size_t) i])
+                                                     : loaded->ch0[(size_t) i];
+
+    std::vector<float> frames;
+    int numFrames = 0;
+    float rootHz = 0.0f;
+    if (! spectral::analyseAudio (mono.data(), (int) mono.size(), loaded->sampleRate, frames, numFrames, rootHz))
+        return false;
+
+    spectra[(size_t) layer].setFrames (frames.data(), numFrames, rootHz);
+    spectralPath[(size_t) layer] = file.getFullPathName();
+
+    const auto prefix = diffrakt::unitPrefix (layer, diffrakt::OscSP);
+    auto setOn = [this] (const juce::String& id)
+    {
+        if (auto* p = apvts.getParameter (id))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (1.0f);
+            p->endChangeGesture();
+        }
+    };
+
+    setOn (prefix + "sp_audio");
+    if (enableUnit)
+        setOn (prefix + "on");
+    return true;
+}
+
+bool MiSinteProcessor::loadSamplerFile (const juce::File& file)
+{
+    SamplerLoader loader;
+    auto loaded = loader.loadFromFile (file);
+    if (loaded == nullptr)
+        return false;
+
+    const auto tempo = granular::analyzeTempo (*loaded);
+    loaded->detectedBpm   = (float) tempo.bpm;
+    loaded->detectedBeats = tempo.beats;
+
+    {
+        const juce::ScopedLock sl (getCallbackLock());
+        samplerData = loaded;
+        for (int i = 0; i < synth.getNumVoices(); ++i)
+        {
+            if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
+                voice->setSamplerData (loaded);
+        }
+    }
+
+    if (auto* p = apvts.getParameter ("smp_on"))
+    {
+        p->beginChangeGesture();
+        p->setValueNotifyingHost (1.0f);
+        p->endChangeGesture();
+    }
+    return true;
 }
 
 bool MiSinteProcessor::loadChordFromMidi (const juce::File& file)
 {
-    // JUCE MidiFile lee desde un InputStream, no directamente desde juce::File.
     juce::FileInputStream inputStream (file);
     if (! inputStream.openedOk())
         return false;
@@ -235,7 +611,6 @@ bool MiSinteProcessor::loadChordFromMidi (const juce::File& file)
     if (! midiFile.readFrom (inputStream))
         return false;
 
-    // Recoger las notas MIDI sin duplicados para construir el acorde.
     juce::Array<int> notes;
     for (int trackIndex = 0; trackIndex < midiFile.getNumTracks(); ++trackIndex)
     {
@@ -253,35 +628,34 @@ bool MiSinteProcessor::loadChordFromMidi (const juce::File& file)
 
     if (notes.isEmpty())
         return false;
-    
-    userChord.setFromNotes(notes.getRawDataPointer(), notes.size());
+
+    userChord.setFromNotes (notes.getRawDataPointer(), notes.size());
     return true;
 }
 
 bool MiSinteProcessor::loadLfoWave (int index, const juce::File& file)
 {
     if (index < 0 || index >= kNumLfos) return false;
-    
+
     juce::AudioFormatManager formatManager;
     formatManager.registerBasicFormats();
     std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (file));
     if (reader == nullptr) return false;
 
-    // Leer 1 ciclo, simplificado
-    const int numSamples = juce::jmin((int)reader->lengthInSamples, kLfoTableSize);
-    juce::AudioBuffer<float> buffer(1, numSamples);
-    reader->read(&buffer, 0, numSamples, 0, true, false);
+    const int numSamples = juce::jmin ((int) reader->lengthInSamples, kLfoTableSize);
+    juce::AudioBuffer<float> buffer (1, numSamples);
+    reader->read (&buffer, 0, numSamples, 0, true, false);
 
     auto* dest = &lfoTables[index * kLfoTableSize];
-    const float* src = buffer.getReadPointer(0);
+    const float* src = buffer.getReadPointer (0);
     float peak = 0.0f;
-    for (int i = 0; i < numSamples; ++i) peak = juce::jmax(peak, std::abs(src[i]));
+    for (int i = 0; i < numSamples; ++i) peak = juce::jmax (peak, std::abs (src[i]));
     if (peak > 0.0001f) {
         for (int i = 0; i < kLfoTableSize; ++i) {
-            dest[i].store(src[i % numSamples] / peak);
+            dest[i].store (src[i % numSamples] / peak);
         }
     } else {
-        for (int i = 0; i < kLfoTableSize; ++i) dest[i].store(0.0f);
+        for (int i = 0; i < kLfoTableSize; ++i) dest[i].store (0.0f);
     }
 
     lfoWaveName[index] = file.getFileNameWithoutExtension();

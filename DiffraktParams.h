@@ -14,7 +14,7 @@ namespace diffrakt
         OscWT  = 1,
         OscFM  = 2,
         OscGRA = 3,
-        OscPM  = 4
+        OscSP  = 4   // espectral
     };
 
     inline juce::StringArray getFilterModeNames()
@@ -36,7 +36,7 @@ namespace diffrakt
             case OscWT:  oStr = "wt_";  break;
             case OscFM:  oStr = "fm_";  break;
             case OscGRA: oStr = "gra_"; break;
-            case OscPM:  oStr = "pm_";  break;
+            case OscSP:  oStr = "sp_";  break;
             default:     oStr = "va_";  break;
         }
         return juce::String (lStr) + oStr;
@@ -51,7 +51,7 @@ namespace diffrakt
             case OscWT:  oStr = "WT";  break;
             case OscFM:  oStr = "FM";  break;
             case OscGRA: oStr = "GRA"; break;
-            case OscPM:  oStr = "PM";  break;
+            case OscSP:  oStr = "SP";  break;
             default:     oStr = "VA";  break;
         }
         return juce::String (lStr) + " · " + oStr;
@@ -70,7 +70,7 @@ namespace diffrakt
             case OscWT:  return juce::Colour (0xff36d8e6);
             case OscFM:  return juce::Colour (0xff8be04e);
             case OscGRA: return juce::Colour (0xffe85ca8);
-            case OscPM:  return juce::Colour (0xffffd24a);
+            case OscSP:  return juce::Colour (0xffb48cff);
             default:     return juce::Colour (0xff36d8e6);
         }
     }
