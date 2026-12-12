@@ -1,6 +1,8 @@
 #pragma once
 
 #include <memory>
+#include <array>
+#include <cstdint>
 #include <cmath>
 #include <algorithm>
 #include "WTData.h"
@@ -11,6 +13,23 @@ namespace wavetable
 class WTOscillator
 {
 public:
+    enum WarpMode
+    {
+        WarpOff = 0,
+        WarpBendPlus = 1,
+        WarpBendMinus = 2,
+        WarpSync = 3,
+        WarpSqueeze = 4,
+        WarpInharmonic = 5,
+        WarpFreqShift = 6,
+        WarpFold = 7,
+        WarpMirror = 8,
+        WarpPhasePM = 9,
+        kNumWarpModes = 10
+    };
+
+    static constexpr int kModalHarmonics = 48;
+
     WTOscillator() = default;
     ~WTOscillator() = default;
 
@@ -44,26 +63,36 @@ public:
         p = std::clamp(p, 0.0f, 0.9999999f);
         switch (mode)
         {
-            case 1:
+            case WarpBendPlus:
             {
                 const float k = 0.85f * amt;
                 return p * (1.0f - k) / (1.0f - k * p);
             }
-            case 2:
+            case WarpBendMinus:
             {
                 const float k = 0.85f * amt;
                 const float q = 1.0f - p;
                 return 1.0f - q * (1.0f - k) / (1.0f - k * q);
             }
-            case 3:
+            case WarpSync:
             {
                 const float q = p * (1.0f + 7.0f * amt);
                 return q - std::floor(q);
             }
-            case 4:
+            case WarpSqueeze:
             {
                 const float t = 0.5f - 0.49f * amt;
                 return p < t ? (0.5f * p / t) : (0.5f + 0.5f * (p - t) / (1.0f - t));
+            }
+            case WarpMirror:
+            {
+                const float t = 1.0f - 0.5f * amt;
+                return p < t ? (p / t) : (1.0f - (p - t) / (1.0f - t));
+            }
+            case WarpPhasePM:
+            {
+                const float q = p + 0.35f * amt * std::sin(6.283185307f * 2.0f * p);
+                return q - std::floor(q);
             }
             default:
                 return p;
@@ -80,16 +109,25 @@ private:
         return ((c3 * t + c2) * t + c1) * t + c0;
     }
 
+    inline bool isModalWarp() const noexcept
+    {
+        return warpMode == WarpInharmonic || warpMode == WarpFreqShift;
+    }
+
     inline float readSampleFast(const float* data, float phase01) const noexcept;
     void refreshFramePointers() noexcept;
+    void syncModalPhasesFromMaster() noexcept;
+    void updateModalSpectrum() noexcept;
+    void updateModalIncrements() noexcept;
+    float processModalSample() noexcept;
 
     std::shared_ptr<const WavetableData> wavetable;
     double sr = 44100.0;
-    float dtCtrl = 16.0f / 44100.0f;
     float phase = 0.0f;
     float inc = 0.0f;
     float targetPosition = 0.0f;
     float smoothedPosition = 0.0f;
+    float posSmoothCoef = 0.08f;
     float interpAmount = 1.0f;
     bool spectralMode = false;
     bool oneShot = false;
@@ -100,16 +138,29 @@ private:
     int currentMip = 0;
 
     // Estado cacheado a tasa de control para maxima velocidad en processSample()
-    int cachedFm1 = 0;
-    int cachedF0  = 0;
-    int cachedF1  = 0;
-    int cachedF2  = 0;
-    float cachedFrac  = 0.0f;
-    float cachedCubic = 0.0f;
-    const float* ptrM1 = nullptr;
-    const float* ptr0  = nullptr;
-    const float* ptr1  = nullptr;
-    const float* ptr2  = nullptr;
+    int cachedF0 = 0;
+    int cachedF1 = 0;
+    float cachedFrac = 0.0f;
+    const float* ptr0 = nullptr;
+    const float* ptr1 = nullptr;
+
+    // Estado para Self-FM (Phase PM)
+    float pmPrev0 = 0.0f;
+    float pmPrev1 = 0.0f;
+
+    // Banco modal/inarmonico (48 parciales con acumuladores enteros de fase)
+    std::array<uint32_t, kModalHarmonics> modalPhase {};
+    std::array<uint32_t, kModalHarmonics> modalInc {};
+    std::array<uint32_t, kModalHarmonics> modalPhaseOff {};
+    std::array<float, kModalHarmonics> modalAmp {};
+    int modalMaxHarmonic = 0;
+    bool modalIncsDirty = true;
+
+    const WavetableData* lastFftWt = nullptr;
+    int lastFftF0 = -1;
+    int lastFftF1 = -1;
+    float lastFftFrac = -1.0f;
+    bool lastFftSpectral = false;
 };
 
 } // namespace wavetable

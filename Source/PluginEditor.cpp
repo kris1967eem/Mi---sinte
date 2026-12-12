@@ -816,9 +816,13 @@ void MiSinteEditor::rebindActiveUnit()
 
 void MiSinteEditor::showWarpMenu()
 {
-    static const char* labels[] = { "OFF", "BEND+", "BEND-", "SYNC", "SQUZ" };
+    static constexpr int kNumWarpModes = 10;
+    static const char* labels[kNumWarpModes] = {
+        "OFF", "BEND+", "BEND-", "SYNC", "SQUZ",
+        "Inharmonic", "Freq Shift", "Fold", "Mirror", "Phase PM"
+    };
     juce::PopupMenu menu;
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < kNumWarpModes; ++i)
         menu.addItem (i + 1, labels[i], true, cachedWtWarp == i);
 
     juce::Component::SafePointer<MiSinteEditor> safe (this);
@@ -1120,8 +1124,11 @@ void MiSinteEditor::applyEnabledStates()
     setKnobEnabled (smpFormants, cachedSmpWarp && cachedSmpWarpMode == 2);
     updateSamplerWarpInfo();
 
-    static const char* warpShort[] = { "OFF", "BEND+", "BEND-", "SYNC", "SQUZ" };
-    wtWarpModeBtn.setButtonText (warpShort[juce::jlimit (0, 4, cachedWtWarp)]);
+    static const char* warpShort[] = {
+        "OFF", "BEND+", "BEND-", "SYNC", "SQUZ",
+        "INHARM", "F.SHFT", "FOLD", "MIRROR", "PM"
+    };
+    wtWarpModeBtn.setButtonText (warpShort[juce::jlimit (0, 9, cachedWtWarp)]);
     wtWarpModeBtn.setToggleState (cachedWtWarp != 0, juce::dontSendNotification);
     wtMorphBtn.setToggleState (cachedWtMorph == 1, juce::dontSendNotification);
 
