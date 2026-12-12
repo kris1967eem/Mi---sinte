@@ -361,4 +361,271 @@ private:
                                             (int) std::round (depth * (wavetable::WavetableData::kFrames - 1)));
             const bool selected = (row == selectedRow);
 
-            const float perspectiveScale = 1.0f - depth * 0.27f
+            const float perspectiveScale = 1.0f - depth * 0.27f;
+            const float rowWidth = fullWidth * perspectiveScale;
+            const float rowX = area.getCentreX() - rowWidth * 0.5f;
+            const float baseline = frontBase - depth * depthY;
+            const float rowWaveHeight = waveHeight * (1.0f - depth * 0.38f);
+
+            const float* data = spectral ? wt.spectralFrame (frame, 0) : wt.frame (frame, 0);
+
+            auto sampleSelectedAt = [&] (float phase) -> float
+            {
+                const float sampleIndex = phase * (float) N;
+                const int i0 = ((int) sampleIndex) & (N - 1);
+                const int i1 = (i0 + 1) & (N - 1);
+                const float fraction = sampleIndex - std::floor (sampleIndex);
+                const float a = selected0[i0] + (selected0[i1] - selected0[i0]) * fraction;
+                const float b = selected1[i0] + (selected1[i1] - selected1[i0]) * fraction;
+                const float sLin = a + (b - a) * blend;
+                if (cubic > 0.001f && blend > 0.0005f)
+                {
+                    const float sm1 = selectedM1[i0] + (selectedM1[i1] - selectedM1[i0]) * fraction;
+                    const float s2  = selected2[i0]  + (selected2[i1]  - selected2[i0])  * fraction;
+                    const float c0 = a;
+                    const float c1 = 0.5f * (b - sm1);
+                    const float c2 = sm1 - 2.5f * a + 2.0f * b - 0.5f * s2;
+                    const float c3 = 0.5f * (s2 - sm1) + 1.5f * (a - b);
+                    const float sCub = ((c3 * blend + c2) * blend + c1) * blend + c0;
+                    return sLin + (sCub - sLin) * cubic;
+                }
+                return sLin;
+            };
+
+            if (isModal)
+            {
+                if (selected)
+                {
+                    for (int i = 0; i < 128; ++i)
+                        modalInput[static_cast<size_t>(i)] = sampleSelectedAt ((float) i / 128.0f);
+                    wavetable::WTOscillator::renderModalPreview (
+                        modalInput.data(), 128, warpMode, warpAmount, modalOut.data(), kColumns + 1);
+                }
+                else
+                {
+                    wavetable::WTOscillator::renderModalPreview (
+                        data, N, warpMode, warpAmount, modalOut.data(), kColumns + 1);
+                }
+            }
+
+            float pmPrev0 = 0.0f;
+            float pmPrev1 = 0.0f;
+            if (! isModal && warpMode == wavetable::WTOscillator::WarpPhasePM && warpAmount > 0.001f)
+            {
+                for (int column = 0; column < kColumns; ++column)
+                {
+                    const float phase0 = (float) column / (float) kColumns;
+                    const float phase = wavetable::WTOscillator::warpPhase (
+                        phase0, warpMode, warpAmount, 0.5f * (pmPrev0 + pmPrev1));
+                    float s = 0.0f;
+                    if (selected)
+                    {
+                        s = sampleSelectedAt (phase);
+                    }
+                    else
+                    {
+                        const float sampleIndex = phase * (float) N;
+                        const int i0 = ((int) sampleIndex) & (N - 1);
+                        const int i1 = (i0 + 1) & (N - 1);
+                        const float fraction = sampleIndex - std::floor (sampleIndex);
+                        s = data[i0] + (data[i1] - data[i0]) * fraction;
+                    }
+                    pmPrev1 = pmPrev0;
+                    pmPrev0 = s;
+                }
+            }
+
+            juce::Path wave;
+            for (int column = 0; column <= kColumns; ++column)
+            {
+                float sample = 0.0f;
+                if (isModal)
+                {
+                    sample = modalOut[static_cast<size_t>(column)];
+                }
+                else
+                {
+                    const float phase0 = (float) column / (float) kColumns;
+                    const float phase = wavetable::WTOscillator::warpPhase (
+                        phase0, warpMode, warpAmount, 0.5f * (pmPrev0 + pmPrev1));
+
+                    if (selected)
+                    {
+                        sample = sampleSelectedAt (phase);
+                    }
+                    else
+                    {
+                        const float sampleIndex = phase * (float) N;
+                        const int i0 = ((int) sampleIndex) & (N - 1);
+                        const int i1 = (i0 + 1) & (N - 1);
+                        const float fraction = sampleIndex - std::floor (sampleIndex);
+                        sample = data[i0] + (data[i1] - data[i0]) * fraction;
+                    }
+
+                    sample = wavetable::WTOscillator::applySampleWarp (sample, warpMode, warpAmount);
+                    pmPrev1 = pmPrev0;
+                    pmPrev0 = sample;
+                }
+
+                sample = std::clamp (sample, -1.15f, 1.15f);
+                const float x = rowX + (float) column / (float) kColumns * rowWidth;
+                const float y = baseline - sample * rowWaveHeight;
+                if (column == 0) wave.startNewSubPath (x, y);
+                else             wave.lineTo (x, y);
+            }
+
+            if (selected)
+            {
+                const juce::Colour selectedCyan (0xff8cefff);
+                g.setColour (selectedCyan.withAlpha (0.24f * dim));
+                g.strokePath (wave, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved,
+                                                          juce::PathStrokeType::rounded));
+                g.setColour (selectedCyan.withAlpha (0.98f * dim));
+                g.strokePath (wave, juce::PathStrokeType (1.35f, juce::PathStrokeType::curved,
+                                                          juce::PathStrokeType::rounded));
+            }
+            else
+            {
+                const bool alreadyPlayed = depth < snappedPos;
+                const float distance = std::abs (depth - snappedPos);
+                const float distanceFade = 1.0f - std::clamp (distance * 0.90f, 0.0f, 0.70f);
+
+                const float alpha = alreadyPlayed
+                                  ? (0.045f + 0.025f * distanceFade) * dim
+                                  : (0.018f + 0.020f * distanceFade) * dim;
+
+                const juce::Colour frameColour = alreadyPlayed
+                                               ? juce::Colour (0xff17677d)
+                                               : juce::Colour (0xff104454);
+                g.setColour (frameColour.withAlpha (alpha));
+                g.strokePath (wave, juce::PathStrokeType (alreadyPlayed ? 0.72f : 0.58f,
+                                                          juce::PathStrokeType::curved,
+                                                          juce::PathStrokeType::rounded));
+            }
+        }
+
+        // WT POS readout and position marker.
+        const int frameNumber = juce::jlimit (1, wavetable::WavetableData::kFrames,
+                                              (int) std::round (framePosition) + 1);
+        g.setColour (juce::Colour (0xffaebbc4).withAlpha (0.86f * dim));
+        g.setFont (juce::Font (juce::FontOptions (8.5f, juce::Font::bold)));
+        g.drawText (juce::String (frameNumber).paddedLeft ('0', 3),
+                    juce::Rectangle<int> ((int) area.getX() + 2, (int) area.getBottom() - 11, 28, 10),
+                    juce::Justification::centredLeft, false);
+
+        const float markerX = area.getX() + 4.0f + snappedPos * fullWidth;
+        g.setColour (juce::Colour (0xff8cefff).withAlpha (0.86f * dim));
+        g.drawVerticalLine ((int) markerX, area.getBottom() - 5.0f, area.getBottom() - 1.0f);
+    }
+
+    static float shape (int type, float ph, float pw)
+    {
+        switch (type)
+        {
+            case 0:  return std::sin (ph * juce::MathConstants<float>::twoPi);
+            case 1:  return ph < 0.25f ? 4.0f * ph : (ph < 0.75f ? 2.0f - 4.0f * ph : 4.0f * ph - 4.0f);
+            case 2:  return 2.0f * ph - 1.0f;
+            default: return ph < pw ? 1.0f : -1.0f;
+        }
+    }
+
+    void showMenu()
+    {
+        if (waveRaw == nullptr)
+            return;
+
+        const int current = (int) waveRaw->load();
+        juce::PopupMenu menu;
+        menu.addItem (1, "SINE",     true, current == 0);
+        menu.addItem (2, "TRIANGLE", true, current == 1);
+        menu.addItem (3, "SAW",      true, current == 2);
+        menu.addItem (4, "SQUARE",   true, current == 3);
+
+        juce::Component::SafePointer<WaveformDisplay> safe (this);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
+                            [safe] (int result)
+        {
+            if (safe == nullptr || result == 0)
+                return;
+
+            if (auto* param = safe->waveParam)
+            {
+                param->beginChangeGesture();
+                param->setValueNotifyingHost (param->convertTo0to1 ((float) (result - 1)));
+                param->endChangeGesture();
+            }
+        });
+    }
+
+    void timerCallback() override
+    {
+        const int t    = (waveRaw != nullptr) ? (int) waveRaw->load() : 0;
+        const float pw = (pwRaw != nullptr)   ? pwRaw->load() : 0.5f;
+        const bool sy  = (syncRaw != nullptr) && (syncRaw->load() > 0.5f);
+        const float fq = (freqRaw != nullptr) ? freqRaw->load() : 0.0f;
+        const bool on  = (onRaw != nullptr)   && (onRaw->load (std::memory_order_relaxed) > 0.5f);
+
+        const auto& disp = getWtDisp (activeLayer);
+        const bool hasVoice = disp.activeVoices.load (std::memory_order_relaxed) > 0;
+        const float wp = hasVoice ? disp.pos.load (std::memory_order_relaxed)
+                                  : ((wtPosRaw != nullptr) ? wtPosRaw->load() : 0.0f);
+        const float wa = hasVoice ? disp.warp.load (std::memory_order_relaxed)
+                                  : ((wtWarpAmtRaw != nullptr) ? wtWarpAmtRaw->load() : 0.0f);
+        const float wi = (wtInterpRaw != nullptr)   ? wtInterpRaw->load() : 1.0f;
+        const int mm   = (wtMorphRaw != nullptr)    ? (int) wtMorphRaw->load() : 0;
+        const int wm   = (wtWarpModeRaw != nullptr) ? (int) wtWarpModeRaw->load() : 0;
+        const auto* wtPtr = (getWavetable)          ? getWavetable (activeLayer).get() : nullptr;
+
+        if (t != lastType || pw != lastPw || sy != lastSync || fq != lastFreq
+            || activeOsc != lastOsc || activeLayer != lastLayer || on != lastOn
+            || std::abs (wp - lastWtPos) > 0.001f || wi != lastWtInterp
+            || mm != lastWtMorph || wm != lastWtWarpMode || std::abs (wa - lastWtWarpAmt) > 0.001f
+            || wtPtr != lastWtPtr)
+        {
+            lastType = t;
+            lastPw = pw;
+            lastSync = sy;
+            lastFreq = fq;
+            lastOsc = activeOsc;
+            lastLayer = activeLayer;
+            lastOn = on;
+            lastWtPos = wp;
+            lastWtInterp = wi;
+            lastWtMorph = mm;
+            lastWtWarpMode = wm;
+            lastWtWarpAmt = wa;
+            lastWtPtr = wtPtr;
+            repaint();
+        }
+    }
+
+    juce::AudioProcessorValueTreeState& apvts;
+    std::function<const WtDisplayState& (int)> getWtDisp;
+    std::function<std::shared_ptr<const wavetable::WavetableData> (int)> getWavetable;
+    std::function<void (int, const juce::File&)> onFileDrop;
+
+    int activeLayer = 0;
+    int activeOsc = 0;
+
+    std::atomic<float>* onRaw = nullptr;
+    juce::RangedAudioParameter* waveParam = nullptr;
+    std::atomic<float>* waveRaw = nullptr;
+    std::atomic<float>* pwRaw = nullptr;
+    std::atomic<float>* syncRaw = nullptr;
+    std::atomic<float>* freqRaw = nullptr;
+
+    std::atomic<float>* wtPosRaw = nullptr;
+    std::atomic<float>* wtInterpRaw = nullptr;
+    std::atomic<float>* wtMorphRaw = nullptr;
+    std::atomic<float>* wtWarpModeRaw = nullptr;
+    std::atomic<float>* wtWarpAmtRaw = nullptr;
+
+    int lastType = -1, lastOsc = -1, lastLayer = -1;
+    float lastPw = -1.0f, lastFreq = -1.0f;
+    bool lastSync = false, lastOn = true;
+    float lastWtPos = -1.0f, lastWtInterp = -1.0f, lastWtWarpAmt = -1.0f;
+    int lastWtMorph = -1, lastWtWarpMode = -1;
+    const wavetable::WavetableData* lastWtPtr = nullptr;
+    bool dragHover = false;
+    std::unique_ptr<juce::FileChooser> chooser;
+};
