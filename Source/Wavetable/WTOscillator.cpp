@@ -1,8 +1,46 @@
 #include "WTOscillator.h"
+#include <juce_dsp/juce_dsp.h>
 #include <algorithm>
 
 namespace wavetable
 {
+
+namespace
+{
+    constexpr int kFftOrder = 7; // 128 puntos (mipmap 4 tiene max 64 armonicos: cero aliasing)
+    constexpr int kFftSize = 1 << kFftOrder;
+    constexpr int kSinLutSize = 2048;
+
+    const juce::dsp::FFT& getSharedFft()
+    {
+        static const juce::dsp::FFT fft(kFftOrder);
+        return fft;
+    }
+
+    const std::array<float, kSinLutSize>& getSinLut()
+    {
+        static const std::array<float, kSinLutSize> lut = []
+        {
+            std::array<float, kSinLutSize> table {};
+            for (int i = 0; i < kSinLutSize; ++i)
+                table[static_cast<size_t>(i)] = std::sin(juce::MathConstants<float>::twoPi
+                                                         * static_cast<float>(i)
+                                                         / static_cast<float>(kSinLutSize));
+            return table;
+        }();
+        return lut;
+    }
+
+    inline float lookupSin(const float* lut, uint32_t ph) noexcept
+    {
+        constexpr uint32_t kShift = 21; // 32 - 11 bits -> indice 0..2047
+        const uint32_t idx0 = ph >> kShift;
+        const uint32_t idx1 = (idx0 + 1u) & static_cast<uint32_t>(kSinLutSize - 1);
+        const float frac = static_cast<float>((ph >> 9) & 0xFFFu) * (1.0f / 4096.0f);
+        const float a = lut[idx0];
+        return a + (lut[idx1] - a) * frac;
+    }
+}
 
 void WTOscillator::prepare(double sampleRate)
 {
@@ -13,7 +51,11 @@ void WTOscillator::prepare(double sampleRate)
     inc = 0.0f;
     currentMip = 0;
     oneShotFinished = false;
+    pmPrev0 = 0.0f;
+    pmPrev1 = 0.0f;
     smoothedPosition = targetPosition;
+    lastFftWt = nullptr;
+    modalIncsDirty = true;
     // Coeficiente adaptado a tasa de control (~16 muestras por paso -> ~5 ms de suavizado)
     posSmoothCoef = static_cast<float>(1.0 - std::exp(-16.0 / (0.005 * sr)));
     updateControl();
@@ -21,7 +63,11 @@ void WTOscillator::prepare(double sampleRate)
 
 void WTOscillator::setWavetable(std::shared_ptr<const WavetableData> wt)
 {
-    wavetable = std::move(wt);
+    if (wavetable != wt)
+    {
+        wavetable = std::move(wt);
+        lastFftWt = nullptr;
+    }
     refreshFramePointers();
 }
 
@@ -51,12 +97,28 @@ void WTOscillator::setOneShot(bool enabled)
 
 void WTOscillator::setWarpMode(int mode)
 {
-    warpMode = std::clamp(mode, 0, 4);
+    const int clamped = std::clamp(mode, 0, kNumWarpModes - 1);
+    if (warpMode != clamped)
+    {
+        const bool wasModal = isModalWarp();
+        warpMode = clamped;
+        modalIncsDirty = true;
+        if (!wasModal && isModalWarp())
+        {
+            syncModalPhasesFromMaster();
+            updateModalSpectrum();
+        }
+    }
 }
 
 void WTOscillator::setWarpAmount(float amt)
 {
-    warpAmount = std::clamp(amt, 0.0f, 1.0f);
+    const float clamped = std::clamp(amt, 0.0f, 1.0f);
+    if (std::abs(warpAmount - clamped) > 1.0e-5f)
+    {
+        warpAmount = clamped;
+        modalIncsDirty = true;
+    }
 }
 
 void WTOscillator::setHighQuality(bool hq)
@@ -78,17 +140,25 @@ void WTOscillator::setIncrement(float dt01, double sampleRate)
     if (sampleRate > 0.0)
         sr = sampleRate;
 
-    inc = std::clamp(dt01, 0.0f, 0.49f);
+    const float clampedInc = std::clamp(dt01, 0.0f, 0.49f);
+    if (std::abs(clampedInc - inc) > 1.0e-7f)
+    {
+        inc = clampedInc;
+        modalIncsDirty = true;
+    }
 
     if (wavetable)
     {
         float bwFactor = 1.0f;
         switch (warpMode)
         {
-            case 1:
-            case 2: bwFactor = 1.0f + 2.5f * warpAmount; break;
-            case 3: bwFactor = 1.0f + 7.0f * warpAmount; break;
-            case 4: bwFactor = 1.0f + 5.0f * warpAmount; break;
+            case WarpBendPlus:
+            case WarpBendMinus: bwFactor = 1.0f + 2.5f * warpAmount; break;
+            case WarpSync:      bwFactor = 1.0f + 7.0f * warpAmount; break;
+            case WarpSqueeze:   bwFactor = 1.0f + 5.0f * warpAmount; break;
+            case WarpFold:      bwFactor = 1.0f + 5.0f * warpAmount; break;
+            case WarpMirror:    bwFactor = 1.0f / std::max(0.15f, 1.0f - 0.85f * warpAmount); break;
+            case WarpPhasePM:   bwFactor = 1.0f + 5.0f * warpAmount; break;
             default: break;
         }
         const float hz = inc * static_cast<float>(sr) * bwFactor;
@@ -105,8 +175,21 @@ void WTOscillator::resetPhase(float phase01)
 {
     phase = phase01 - std::floor(phase01);
     oneShotFinished = false;
+    pmPrev0 = 0.0f;
+    pmPrev1 = 0.0f;
     smoothedPosition = targetPosition;
+    syncModalPhasesFromMaster();
     updateControl();
+}
+
+void WTOscillator::syncModalPhasesFromMaster() noexcept
+{
+    for (int k = 1; k <= kModalHarmonics; ++k)
+    {
+        const double phK = static_cast<double>(phase) * static_cast<double>(k);
+        const double wrapped = phK - std::floor(phK);
+        modalPhase[static_cast<size_t>(k - 1)] = static_cast<uint32_t>(wrapped * 4294967296.0);
+    }
 }
 
 void WTOscillator::refreshFramePointers() noexcept
@@ -127,6 +210,100 @@ void WTOscillator::refreshFramePointers() noexcept
     {
         ptr0 = wavetable->frame(cachedF0, currentMip);
         ptr1 = wavetable->frame(cachedF1, currentMip);
+    }
+}
+
+void WTOscillator::updateModalSpectrum() noexcept
+{
+    if (!wavetable)
+    {
+        modalMaxHarmonic = 0;
+        return;
+    }
+
+    if (lastFftWt == wavetable.get()
+        && lastFftF0 == cachedF0
+        && lastFftF1 == cachedF1
+        && lastFftSpectral == spectralMode
+        && std::abs(cachedFrac - lastFftFrac) < 0.005f)
+    {
+        return;
+    }
+
+    lastFftWt = wavetable.get();
+    lastFftF0 = cachedF0;
+    lastFftF1 = cachedF1;
+    lastFftFrac = cachedFrac;
+    lastFftSpectral = spectralMode;
+
+    constexpr int kFftMip = 4; // max 64 armonicos -> seguro hasta 128 muestras
+    constexpr int kStride = WavetableData::kSamples / kFftSize;
+
+    const float* f0 = spectralMode ? wavetable->spectralFrame(cachedF0, kFftMip)
+                                   : wavetable->frame(cachedF0, kFftMip);
+    const float* f1 = spectralMode ? wavetable->spectralFrame(cachedF1, kFftMip)
+                                   : wavetable->frame(cachedF1, kFftMip);
+
+    std::array<float, kFftSize * 2> fftBuf {};
+    const bool doMix = (cachedFrac > 0.0005f && f1 != nullptr && f1 != f0);
+    for (int i = 0; i < kFftSize; ++i)
+    {
+        const int idx = i * kStride;
+        const float s0 = f0[idx];
+        fftBuf[static_cast<size_t>(i)] = doMix ? (s0 + (f1[idx] - s0) * cachedFrac) : s0;
+    }
+
+    getSharedFft().performRealOnlyForwardTransform(fftBuf.data(), false);
+
+    constexpr float kNorm = 2.0f / static_cast<float>(kFftSize);
+    int highest = 0;
+
+    for (int k = 1; k <= kModalHarmonics; ++k)
+    {
+        const float re = fftBuf[static_cast<size_t>(2 * k)];
+        const float im = fftBuf[static_cast<size_t>(2 * k + 1)];
+        const float mag = std::hypot(re, im) * kNorm;
+
+        const size_t idx = static_cast<size_t>(k - 1);
+        modalAmp[idx] = mag;
+        if (mag > 1.0e-5f)
+        {
+            highest = k;
+            float ph0 = std::atan2(re, -im) / juce::MathConstants<float>::twoPi;
+            if (ph0 < 0.0f)
+                ph0 += 1.0f;
+            modalPhaseOff[idx] = static_cast<uint32_t>(static_cast<double>(ph0) * 4294967296.0);
+        }
+        else
+        {
+            modalPhaseOff[idx] = 0u;
+        }
+    }
+
+    modalMaxHarmonic = highest;
+}
+
+void WTOscillator::updateModalIncrements() noexcept
+{
+    modalIncsDirty = false;
+
+    const float expPower = 1.0f + 1.0f * warpAmount;
+    const float shiftHz = warpAmount * (300.0f + 1200.0f * warpAmount);
+    const float shiftDt = (sr > 0.0) ? (shiftHz / static_cast<float>(sr)) : 0.0f;
+
+    for (int k = 1; k <= kModalHarmonics; ++k)
+    {
+        float dtK = 0.0f;
+        if (warpMode == WarpInharmonic)
+            dtK = inc * std::pow(static_cast<float>(k), expPower);
+        else
+            dtK = inc * static_cast<float>(k) + shiftDt;
+
+        const size_t idx = static_cast<size_t>(k - 1);
+        if (dtK > 0.0f && dtK < 0.45f)
+            modalInc[idx] = static_cast<uint32_t>(static_cast<double>(dtK) * 4294967296.0);
+        else
+            modalInc[idx] = 0u;
     }
 }
 
@@ -160,6 +337,13 @@ void WTOscillator::updateControl()
 
     cachedFrac = frac;
     refreshFramePointers();
+
+    if (isModalWarp() && warpAmount > 0.001f)
+    {
+        updateModalSpectrum();
+        if (modalIncsDirty)
+            updateModalIncrements();
+    }
 }
 
 inline float WTOscillator::readSampleFast(const float* data, float phase01) const noexcept
@@ -179,20 +363,77 @@ inline float WTOscillator::readSampleFast(const float* data, float phase01) cons
     return hermite4(data[i0], data[i1m], data[i2], data[i3], t);
 }
 
+float WTOscillator::processModalSample() noexcept
+{
+    if (modalIncsDirty)
+        updateModalIncrements();
+
+    const float* lut = getSinLut().data();
+    float sum = 0.0f;
+
+    for (int k = 0; k < modalMaxHarmonic; ++k)
+    {
+        const uint32_t dp = modalInc[static_cast<size_t>(k)];
+        const float amp = modalAmp[static_cast<size_t>(k)];
+        if (dp == 0u || amp <= 1.0e-5f)
+            continue;
+
+        const uint32_t p = modalPhase[static_cast<size_t>(k)] + dp;
+        modalPhase[static_cast<size_t>(k)] = p;
+        sum += amp * lookupSin(lut, p + modalPhaseOff[static_cast<size_t>(k)]);
+    }
+
+    return sum;
+}
+
 float WTOscillator::processSample()
 {
     if (ptr0 == nullptr || (oneShot && oneShotFinished))
         return 0.0f;
 
-    const float p = (warpMode != 0 && warpAmount > 0.001f)
-                        ? warpPhase(phase, warpMode, warpAmount)
-                        : phase;
+    float s = 0.0f;
 
-    float s = readSampleFast(ptr0, p);
-    if (cachedFrac > 0.0005f && ptr1 != nullptr && ptr1 != ptr0)
+    if (isModalWarp() && warpAmount > 0.001f)
     {
-        const float s1 = readSampleFast(ptr1, p);
-        s += (s1 - s) * cachedFrac;
+        const float modal = processModalSample();
+        if (warpAmount < 0.05f)
+        {
+            float base = readSampleFast(ptr0, phase);
+            if (cachedFrac > 0.0005f && ptr1 != nullptr && ptr1 != ptr0)
+                base += (readSampleFast(ptr1, phase) - base) * cachedFrac;
+            const float blend = warpAmount * 20.0f;
+            s = base + (modal - base) * blend;
+        }
+        else
+        {
+            s = modal;
+        }
+    }
+    else
+    {
+        float p = phase;
+        if (warpMode == WarpPhasePM && warpAmount > 0.001f)
+        {
+            const float fb = 0.5f * (pmPrev0 + pmPrev1);
+            p = phase + 0.65f * warpAmount * fb;
+            p -= std::floor(p);
+        }
+        else if (warpMode != WarpOff && warpMode != WarpFold && warpAmount > 0.001f)
+        {
+            p = warpPhase(phase, warpMode, warpAmount);
+        }
+
+        s = readSampleFast(ptr0, p);
+        if (cachedFrac > 0.0005f && ptr1 != nullptr && ptr1 != ptr0)
+        {
+            const float s1 = readSampleFast(ptr1, p);
+            s += (s1 - s) * cachedFrac;
+        }
+
+        s = applySampleWarp(s, warpMode, warpAmount);
+
+        pmPrev1 = pmPrev0;
+        pmPrev0 = s;
     }
 
     phase += inc;
@@ -234,6 +475,80 @@ void WTOscillator::process(float* outL, float* outR, int numSamples)
         const float s = processSample();
         outL[i] = s;
         outR[i] = s;
+    }
+}
+
+void WTOscillator::renderModalPreview(const float* mip4Frame0,
+                                      const float* mip4Frame1,
+                                      float blend,
+                                      float* outSamples,
+                                      int numOutSamples,
+                                      int mode,
+                                      float amt,
+                                      float refHz) noexcept
+{
+    if (mip4Frame0 == nullptr || outSamples == nullptr || numOutSamples <= 0)
+        return;
+
+    constexpr int kStride = WavetableData::kSamples / kFftSize;
+    std::array<float, kFftSize * 2> fftBuf {};
+    const bool doMix = (blend > 0.0005f && mip4Frame1 != nullptr && mip4Frame1 != mip4Frame0);
+
+    for (int i = 0; i < kFftSize; ++i)
+    {
+        const int idx = i * kStride;
+        const float s0 = mip4Frame0[idx];
+        fftBuf[static_cast<size_t>(i)] = doMix ? (s0 + (mip4Frame1[idx] - s0) * blend) : s0;
+    }
+
+    getSharedFft().performRealOnlyForwardTransform(fftBuf.data(), false);
+
+    constexpr float kNorm = 2.0f / static_cast<float>(kFftSize);
+    constexpr int kPreviewHarms = 32;
+    std::array<float, kPreviewHarms> amp {};
+    std::array<float, kPreviewHarms> phOff {};
+    std::array<float, kPreviewHarms> ratio {};
+
+    const float expPower = 1.0f + 1.0f * amt;
+    const float shiftHz = amt * (300.0f + 1200.0f * amt);
+    const float shiftCycles = shiftHz / std::max(40.0f, refHz);
+
+    int highest = 0;
+    for (int k = 1; k <= kPreviewHarms; ++k)
+    {
+        const float re = fftBuf[static_cast<size_t>(2 * k)];
+        const float im = fftBuf[static_cast<size_t>(2 * k + 1)];
+        const float m = std::hypot(re, im) * kNorm;
+        const size_t idx = static_cast<size_t>(k - 1);
+        amp[idx] = m;
+        if (m > 1.0e-4f)
+        {
+            highest = k;
+            phOff[idx] = std::atan2(re, -im);
+            ratio[idx] = (mode == WarpInharmonic)
+                             ? std::pow(static_cast<float>(k), expPower)
+                             : (static_cast<float>(k) + shiftCycles);
+        }
+    }
+
+    const float* lut = getSinLut().data();
+    const int denom = std::max(1, numOutSamples - 1);
+    for (int i = 0; i < numOutSamples; ++i)
+    {
+        const float ph = static_cast<float>(i) / static_cast<float>(denom);
+        float sum = 0.0f;
+        for (int k = 0; k < highest; ++k)
+        {
+            const float a = amp[static_cast<size_t>(k)];
+            if (a <= 1.0e-4f)
+                continue;
+            const float angleCycles = ratio[static_cast<size_t>(k)] * ph
+                                      + phOff[static_cast<size_t>(k)] / juce::MathConstants<float>::twoPi;
+            const float wrapped = angleCycles - std::floor(angleCycles);
+            const uint32_t phFixed = static_cast<uint32_t>(static_cast<double>(wrapped) * 4294967296.0);
+            sum += a * lookupSin(lut, phFixed);
+        }
+        outSamples[i] = sum;
     }
 }
 
