@@ -30,6 +30,7 @@ MiSinteProcessor::MiSinteProcessor()
 
             u.on       = apvts.getRawParameterValue (p + "on");
             u.vol      = apvts.getRawParameterValue (p + "vol");
+            u.pan      = apvts.getRawParameterValue (p + "pan");
             u.reset    = apvts.getRawParameterValue (p + "reset");
             u.octave   = apvts.getRawParameterValue (p + "oct");
             u.semi     = apvts.getRawParameterValue (p + "semi");
@@ -102,6 +103,7 @@ MiSinteProcessor::MiSinteProcessor()
 
     noiseParams.on         = apvts.getRawParameterValue ("noise_on");
     noiseParams.vol        = apvts.getRawParameterValue ("noise_vol");
+    noiseParams.pan        = apvts.getRawParameterValue ("noise_pan");
     noiseParams.type       = apvts.getRawParameterValue ("noise_type");
     noiseParams.lp         = apvts.getRawParameterValue ("noise_lp");
     noiseParams.hp         = apvts.getRawParameterValue ("noise_hp");
@@ -125,6 +127,7 @@ MiSinteProcessor::MiSinteProcessor()
 
     vp.sampler.on             = apvts.getRawParameterValue ("smp_on");
     vp.sampler.vol            = apvts.getRawParameterValue ("smp_vol");
+    vp.sampler.pan            = apvts.getRawParameterValue ("smp_pan");
     vp.sampler.oct            = apvts.getRawParameterValue ("smp_oct");
     vp.sampler.semi           = apvts.getRawParameterValue ("smp_semi");
     vp.sampler.fine           = apvts.getRawParameterValue ("smp_fine");
@@ -341,7 +344,6 @@ void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData) {
         char hex[2 * spectral::kNumSlots * spectral::kSrcHarm + 1];
         spectra[(size_t) layer].toHex (hex);
         state.setProperty ("spectra" + juce::String (layer), juce::String (hex), nullptr);
-        state.setProperty ("spectralPath" + juce::String (layer), spectralPath[(size_t) layer], nullptr);
     }
 
     std::unique_ptr<juce::XmlElement> xml (state.createXml());
@@ -394,17 +396,6 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
             const auto hex = restored.getProperty ("spectra" + juce::String (layer)).toString();
             if (! spectra[(size_t) layer].fromHex (hex.toRawUTF8(), (int) hex.getNumBytesAsUTF8()))
                 spectra[(size_t) layer].reset();
-
-            // Audio analizado (si el archivo ya no existe, el espectro A vuelve a ser el dibujado)
-            spectra[(size_t) layer].clearFrames();
-            spectralPath[(size_t) layer].clear();
-            const auto audioPath = restored.getProperty ("spectralPath" + juce::String (layer)).toString();
-            if (audioPath.isNotEmpty())
-            {
-                const juce::File audioFile (audioPath);
-                if (audioFile.existsAsFile())
-                    loadSpectralFile (layer, audioFile, false);
-            }
         }
 
         // Recarga los samples del oscilador granular (si el archivo ya no existe se queda vacio)
@@ -439,8 +430,6 @@ void MiSinteProcessor::initPatch()
         granInfo[(size_t) layer].bpm.store (0.0f);
         granInfo[(size_t) layer].beats.store (0);
         spectra[(size_t) layer].reset();
-        spectra[(size_t) layer].clearFrames();
-        spectralPath[(size_t) layer].clear();
 
         for (int i = 0; i < synth.getNumVoices(); ++i)
         {
@@ -526,48 +515,6 @@ bool MiSinteProcessor::loadGranularFile (int layer, const juce::File& file, bool
             p->endChangeGesture();
         }
     }
-    return true;
-}
-
-bool MiSinteProcessor::loadSpectralFile (int layer, const juce::File& file, bool enableUnit)
-{
-    if (layer < 0 || layer >= diffrakt::kNumLayers)
-        return false;
-
-    // Carga y analisis fuera del hilo de audio
-    SamplerLoader loader;
-    auto loaded = loader.loadFromFile (file);
-    if (loaded == nullptr)
-        return false;
-
-    std::vector<float> mono ((size_t) loaded->numSamples);
-    for (int i = 0; i < loaded->numSamples; ++i)
-        mono[(size_t) i] = (loaded->numChannels > 1) ? 0.5f * (loaded->ch0[(size_t) i] + loaded->ch1[(size_t) i])
-                                                     : loaded->ch0[(size_t) i];
-
-    std::vector<float> frames;
-    int numFrames = 0;
-    float rootHz = 0.0f;
-    if (! spectral::analyseAudio (mono.data(), (int) mono.size(), loaded->sampleRate, frames, numFrames, rootHz))
-        return false;
-
-    spectra[(size_t) layer].setFrames (frames.data(), numFrames, rootHz);
-    spectralPath[(size_t) layer] = file.getFullPathName();
-
-    const auto prefix = diffrakt::unitPrefix (layer, diffrakt::OscSP);
-    auto setOn = [this] (const juce::String& id)
-    {
-        if (auto* p = apvts.getParameter (id))
-        {
-            p->beginChangeGesture();
-            p->setValueNotifyingHost (1.0f);
-            p->endChangeGesture();
-        }
-    };
-
-    setOn (prefix + "sp_audio");
-    if (enableUnit)
-        setOn (prefix + "on");
     return true;
 }
 

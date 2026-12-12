@@ -48,6 +48,7 @@ struct OscUnitParams
 {
     std::atomic<float>* on       = nullptr;
     std::atomic<float>* vol      = nullptr;
+    std::atomic<float>* pan      = nullptr;
     std::atomic<float>* reset    = nullptr;
 
     std::atomic<float>* octave   = nullptr;
@@ -494,6 +495,9 @@ public:
                     continue;
                 }
 
+                rt.panSmooth = (up.pan != nullptr) ? up.pan->load (std::memory_order_relaxed) : 0.0f;
+                ns_dsp::computeStereoPanMatrix (rt.panSmooth, rt.panGLL, rt.panGLR, rt.panGRL, rt.panGRR);
+
                 const double glideTime = (up.glide != nullptr) ? (double) up.glide->load() : 0.0;
                 rt.glideNote = (glideTime > 0.0005 && last >= 0.0) ? last : targetNote;
 
@@ -562,7 +566,7 @@ public:
         lfoAge = 0.0;
         lfoPitch = lfoCut = lfoDetune = lfoPw = lfoReso = lfoSyncSemis = 0.0;
         lfoWtPos = lfoWtWarp = lfoGraPos = 0.0;
-        lfoSpMorph = lfoSpForm = lfoSpShift = lfoSpScan = 0.0;
+        lfoSpMorph = lfoSpForm = lfoSpShift = 0.0;
         lfoVol = 1.0f;
     }
 
@@ -678,6 +682,9 @@ public:
                         rt.activeInNote = true;
                         rt.glideNote = targetNote;
                         rt.filter.reset();
+                        rt.panSmooth = (up.pan != nullptr) ? up.pan->load (std::memory_order_relaxed) : 0.0f;
+                        ns_dsp::computeStereoPanMatrix (rt.panSmooth, rt.panGLL, rt.panGLR, rt.panGRL, rt.panGRR);
+
                         const int nUni = juce::jlimit (1, kMaxUnison, (up.unison != nullptr) ? (int) up.unison->load() : 1);
                         const bool rst = (up.reset != nullptr) && (up.reset->load() > 0.5f);
 
@@ -793,7 +800,6 @@ private:
     static constexpr int kDestSpMorph  = 15;
     static constexpr int kDestSpForm   = 16;
     static constexpr int kDestSpShift  = 17;
-    static constexpr int kDestSpScan   = 18;
 
     struct OscUnitRuntime
     {
@@ -817,6 +823,9 @@ private:
         double glideNote = 60.0;
         int activeUnisonCount = 1;
         bool activeInNote = false;
+
+        float panSmooth = 0.0f;
+        float panGLL = 1.0f, panGLR = 0.0f, panGRL = 0.0f, panGRR = 1.0f;
     };
 
     static double frac (double x) { return x - std::floor (x); }
@@ -839,7 +848,7 @@ private:
 
         double pitch = 0.0, cut = 0.0, vol = 0.0, det = 0.0, pwMod = 0.0;
         double reso = 0.0, syncSt = 0.0, wtPosMod = 0.0, wtWarpMod = 0.0, graPosMod = 0.0;
-        double spMorphMod = 0.0, spFormMod = 0.0, spShiftMod = 0.0, spScanMod = 0.0;
+        double spMorphMod = 0.0, spFormMod = 0.0, spShiftMod = 0.0;
         double rateNew[kNumLfos] = {};
 
         for (int l = 0; l < kNumLfos; ++l)
@@ -886,7 +895,6 @@ private:
                 case kDestSpMorph:  spMorphMod += v * c.amt; break;
                 case kDestSpForm:   spFormMod  += v * c.amt; break;
                 case kDestSpShift:  spShiftMod += v * c.amt; break;
-                case kDestSpScan:   spScanMod  += v * c.amt; break;
                 default:
                     if (c.dest >= kDestLfoRate && c.dest < kDestLfoRate + kNumLfos)
                         rateNew[c.dest - kLfoDestFirstRate] += v * c.amt * 3.0;
@@ -906,7 +914,6 @@ private:
         lfoSpMorph = spMorphMod;
         lfoSpForm = spFormMod;
         lfoSpShift = spShiftMod;
-        lfoSpScan = spScanMod;
         for (int l = 0; l < kNumLfos; ++l)
             lfoRateOct[l] = rateNew[l];
         lfoVol = (float) juce::jlimit (0.0, 2.0, 1.0 + vol);
@@ -1017,6 +1024,21 @@ private:
         const double driveDb    = (up.filterDrive != nullptr) ? (double) up.filterDrive->load (std::memory_order_relaxed) : 0.0;
         rt.filter.setDrive (driveDb);
 
+        const float targetPan = (up.pan != nullptr) ? up.pan->load (std::memory_order_relaxed) : 0.0f;
+        const float panAlpha = 1.0f - std::exp (-(float) chunk / (0.012f * (float) sr));
+        rt.panSmooth += (targetPan - rt.panSmooth) * panAlpha;
+        if (std::abs (targetPan - rt.panSmooth) < 1.0e-4f)
+            rt.panSmooth = targetPan;
+
+        float tGLL = 1.0f, tGLR = 0.0f, tGRL = 0.0f, tGRR = 1.0f;
+        ns_dsp::computeStereoPanMatrix (rt.panSmooth, tGLL, tGLR, tGRL, tGRR);
+        const float invChunk = 1.0f / (float) juce::jmax (1, chunk);
+        const float dGLL = (tGLL - rt.panGLL) * invChunk;
+        const float dGLR = (tGLR - rt.panGLR) * invChunk;
+        const float dGRL = (tGRL - rt.panGRL) * invChunk;
+        const float dGRR = (tGRR - rt.panGRR) * invChunk;
+        float curGLL = rt.panGLL, curGLR = rt.panGLR, curGRL = rt.panGRL, curGRR = rt.panGRR;
+
         const int waveType = (osc == diffrakt::OscVA && up.wave != nullptr) ? (int) up.wave->load() : 0;
         const bool syncOn  = (osc == diffrakt::OscVA && up.sync != nullptr) && (up.sync->load() > 0.5f);
         fm_synth::FMEngineParams fmParams;
@@ -1077,7 +1099,6 @@ private:
             spp.morph   = juce::jlimit (0.0f, 1.0f, spp.morph + (float) lfoSpMorph);
             spp.formPos = juce::jlimit (0.0f, 1.0f, spp.formPos + (float) lfoSpForm);
             spp.shift   = juce::jlimit (-1.0f, 1.0f, spp.shift + (float) lfoSpShift);
-            spp.scan    = juce::jlimit (0.0f, 1.0f, spp.scan + (float) lfoSpScan);
 
             double maxHz = 0.0;
             for (int u = 0; u < n; ++u)
@@ -1231,11 +1252,20 @@ private:
             float sampleL = 0.0f, sampleR = 0.0f;
             rt.filter.processStereo (sumL * unitVol, sumR * unitVol, sampleL, sampleR);
 
+            curGLL += dGLL; curGLR += dGLR; curGRL += dGRL; curGRR += dGRR;
+            const float panL = curGLL * sampleL + curGLR * sampleR;
+            const float panR = curGRL * sampleL + curGRR * sampleR;
+
             const float amp = env * level * lfoVol;
-            outL[startPos + i] += sampleL * amp;
+            outL[startPos + i] += panL * amp;
             if (outR != nullptr)
-                outR[startPos + i] += sampleR * amp;
+                outR[startPos + i] += panR * amp;
         }
+
+        rt.panGLL = tGLL;
+        rt.panGLR = tGLR;
+        rt.panGRL = tGRL;
+        rt.panGRR = tGRR;
 
         if (isGra && publishDisplay && up.dispGra != nullptr)
             granEngines[(size_t) layer].publish (*up.dispGra);
@@ -1318,7 +1348,7 @@ private:
     double lfoPitch = 0.0, lfoCut = 0.0, lfoDetune = 0.0, lfoPw = 0.0;
     double lfoReso = 0.0, lfoSyncSemis = 0.0;
     double lfoWtPos = 0.0, lfoWtWarp = 0.0, lfoGraPos = 0.0;
-    double lfoSpMorph = 0.0, lfoSpForm = 0.0, lfoSpShift = 0.0, lfoSpScan = 0.0;
+    double lfoSpMorph = 0.0, lfoSpForm = 0.0, lfoSpShift = 0.0;
     float lfoVol = 1.0f;
     double bpm = 120.0;
 

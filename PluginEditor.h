@@ -66,7 +66,6 @@ private:
     void loadSamplerFile (const juce::File& file);
     void loadGranularFile (int layer, const juce::File& file);
     void chooseGranularFile();
-    void chooseSpectralFile();
     void setGranularParam (const juce::String& idSuffix, float value);
     void applyGranularNatural();
     void updateGranularInfo();
@@ -190,18 +189,16 @@ private:
     FlatPillButton spABtn   { "A",   juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
     FlatPillButton spBBtn   { "B",   juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
     FlatPillButton spRndBtn { "RND", juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
-    FlatPillButton spAudioBtn { "AUDIO", juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> spAudioA;
     juce::ComboBox spPresetBox;
-    Knob spScan, spMorph, spTilt, spFormPos, spFormAmt, spComb, spBlur, spShift, spPhase;
+    Knob spMorph, spTilt, spFormPos, spFormAmt, spComb, spBlur, spShift, spPhase;
     int spEditSlot = 0;
 
     // --- Pagina OSC comun ---
     WaveformDisplay waveDisplay;
     FilterResponseDisplay filterDisplay;
-    juce::Slider oscVolSlider;
-    juce::Label oscVolLabel;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> oscVolAttach;
+    juce::Slider oscVolSlider, oscPanSlider;
+    juce::Label  oscVolLabel,  oscPanLabel;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> oscVolAttach, oscPanAttach;
 
     FlatPillButton syncBtn  { "SYNC",  juce::Colour (0xfff5842a), juce::Colour (0xff1a1006) };
     FlatPillButton resetBtn { "RESET", juce::Colour (0xfff5842a), juce::Colour (0xff1a1006) };
