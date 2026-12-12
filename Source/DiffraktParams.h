@@ -99,6 +99,19 @@ public:
         setColour (juce::ComboBox::arrowColourId, juce::Colour (0xff6ec6ff));
     }
 
+    juce::Label* createSliderTextBox (juce::Slider& slider) override
+    {
+        auto* l = juce::LookAndFeel_V4::createSliderTextBox (slider);
+        if (slider.getTextBoxPosition() == juce::Slider::TextBoxRight)
+        {
+            l->setBorderSize (juce::BorderSize<int> (0, 2, 0, 1));
+            l->setJustificationType (juce::Justification::centredLeft);
+            l->setMinimumHorizontalScale (0.5f);
+            l->setFont (juce::Font (juce::FontOptions (juce::jmax (9.5f, (float) slider.getTextBoxHeight() * 0.72f), juce::Font::bold)));
+        }
+        return l;
+    }
+
     void drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
                            float sliderPos, float rotaryStartAngle, float rotaryEndAngle,
                            juce::Slider& slider) override

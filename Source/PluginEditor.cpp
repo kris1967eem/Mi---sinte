@@ -384,7 +384,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     addToPage (0, oscPanLabel);
 
     oscPanSlider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
-    oscPanSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 32, 16);
+    oscPanSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 38, 16);
     oscPanSlider.getProperties().set ("bipolarArc", true);
     oscPanSlider.setDoubleClickReturnValue (true, 0.0);
     oscPanSlider.setColour (juce::Slider::rotarySliderFillColourId, kOrange);
@@ -392,24 +392,6 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     oscPanSlider.setColour (juce::Slider::thumbColourId, kOrange.brighter (0.5f));
     oscPanSlider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
     oscPanSlider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white.withAlpha (0.85f));
-    oscPanSlider.textFromValueFunction = [] (double val)
-    {
-        const int pct = juce::roundToInt (val * 100.0);
-        if (pct == 0)
-            return juce::String ("C");
-        return juce::String (std::abs (pct)) + (pct < 0 ? "L" : "R");
-    };
-    oscPanSlider.valueFromTextFunction = [] (const juce::String& str)
-    {
-        const auto t = str.trim().toUpperCase();
-        if (t == "C" || t == "CENTER" || t == "CENTRE")
-            return 0.0;
-        const auto clean = t.retainCharacters ("0123456789.-");
-        double v = clean.isNotEmpty() ? clean.getDoubleValue() : 0.0;
-        if (t.containsChar ('L') && v > 0.0)
-            v = -v;
-        return juce::jlimit (-1.0, 1.0, v / 100.0);
-    };
     addToPage (0, oscPanSlider);
 
     syncBtn.setClickingTogglesState (true);
@@ -652,6 +634,23 @@ void MiSinteEditor::rebindActiveUnit()
     oscPanAttach.reset();
     oscPanAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
         proc.apvts, p + "pan", oscPanSlider);
+    oscPanSlider.setDoubleClickReturnValue (true, 0.0);
+    oscPanSlider.textFromValueFunction = [] (double val)
+    {
+        const int pct = juce::roundToInt (juce::jlimit (-100.0, 100.0, val * 100.0));
+        return juce::String (pct == 0 ? 0 : pct);
+    };
+    oscPanSlider.valueFromTextFunction = [] (const juce::String& str)
+    {
+        const auto t = str.trim().toUpperCase();
+        if (t == "C" || t == "CENTER" || t == "CENTRE")
+            return 0.0;
+        const auto clean = t.retainCharacters ("0123456789.-");
+        double v = clean.isNotEmpty() ? clean.getDoubleValue() : 0.0;
+        if (t.containsChar ('L') && v > 0.0)
+            v = -v;
+        return juce::jlimit (-1.0, 1.0, v / 100.0);
+    };
     oscPanSlider.updateText();
 
     // Filtro, Amp Env y Filter Env propios del motor activo (incluidos Noise y Sampler)
@@ -1160,7 +1159,7 @@ void MiSinteEditor::updateOscVisibility()
     oscPanSlider.setColour (juce::Slider::thumbColourId, accent.brighter (0.5f));
     oscPanSlider.setAlpha (cachedUnitOn ? 1.0f : 0.45f);
     oscPanLabel.setAlpha (cachedUnitOn ? 0.85f : 0.45f);
-    oscPanSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, S (32), S (16));
+    oscPanSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, S (38), S (16));
 
     const bool isSp = (activeOscTab == diffrakt::OscSP);
     const bool showVol = onOsc && (isVa || isWt || isFm || isGra || isSp || isNoise || isSampler);
@@ -1176,9 +1175,9 @@ void MiSinteEditor::updateOscVisibility()
         volLabelY = 345;
 
     oscVolLabel.setBounds  (S (22),  S (volLabelY),     S (28),  S (16));
-    oscVolSlider.setBounds (S (52),  S (volLabelY - 1), S (172), S (18));
-    oscPanLabel.setBounds  (S (228), S (volLabelY),     S (26),  S (16));
-    oscPanSlider.setBounds (S (255), S (volLabelY - 5), S (62),  S (26));
+    oscVolSlider.setBounds (S (52),  S (volLabelY - 1), S (166), S (18));
+    oscPanLabel.setBounds  (S (224), S (volLabelY),     S (26),  S (16));
+    oscPanSlider.setBounds (S (250), S (volLabelY - 6), S (68),  S (28));
 
     // Visores
     waveDisplay.setVisible (onOsc && ! isNs && ! isFm && ! isGra && ! isSp);
