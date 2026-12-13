@@ -3,8 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
-// Fixed-size, allocation-free custom equaliser. Each node is a peaking band.
-// Frequencies are logarithmic (20 Hz..20 kHz), gains are +/-18 dB.
+// Fixed-size, allocation-free custom filter: editable peaking nodes followed by a
+// resonant low-pass stage. Frequencies are logarithmic (20 Hz..20 kHz).
 class CustomFilterDSP
 {
 public:
@@ -22,6 +22,20 @@ public:
     {
         for (auto& s : states) s = {};
         for (auto& c : currentCoeffs) c = {};
+        cutoffState = {};
+        currentCutoffCoeffs = {};
+    }
+
+    void setControls (double cutoffHz, double resonance01) noexcept
+    {
+        const double fc = std::clamp (cutoffHz, 20.0, 0.45 * sampleRate);
+        const double r = std::clamp (resonance01, 0.0, 1.0);
+        if (std::abs (fc - cutoffHzCurrent) > 0.1 || std::abs (r - resonanceCurrent) > 1.0e-5)
+        {
+            cutoffHzCurrent = fc;
+            resonanceCurrent = r;
+            dirty = true;
+        }
     }
 
     void setPoint (int index, double normalizedFrequency, double gainDb, bool enabled) noexcept
@@ -55,7 +69,9 @@ public:
         }
         for (int i = 0; i < kPoints; ++i)
         {
-            const double f = 20.0 * std::pow (1000.0, sorted[(size_t) i].x);
+            // CUTOFF moves the complete user-drawn response along the log-frequency axis.
+            const double f = (20.0 * std::pow (1000.0, sorted[(size_t) i].x))
+                           * (cutoffHzCurrent / 20000.0);
             const double gain = sorted[(size_t) i].gain;
             auto& c = coeffs[(size_t) i];
             if (! sorted[(size_t) i].enabled || std::abs (gain) < 0.015)
@@ -63,7 +79,7 @@ public:
                 c = { 1.0, 0.0, 0.0, 0.0, 0.0 };
                 continue;
             }
-            constexpr double q = 0.85;
+            const double q = 1.8 + 10.2 * resonanceCurrent;
             const double A = std::pow (10.0, gain / 40.0);
             const double w = 2.0 * 3.14159265358979323846 * std::clamp (f, 20.0, 0.45 * sampleRate) / sampleRate;
             const double sn = std::sin (w), cs = std::cos (w);
@@ -75,6 +91,19 @@ public:
             c.a1 = (-2.0 * cs) / a0;
             c.a2 = (1.0 - alpha / A) / a0;
         }
+
+        // The Custom curve is hosted inside a real resonant low-pass stage:
+        // CUTOFF and RESO therefore remain functional even with a flat curve.
+        const double w = 2.0 * 3.14159265358979323846 * std::clamp (cutoffHzCurrent, 20.0, 0.45 * sampleRate) / sampleRate;
+        const double cs = std::cos (w), sn = std::sin (w);
+        const double q = 0.7071067811865476 * std::pow (12.0 / 0.7071067811865476, std::pow (resonanceCurrent, 1.12));
+        const double alpha = sn / (2.0 * q);
+        const double a0 = 1.0 + alpha;
+        cutoffCoeffs.b0 = ((1.0 - cs) * 0.5) / a0;
+        cutoffCoeffs.b1 = (1.0 - cs) / a0;
+        cutoffCoeffs.b2 = cutoffCoeffs.b0;
+        cutoffCoeffs.a1 = (-2.0 * cs) / a0;
+        cutoffCoeffs.a2 = (1.0 - alpha) / a0;
         dirty = false;
     }
 
@@ -100,7 +129,20 @@ public:
             s.z2R = c.b2 * r - c.a2 * yr;
             l = yl; r = yr;
         }
-        outL = (float) l; outR = (float) r;
+
+        auto& c = currentCutoffCoeffs;
+        c.b0 += (cutoffCoeffs.b0 - c.b0) * smoothing;
+        c.b1 += (cutoffCoeffs.b1 - c.b1) * smoothing;
+        c.b2 += (cutoffCoeffs.b2 - c.b2) * smoothing;
+        c.a1 += (cutoffCoeffs.a1 - c.a1) * smoothing;
+        c.a2 += (cutoffCoeffs.a2 - c.a2) * smoothing;
+        const double yl = c.b0 * l + cutoffState.z1L;
+        cutoffState.z1L = c.b1 * l - c.a1 * yl + cutoffState.z2L;
+        cutoffState.z2L = c.b2 * l - c.a2 * yl;
+        const double yr = c.b0 * r + cutoffState.z1R;
+        cutoffState.z1R = c.b1 * r - c.a1 * yr + cutoffState.z2R;
+        cutoffState.z2R = c.b2 * r - c.a2 * yr;
+        outL = (float) yl; outR = (float) yr;
     }
 
 private:
@@ -114,6 +156,11 @@ private:
     }};
     std::array<Coeff, kPoints> coeffs {};
     std::array<Coeff, kPoints> currentCoeffs {};
+    Coeff cutoffCoeffs {};
+    Coeff currentCutoffCoeffs {};
+    State cutoffState {};
+    double cutoffHzCurrent = 20000.0;
+    double resonanceCurrent = 0.1;
     std::array<State, kPoints> states {};
     double smoothing = 0.002;
     bool dirty = true;

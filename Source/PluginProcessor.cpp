@@ -49,6 +49,13 @@ MiSinteProcessor::MiSinteProcessor()
             u.envAmount  = apvts.getRawParameterValue (p + "envamt");
             u.keyTrack   = apvts.getRawParameterValue (p + "keytrack");
             u.filterDrive= apvts.getRawParameterValue (p + "drive");
+            for (int point = 0; point < 8; ++point)
+            {
+                const auto suffix = juce::String (point);
+                u.customFreq[(size_t) point] = apvts.getRawParameterValue (p + "cf" + suffix + "x");
+                u.customGain[(size_t) point] = apvts.getRawParameterValue (p + "cf" + suffix + "g");
+                u.customEnabled[(size_t) point] = apvts.getRawParameterValue (p + "cf" + suffix + "on");
+            }
 
             u.attack   = apvts.getRawParameterValue (p + "attack");
             u.decay    = apvts.getRawParameterValue (p + "decay");
@@ -113,6 +120,13 @@ MiSinteProcessor::MiSinteProcessor()
     noiseParams.envamt     = apvts.getRawParameterValue ("noise_envamt");
     noiseParams.keytrack   = apvts.getRawParameterValue ("noise_keytrack");
     noiseParams.drive      = apvts.getRawParameterValue ("noise_drive");
+    for (int point = 0; point < 8; ++point)
+    {
+        const auto suffix = juce::String (point);
+        noiseParams.customFreq[(size_t) point] = apvts.getRawParameterValue ("noise_cf" + suffix + "x");
+        noiseParams.customGain[(size_t) point] = apvts.getRawParameterValue ("noise_cf" + suffix + "g");
+        noiseParams.customEnabled[(size_t) point] = apvts.getRawParameterValue ("noise_cf" + suffix + "on");
+    }
     noiseParams.attack     = apvts.getRawParameterValue ("noise_attack");
     noiseParams.decay      = apvts.getRawParameterValue ("noise_decay");
     noiseParams.sustain    = apvts.getRawParameterValue ("noise_sustain");
@@ -145,6 +159,13 @@ MiSinteProcessor::MiSinteProcessor()
     vp.sampler.envamt         = apvts.getRawParameterValue ("smp_envamt");
     vp.sampler.keytrack       = apvts.getRawParameterValue ("smp_keytrack");
     vp.sampler.drive          = apvts.getRawParameterValue ("smp_drive");
+    for (int point = 0; point < 8; ++point)
+    {
+        const auto suffix = juce::String (point);
+        vp.sampler.customFreq[(size_t) point] = apvts.getRawParameterValue ("smp_cf" + suffix + "x");
+        vp.sampler.customGain[(size_t) point] = apvts.getRawParameterValue ("smp_cf" + suffix + "g");
+        vp.sampler.customEnabled[(size_t) point] = apvts.getRawParameterValue ("smp_cf" + suffix + "on");
+    }
     vp.sampler.attack         = apvts.getRawParameterValue ("smp_attack");
     vp.sampler.decay          = apvts.getRawParameterValue ("smp_decay");
     vp.sampler.sustain        = apvts.getRawParameterValue ("smp_sustain");
@@ -549,8 +570,10 @@ bool MiSinteProcessor::loadSpectralFile (int layer, const juce::File& file, bool
     if (! spectral::analyseAudio (mono.data(), (int) mono.size(), loaded->sampleRate, frames, numFrames, rootHz))
         return false;
 
-    // Analisis completo para el modo RESYNTH (STFT de toda la muestra, hasta 20 s)
+    // Analisis completo para RESYNTH. Si el archivo es demasiado corto o no
+    // puede analizarse, se conserva el modo armonico basado en SpectrumStore.
     std::shared_ptr<const resynth::Analysis> analysis = resynth::analyse (mono.data(), (int) mono.size(), loaded->sampleRate);
+    const bool canResynth = (analysis != nullptr);
 
     {
         const juce::ScopedLock sl (getCallbackLock());
@@ -566,13 +589,19 @@ bool MiSinteProcessor::loadSpectralFile (int layer, const juce::File& file, bool
     if (enableUnit)
     {
         const auto prefix = diffrakt::unitPrefix (layer, diffrakt::OscSP);
-        for (const char* id : { "sp_audio", "sp_mode", "on" })
+        for (const char* id : { "sp_audio", "on" })
             if (auto* p = apvts.getParameter (prefix + id))
             {
                 p->beginChangeGesture();
                 p->setValueNotifyingHost (1.0f);
                 p->endChangeGesture();
             }
+        if (auto* mode = apvts.getParameter (prefix + "sp_mode"))
+        {
+            mode->beginChangeGesture();
+            mode->setValueNotifyingHost (canResynth ? 1.0f : 0.0f);
+            mode->endChangeGesture();
+        }
     }
     return true;
 }

@@ -70,6 +70,7 @@ public:
         curMode = std::clamp (mode, 0, (int) Custom);
         curReso = std::clamp (reso01, 0.0, 1.0);
         curFc   = std::clamp (fcHz, 20.0, 0.45 * sampleRate);
+        customFilter.setControls (curFc, curReso);
 
         // Musical resonance range: Q 0.707 .. 12.0. The exponential
         // taper gives useful movement through the full knob travel without

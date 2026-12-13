@@ -99,7 +99,14 @@ public:
             for (int i = 0; i <= customSteps; ++i)
             {
                 const double xNorm = (double) i / (double) customSteps;
-                double db = 0.0;
+                const double freqHz = 20.0 * std::pow (1000.0, xNorm);
+                const double fc = cutoffRaw != nullptr ? juce::jlimit (20.0, 20000.0, (double) cutoffRaw->load()) : 20000.0;
+                const double reso = resoRaw != nullptr ? juce::jlimit (0.0, 1.0, (double) resoRaw->load()) : 0.1;
+                const double ratio = freqHz / fc;
+                double db = -10.0 * std::log10 (1.0 + ratio * ratio * ratio * ratio);
+                const double resonanceWidth = 0.18 + 0.18 * (1.0 - reso);
+                const double resonancePos = std::log2 (freqHz / fc) / resonanceWidth;
+                db += 12.0 * reso * std::exp (-0.5 * resonancePos * resonancePos);
                 for (int point = 0; point < 8; ++point)
                 {
                     const double px = customFreqRaw[(size_t) point] ? customFreqRaw[(size_t) point]->load() : (double) point / 7.0;
@@ -108,7 +115,7 @@ public:
                     if (enabled)
                     {
                         const double d = (xNorm - px) * 7.0;
-                        db += pg * std::exp (-0.5 * d * d / (0.85 * 0.85));
+                        db += pg * std::exp (-0.5 * d * d / (0.32 * 0.32));
                     }
                 }
                 const float x = area.getX() + area.getWidth() * (float) xNorm;
@@ -184,6 +191,17 @@ public:
             selectedPoint = -1;
             repaint();
             return;
+        }
+        if (selectedPoint < 0 && ! e.mods.isRightButtonDown())
+        {
+            // Single-click on empty space creates a new node; keep dragging to draw it.
+            for (int i = 0; i < 8; ++i)
+                if (customEnabledRaw[(size_t) i] == nullptr || customEnabledRaw[(size_t) i]->load() < 0.5f)
+                {
+                    selectedPoint = i;
+                    setCustomEnabled (selectedPoint, true);
+                    break;
+                }
         }
         if (selectedPoint >= 0)
         {

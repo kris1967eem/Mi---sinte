@@ -68,6 +68,9 @@ struct OscUnitParams
     std::atomic<float>* envAmount  = nullptr;
     std::atomic<float>* keyTrack   = nullptr;
     std::atomic<float>* filterDrive= nullptr;
+    std::array<std::atomic<float>*, 8> customFreq {};
+    std::array<std::atomic<float>*, 8> customGain {};
+    std::array<std::atomic<float>*, 8> customEnabled {};
 
     std::atomic<float>* attack  = nullptr;
     std::atomic<float>* decay   = nullptr;
@@ -1182,6 +1185,13 @@ private:
                 const double keyOctaves = ((rt.glideNote - 60.0) / 12.0) * keyTrack;
                 const double fc = juce::jlimit (20.0, 0.45 * sr, cutoffBase * mod * std::exp2 (keyOctaves));
                 rt.filter.setParams (filterType, fc, resoEff);
+                for (int point = 0; point < 8; ++point)
+                {
+                    const double x = up.customFreq[(size_t) point] ? up.customFreq[(size_t) point]->load (std::memory_order_relaxed) : (double) point / 7.0;
+                    const double g = up.customGain[(size_t) point] ? up.customGain[(size_t) point]->load (std::memory_order_relaxed) : 0.0;
+                    const bool enabled = up.customEnabled[(size_t) point] && up.customEnabled[(size_t) point]->load (std::memory_order_relaxed) > 0.5f;
+                    rt.filter.setCustomPoint (point, x, g, enabled);
+                }
 
                 if (up.dispFilter != nullptr && noteId == params.noteCounter->load (std::memory_order_relaxed))
                 {

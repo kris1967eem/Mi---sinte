@@ -404,7 +404,7 @@ inline const Fft& fft() noexcept { static const Fft f; return f; }
 inline bool analyseAudio (const float* mono, int numSamples, double sr,
                           std::vector<float>& outFrames, int& nFrames, float& rootHz)
 {
-    constexpr int N = 4096;
+    static constexpr int N = 4096;
     if (mono == nullptr || numSamples < 256 || sr <= 0.0)
         return false;
 
