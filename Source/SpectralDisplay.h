@@ -125,7 +125,7 @@ public:
         // marca de version: permite saber que compilacion se esta ejecutando
         g.setFont (juce::Font (juce::FontOptions (8.5f)));
         g.setColour (juce::Colours::white.withAlpha (0.22f));
-        g.drawText ("SP v4", juce::roundToInt (bounds.getRight()) - 40, juce::roundToInt (bounds.getBottom()) - 11,
+        g.drawText ("SP v5", juce::roundToInt (bounds.getRight()) - 40, juce::roundToInt (bounds.getBottom()) - 11,
                     36, 10, juce::Justification::right);
 
         if (dragHover)
@@ -170,7 +170,7 @@ public:
 
         g.setFont (juce::Font (juce::FontOptions (8.5f)));
         g.setColour (juce::Colours::white.withAlpha (0.22f));
-        g.drawText ("SP v4", juce::roundToInt (bounds.getRight()) - 40, juce::roundToInt (bounds.getBottom()) - 11,
+        g.drawText ("SP v5", juce::roundToInt (bounds.getRight()) - 40, juce::roundToInt (bounds.getBottom()) - 11,
                     36, 10, juce::Justification::right);
 
         if (dragHover)
