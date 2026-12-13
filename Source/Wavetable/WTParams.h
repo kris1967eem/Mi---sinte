@@ -19,17 +19,22 @@ namespace detail
 {
     inline constexpr WarpModeSpec kWarpModeTable[] =
     {
-        { WTOscillator::WarpOff,        "Off",        "OFF",        "OFF"   },
-        { WTOscillator::WarpBendPlus,   "Bend+",      "BEND+",      "BEND+" },
-        { WTOscillator::WarpBendMinus,  "Bend-",      "BEND-",      "BEND-" },
-        { WTOscillator::WarpSync,       "Sync",       "SYNC",       "SYNC"  },
-        { WTOscillator::WarpSqueeze,    "Squeeze",    "SQUZ",       "SQUZ"  },
-        { WTOscillator::WarpInharmonic, "Inharmonic", "INHARMONIC", "INHAR" },
-        { WTOscillator::WarpFreqShift,  "Freq Shift", "FREQ SHIFT", "F.SHF" },
-        { WTOscillator::WarpFold,       "Fold",       "FOLD",       "FOLD"  },
-        { WTOscillator::WarpMirror,     "Mirror",     "MIRROR",     "MIRR"  },
-        { WTOscillator::WarpPhasePM,    "Phase PM",   "PHASE PM",   "PH.PM" },
-        { WTOscillator::WarpFormant,    "Formant",    "FORMANT",    "FORM"  }
+        { WTOscillator::WarpOff,               "Off",             "OFF",             "OFF"   },
+        { WTOscillator::WarpBendPlus,          "Bend+",           "BEND+",           "BEND+" },
+        { WTOscillator::WarpBendMinus,         "Bend-",           "BEND-",           "BEND-" },
+        { WTOscillator::WarpSync,              "Sync",            "SYNC",            "SYNC"  },
+        { WTOscillator::WarpSqueeze,           "Squeeze",         "SQUZ",            "SQUZ"  },
+        { WTOscillator::WarpInharmonic,        "Inharmonic",      "INHARMONIC",      "INHAR" },
+        { WTOscillator::WarpFreqShift,         "Freq Shift",      "FREQ SHIFT",      "F.SHF" },
+        { WTOscillator::WarpFold,              "Fold",            "FOLD",            "FOLD"  },
+        { WTOscillator::WarpMirror,            "Mirror",          "MIRROR",          "MIRR"  },
+        { WTOscillator::WarpPhasePM,           "Phase PM",        "PHASE PM",        "PH.PM" },
+        { WTOscillator::WarpVocal,             "Vocal",           "VOCAL",           "VOCAL" },
+        { WTOscillator::WarpHarmonicKey,       "Harmonic Key",    "HARMONIC KEY",    "H.KEY" },
+        { WTOscillator::WarpStackOctavePlus,   "Stack Octave+",   "STACK OCTAVE+",   "ST.O+" },
+        { WTOscillator::WarpStackHarmonicPlus, "Stack Harmonic+", "STACK HARMONIC+", "ST.H+" },
+        { WTOscillator::WarpComb3x,            "Comb 3x",         "COMB 3X",         "COMB3" },
+        { WTOscillator::WarpSpirit,            "Spirit",          "SPIRIT",          "SPIRT" }
     };
 
     static_assert (std::size (kWarpModeTable) == static_cast<size_t> (WTOscillator::kNumWarpModes),
