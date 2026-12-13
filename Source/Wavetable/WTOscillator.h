@@ -1,10 +1,11 @@
 #pragma once
 
-#include <array>
-#include <cstdint>
 #include <memory>
 #include <cmath>
 #include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstddef>
 #include "WTData.h"
 
 namespace wavetable
@@ -13,20 +14,23 @@ namespace wavetable
 class WTOscillator
 {
 public:
-    enum WarpMode : int
+    enum WarpMode
     {
-        WarpOff = 0,
-        WarpBendPlus = 1,
-        WarpBendMinus = 2,
-        WarpSync = 3,
-        WarpSqueeze = 4,
+        WarpOff        = 0,
+        WarpBendPlus   = 1,
+        WarpBendMinus  = 2,
+        WarpSync       = 3,
+        WarpSqueeze    = 4,
         WarpInharmonic = 5,
-        WarpFreqShift = 6,
-        WarpFold = 7,
-        WarpMirror = 8,
-        WarpPhasePM = 9,
-        kNumWarpModes = 10
+        WarpFreqShift  = 6,
+        WarpFold       = 7,
+        WarpMirror     = 8,
+        WarpPhasePM    = 9,
+        WarpFormant    = 10,
+        kNumWarpModes  = 11
     };
+
+    static constexpr int kModalHarmonics = 48;
 
     WTOscillator() = default;
     ~WTOscillator() = default;
@@ -52,6 +56,12 @@ public:
     void process(float* outL, float* outR, int numSamples);
 
     void resetPhase(float phase01 = 0.0f);
+
+    static float computeFormantGain(float freqHz, float amt01) noexcept;
+
+    static void renderModalPreview(const float* srcWave, int srcSamples,
+                                   int mode, float amt,
+                                   float* dstWave, int dstSamples) noexcept;
 
     static inline float warpPhase(float p, int mode, float amt, float pmFeedback = 0.0f) noexcept
     {
@@ -84,14 +94,15 @@ public:
             }
             case WarpMirror:
             {
-                const float t = std::max(0.15f, 1.0f - 0.85f * amt);
-                const float res = (p < t) ? (p / t)
-                                          : (1.0f - (p - t) / std::max(0.001f, 1.0f - t));
-                return std::clamp(res, 0.0f, 0.9999999f);
+                const float split = std::max(0.5f, 1.0f - 0.5f * amt);
+                if (p < split)
+                    return p / split;
+                const float rem = std::max(1.0e-5f, 1.0f - split);
+                return std::clamp(1.0f - (p - split) / rem, 0.0f, 0.9999999f);
             }
             case WarpPhasePM:
             {
-                const float q = p + 0.65f * amt * pmFeedback;
+                const float q = p + 0.45f * amt * pmFeedback;
                 return q - std::floor(q);
             }
             default:
@@ -103,7 +114,7 @@ public:
     {
         if (mode == WarpFold && amt > 0.001f)
         {
-            const float drive = 1.0f + 6.0f * amt;
+            const float drive = 1.0f + 5.0f * amt;
             const float u = 0.25f * (s * drive) + 0.25f;
             const float fracU = u - std::floor(u);
             return 1.0f - 4.0f * std::abs(fracU - 0.5f);
@@ -111,16 +122,7 @@ public:
         return s;
     }
 
-    static void renderModalPreview(const float* frameSamples,
-                                   int numFrameSamples,
-                                   int mode,
-                                   float amt,
-                                   float* outSamples,
-                                   int outCount) noexcept;
-
 private:
-    static constexpr int kModalHarmonics = 48;
-
     static inline float hermite4(float xm1, float x0, float x1, float x2, float t) noexcept
     {
         const float c0 = x0;
@@ -132,7 +134,9 @@ private:
 
     inline bool isModalWarp() const noexcept
     {
-        return warpMode == WarpInharmonic || warpMode == WarpFreqShift;
+        return warpMode == WarpInharmonic
+            || warpMode == WarpFreqShift
+            || warpMode == WarpFormant;
     }
 
     inline float readSampleFast(const float* data, float phase01) const noexcept;
@@ -153,7 +157,7 @@ private:
     bool spectralMode = false;
     bool oneShot = false;
     bool oneShotFinished = false;
-    int warpMode = WarpOff;
+    int warpMode = 0;
     float warpAmount = 0.0f;
     bool highQuality = true;
     int currentMip = 0;
@@ -165,18 +169,18 @@ private:
     const float* ptr0 = nullptr;
     const float* ptr1 = nullptr;
 
-    // Estado para Self-FM (Phase PM)
+    // Feedback para Phase PM
     float pmPrev0 = 0.0f;
     float pmPrev1 = 0.0f;
 
-    // Banco modal sin aliasing para Inharmonic y Freq Shift
+    // Estado del banco aditivo modal (Inharmonic / Freq Shift / Formant)
     std::array<float, kModalHarmonics> modalAmp {};
-    std::array<uint32_t, kModalHarmonics> modalPhaseOff {};
+    std::array<float, kModalHarmonics> modalEffAmp {};
     std::array<uint32_t, kModalHarmonics> modalPhase {};
+    std::array<uint32_t, kModalHarmonics> modalPhaseOff {};
     std::array<uint32_t, kModalHarmonics> modalInc {};
     int modalMaxHarmonic = 0;
     bool modalIncsDirty = true;
-
     const WavetableData* lastFftWt = nullptr;
     int lastFftF0 = -1;
     int lastFftF1 = -1;
