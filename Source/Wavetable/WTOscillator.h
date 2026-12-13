@@ -16,18 +16,24 @@ class WTOscillator
 public:
     enum WarpMode
     {
-        WarpOff        = 0,
-        WarpBendPlus   = 1,
-        WarpBendMinus  = 2,
-        WarpSync       = 3,
-        WarpSqueeze    = 4,
-        WarpInharmonic = 5,
-        WarpFreqShift  = 6,
-        WarpFold       = 7,
-        WarpMirror     = 8,
-        WarpPhasePM    = 9,
-        WarpFormant    = 10,
-        kNumWarpModes  = 11
+        WarpOff               = 0,
+        WarpBendPlus          = 1,
+        WarpBendMinus         = 2,
+        WarpSync              = 3,
+        WarpSqueeze           = 4,
+        WarpInharmonic        = 5,
+        WarpFreqShift         = 6,
+        WarpFold              = 7,
+        WarpMirror            = 8,
+        WarpPhasePM           = 9,
+        WarpVocal             = 10,
+        WarpFormant           = WarpVocal, // Alias de compatibilidad
+        WarpHarmonicKey       = 11,
+        WarpStackOctavePlus   = 12,
+        WarpStackHarmonicPlus = 13,
+        WarpComb3x            = 14,
+        WarpSpirit            = 15,
+        kNumWarpModes         = 16
     };
 
     static constexpr int kModalHarmonics = 48;
@@ -58,6 +64,8 @@ public:
     void resetPhase(float phase01 = 0.0f);
 
     static float computeFormantGain(float freqHz, float amt01) noexcept;
+    static float computeHarmonicKeyGain(int harmonicIndex, float fundHz, float amt01) noexcept;
+    static float computeComb3xGain(int harmonicIndex, float amt01) noexcept;
 
     static void renderModalPreview(const float* srcWave, int srcSamples,
                                    int mode, float amt,
@@ -136,11 +144,15 @@ private:
     {
         return warpMode == WarpInharmonic
             || warpMode == WarpFreqShift
-            || warpMode == WarpFormant;
+            || warpMode == WarpVocal
+            || warpMode == WarpHarmonicKey
+            || warpMode == WarpComb3x;
     }
 
     inline float readSampleFast(const float* data, float phase01) const noexcept;
     void refreshFramePointers() noexcept;
+    void refreshStackPointers() noexcept;
+    void updateMipLevels() noexcept;
     void syncModalPhasesFromMaster() noexcept;
     void updateModalSpectrum() noexcept;
     void updateModalIncrements() noexcept;
@@ -161,6 +173,8 @@ private:
     float warpAmount = 0.0f;
     bool highQuality = true;
     int currentMip = 0;
+    int stackMip0 = 0;
+    int stackMip1 = 0;
 
     // Estado cacheado a tasa de control para maxima velocidad en processSample()
     int cachedF0 = 0;
@@ -168,12 +182,25 @@ private:
     float cachedFrac = 0.0f;
     const float* ptr0 = nullptr;
     const float* ptr1 = nullptr;
+    const float* stackPtr0_A = nullptr;
+    const float* stackPtr1_A = nullptr;
+    const float* stackPtr0_B = nullptr;
+    const float* stackPtr1_B = nullptr;
 
     // Feedback para Phase PM
     float pmPrev0 = 0.0f;
     float pmPrev1 = 0.0f;
 
-    // Estado del banco aditivo modal (Inharmonic / Freq Shift / Formant)
+    // Estado por voz para Spirit (FM con ruido suavizado)
+    uint32_t spiritRng = 0x9E3779B9u;
+    float spiritSlow = 0.0f;
+    float spiritFast = 0.0f;
+    float spiritSlowCoef = 0.006f;
+    float spiritFastCoef = 0.28f;
+    float spiritSlowGain = 1.0f;
+    float spiritFastGain = 1.0f;
+
+    // Estado del banco aditivo modal
     std::array<float, kModalHarmonics> modalAmp {};
     std::array<float, kModalHarmonics> modalEffAmp {};
     std::array<uint32_t, kModalHarmonics> modalPhase {};
