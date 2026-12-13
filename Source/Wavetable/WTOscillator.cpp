@@ -1,6 +1,7 @@
 #include "WTOscillator.h"
 #include <juce_dsp/juce_dsp.h>
 #include <algorithm>
+#include <atomic>
 
 namespace wavetable
 {
@@ -39,6 +40,16 @@ namespace
         const float frac = static_cast<float>((ph >> 9) & 0xFFFu) * (1.0f / 4096.0f);
         const float a = lut[idx0];
         return a + (lut[idx1] - a) * frac;
+    }
+
+    uint32_t nextSpiritSeed() noexcept
+    {
+        static std::atomic<uint32_t> counter { 0x13579BDFu };
+        uint32_t z = counter.fetch_add(0x9E3779B9u, std::memory_order_relaxed);
+        z = (z ^ (z >> 16)) * 0x85EBCA6Bu;
+        z = (z ^ (z >> 13)) * 0xC2B2AE35u;
+        z = z ^ (z >> 16);
+        return (z != 0u) ? z : 0x9E3779B9u;
     }
 }
 
@@ -82,6 +93,47 @@ float WTOscillator::computeFormantGain(float freqHz, float amt01) noexcept
     return total;
 }
 
+float WTOscillator::computeHarmonicKeyGain(int harmonicIndex, float fundHz, float amt01) noexcept
+{
+    const float safeFund = std::max(20.0f, fundHz);
+    const float octFromC4 = std::log2(safeFund / 261.6256f);
+    const float keyScale = std::clamp(std::exp2(octFromC4 * 0.35f), 0.45f, 2.25f);
+
+    const float a = std::clamp(amt01, 0.0f, 1.0f);
+    const float k = static_cast<float>(harmonicIndex);
+    const float centerK = 1.0f + a * 24.0f * keyScale;
+    const float widthK = 2.2f + a * 7.5f;
+    const float d = (k - centerK) / widthK;
+
+    const float bell = std::exp(-0.5f * d * d);
+    const float ripple = 0.65f + 0.35f * std::cos(juce::MathConstants<float>::pi * k * (0.15f + 0.85f * a));
+    const float fundKeep = std::exp(-0.35f * a * (k - 1.0f));
+    return 0.06f + 0.94f * std::clamp(bell * ripple + 0.35f * fundKeep, 0.0f, 1.35f);
+}
+
+float WTOscillator::computeComb3xGain(int harmonicIndex, float amt01) noexcept
+{
+    const float a = std::clamp(amt01, 0.0f, 1.0f);
+    const float g = 0.64f * std::pow(a, 0.65f);
+    if (g <= 1.0e-4f)
+        return 1.0f;
+
+    const float tau1 = 0.025f + 0.445f * a;
+    const float tau2 = tau1 * 1.498f;
+    const float tau3 = tau1 * 2.236f;
+    const float k = static_cast<float>(harmonicIndex);
+
+    auto stageMag = [g, k](float tau) noexcept
+    {
+        const float theta = juce::MathConstants<float>::twoPi * k * tau;
+        const float denomSq = std::max(1.0e-4f, 1.0f + g * g - 2.0f * g * std::cos(theta));
+        return (1.0f - g) / std::sqrt(denomSq);
+    };
+
+    const float m = stageMag(tau1) * stageMag(tau2) * stageMag(tau3);
+    return std::clamp(m, 0.02f, 1.5f);
+}
+
 void WTOscillator::renderModalPreview(const float* srcWave, int srcSamples,
                                       int mode, float amt,
                                       float* dstWave, int dstSamples) noexcept
@@ -110,6 +162,7 @@ void WTOscillator::renderModalPreview(const float* srcWave, int srcSamples,
 
     float rawEnergy = 0.0f;
     float shapedEnergy = 0.0f;
+    const bool hasAmpShape = (mode == WarpVocal || mode == WarpHarmonicKey || mode == WarpComb3x);
 
     for (int k = 1; k <= kModalHarmonics; ++k)
     {
@@ -124,9 +177,16 @@ void WTOscillator::renderModalPreview(const float* srcWave, int srcSamples,
         else
             phOff[idx] = 0.0f;
 
-        if (mode == WarpFormant)
+        if (hasAmpShape)
         {
-            const float gain = computeFormantGain(static_cast<float>(k) * kPreviewRefHz, amt);
+            float gain = 1.0f;
+            if (mode == WarpVocal)
+                gain = computeFormantGain(static_cast<float>(k) * kPreviewRefHz, amt);
+            else if (mode == WarpHarmonicKey)
+                gain = computeHarmonicKeyGain(k, kPreviewRefHz, amt);
+            else if (mode == WarpComb3x)
+                gain = computeComb3xGain(k, amt);
+
             const float e = mag * gain;
             effAmps[idx] = e;
             rawEnergy += mag * mag;
@@ -138,9 +198,9 @@ void WTOscillator::renderModalPreview(const float* srcWave, int srcSamples,
         }
     }
 
-    if (mode == WarpFormant && shapedEnergy > 1.0e-9f)
+    if (hasAmpShape && shapedEnergy > 1.0e-9f)
     {
-        const float makeup = std::clamp(std::sqrt(rawEnergy / shapedEnergy), 0.75f, 2.2f);
+        const float makeup = std::clamp(std::sqrt(rawEnergy / shapedEnergy), 0.75f, 2.25f);
         for (float& e : effAmps)
             e *= makeup;
     }
@@ -189,12 +249,23 @@ void WTOscillator::prepare(double sampleRate)
     phase = 0.0f;
     inc = 0.0f;
     currentMip = 0;
+    stackMip0 = 0;
+    stackMip1 = 0;
     oneShotFinished = false;
     pmPrev0 = 0.0f;
     pmPrev1 = 0.0f;
     smoothedPosition = targetPosition;
     lastFftWt = nullptr;
     modalIncsDirty = true;
+
+    spiritRng = nextSpiritSeed();
+    spiritSlow = 0.0f;
+    spiritFast = 0.0f;
+    spiritSlowCoef = static_cast<float>(1.0 - std::exp(-juce::MathConstants<double>::twoPi * 45.0 / sr));
+    spiritFastCoef = static_cast<float>(1.0 - std::exp(-juce::MathConstants<double>::twoPi * 2400.0 / sr));
+    spiritSlowGain = std::sqrt((2.0f - spiritSlowCoef) / std::max(1.0e-5f, spiritSlowCoef));
+    spiritFastGain = std::sqrt((2.0f - spiritFastCoef) / std::max(1.0e-5f, spiritFastCoef));
+
     // Coeficiente adaptado a tasa de control (~16 muestras por paso -> ~5 ms de suavizado)
     posSmoothCoef = static_cast<float>(1.0 - std::exp(-16.0 / (0.005 * sr)));
     updateControl();
@@ -207,6 +278,7 @@ void WTOscillator::setWavetable(std::shared_ptr<const WavetableData> wt)
         wavetable = std::move(wt);
         lastFftWt = nullptr;
     }
+    updateMipLevels();
     refreshFramePointers();
 }
 
@@ -247,6 +319,7 @@ void WTOscillator::setWarpMode(int mode)
             syncModalPhasesFromMaster();
             updateModalSpectrum();
         }
+        updateMipLevels();
     }
 }
 
@@ -257,6 +330,7 @@ void WTOscillator::setWarpAmount(float amt)
     {
         warpAmount = clamped;
         modalIncsDirty = true;
+        updateMipLevels();
     }
 }
 
@@ -274,6 +348,53 @@ void WTOscillator::setFrequency(float hz)
     setIncrement(clamped / static_cast<float>(sr), sr);
 }
 
+void WTOscillator::updateMipLevels() noexcept
+{
+    if (!wavetable)
+        return;
+
+    float bwFactor = 1.0f;
+    switch (warpMode)
+    {
+        case WarpBendPlus:
+        case WarpBendMinus: bwFactor = 1.0f + 2.5f * warpAmount; break;
+        case WarpSync:      bwFactor = 1.0f + 7.0f * warpAmount; break;
+        case WarpSqueeze:   bwFactor = 1.0f + 5.0f * warpAmount; break;
+        case WarpFold:      bwFactor = 1.0f + 4.0f * warpAmount; break;
+        case WarpMirror:    bwFactor = 1.0f / std::max(0.5f, 1.0f - 0.5f * warpAmount); break;
+        case WarpPhasePM:   bwFactor = 1.0f + 4.0f * warpAmount; break;
+        case WarpSpirit:    bwFactor = 1.0f + 1.8f * warpAmount; break;
+        default: break;
+    }
+
+    const float baseHz = inc * static_cast<float>(sr);
+    const int newMip = WavetableData::mipForFrequency(baseHz * bwFactor, static_cast<float>(sr));
+
+    int newStack0 = newMip;
+    int newStack1 = newMip;
+    if (warpMode == WarpStackOctavePlus)
+    {
+        newStack0 = WavetableData::mipForFrequency(baseHz * 2.0f, static_cast<float>(sr));
+        newStack1 = newStack0;
+    }
+    else if (warpMode == WarpStackHarmonicPlus)
+    {
+        const float u = warpAmount * 6.0f;
+        const int h0 = std::min(2 + static_cast<int>(u), 8);
+        const int h1 = std::min(h0 + 1, 8);
+        newStack0 = WavetableData::mipForFrequency(baseHz * static_cast<float>(h0), static_cast<float>(sr));
+        newStack1 = WavetableData::mipForFrequency(baseHz * static_cast<float>(h1), static_cast<float>(sr));
+    }
+
+    if (newMip != currentMip || newStack0 != stackMip0 || newStack1 != stackMip1)
+    {
+        currentMip = newMip;
+        stackMip0 = newStack0;
+        stackMip1 = newStack1;
+        refreshFramePointers();
+    }
+}
+
 void WTOscillator::setIncrement(float dt01, double sampleRate)
 {
     if (sampleRate > 0.0)
@@ -286,28 +407,7 @@ void WTOscillator::setIncrement(float dt01, double sampleRate)
         modalIncsDirty = true;
     }
 
-    if (wavetable)
-    {
-        float bwFactor = 1.0f;
-        switch (warpMode)
-        {
-            case WarpBendPlus:
-            case WarpBendMinus: bwFactor = 1.0f + 2.5f * warpAmount; break;
-            case WarpSync:      bwFactor = 1.0f + 7.0f * warpAmount; break;
-            case WarpSqueeze:   bwFactor = 1.0f + 5.0f * warpAmount; break;
-            case WarpFold:      bwFactor = 1.0f + 4.0f * warpAmount; break;
-            case WarpMirror:    bwFactor = 1.0f / std::max(0.5f, 1.0f - 0.5f * warpAmount); break;
-            case WarpPhasePM:   bwFactor = 1.0f + 4.0f * warpAmount; break;
-            default: break;
-        }
-        const float hz = inc * static_cast<float>(sr) * bwFactor;
-        const int newMip = WavetableData::mipForFrequency(hz, static_cast<float>(sr));
-        if (newMip != currentMip)
-        {
-            currentMip = newMip;
-            refreshFramePointers();
-        }
-    }
+    updateMipLevels();
 }
 
 void WTOscillator::resetPhase(float phase01)
@@ -316,6 +416,8 @@ void WTOscillator::resetPhase(float phase01)
     oneShotFinished = false;
     pmPrev0 = 0.0f;
     pmPrev1 = 0.0f;
+    spiritSlow = 0.0f;
+    spiritFast = 0.0f;
     smoothedPosition = targetPosition;
     syncModalPhasesFromMaster();
     updateControl();
@@ -331,12 +433,40 @@ void WTOscillator::syncModalPhasesFromMaster() noexcept
     }
 }
 
+void WTOscillator::refreshStackPointers() noexcept
+{
+    if (!wavetable)
+    {
+        stackPtr0_A = nullptr;
+        stackPtr1_A = nullptr;
+        stackPtr0_B = nullptr;
+        stackPtr1_B = nullptr;
+        return;
+    }
+
+    if (spectralMode)
+    {
+        stackPtr0_A = wavetable->spectralFrame(cachedF0, stackMip0);
+        stackPtr1_A = wavetable->spectralFrame(cachedF1, stackMip0);
+        stackPtr0_B = wavetable->spectralFrame(cachedF0, stackMip1);
+        stackPtr1_B = wavetable->spectralFrame(cachedF1, stackMip1);
+    }
+    else
+    {
+        stackPtr0_A = wavetable->frame(cachedF0, stackMip0);
+        stackPtr1_A = wavetable->frame(cachedF1, stackMip0);
+        stackPtr0_B = wavetable->frame(cachedF0, stackMip1);
+        stackPtr1_B = wavetable->frame(cachedF1, stackMip1);
+    }
+}
+
 void WTOscillator::refreshFramePointers() noexcept
 {
     if (!wavetable)
     {
         ptr0 = nullptr;
         ptr1 = nullptr;
+        refreshStackPointers();
         return;
     }
 
@@ -350,6 +480,8 @@ void WTOscillator::refreshFramePointers() noexcept
         ptr0 = wavetable->frame(cachedF0, currentMip);
         ptr1 = wavetable->frame(cachedF1, currentMip);
     }
+
+    refreshStackPointers();
 }
 
 void WTOscillator::updateModalSpectrum() noexcept
@@ -431,7 +563,10 @@ void WTOscillator::updateModalIncrements() noexcept
     const float expPower = 1.0f + 0.75f * warpAmount;
     const float shiftHz = (warpAmount * warpAmount) * 1200.0f;
     const float shiftDt = (sr > 0.0) ? (shiftHz / static_cast<float>(sr)) : 0.0f;
-    const bool isFormant = (warpMode == WarpFormant);
+    const float fundHz = std::max(20.0f, inc * static_cast<float>(sr));
+    const bool hasAmpShape = (warpMode == WarpVocal
+                              || warpMode == WarpHarmonicKey
+                              || warpMode == WarpComb3x);
 
     float rawEnergy = 0.0f;
     float shapedEnergy = 0.0f;
@@ -452,10 +587,17 @@ void WTOscillator::updateModalIncrements() noexcept
         if (dtK > 0.0f && dtK < 0.45f)
         {
             modalInc[idx] = static_cast<uint32_t>(static_cast<double>(dtK) * 4294967296.0);
-            if (isFormant)
+            if (hasAmpShape)
             {
-                const float freqHz = dtK * static_cast<float>(sr);
-                const float eff = amp * computeFormantGain(freqHz, warpAmount);
+                float gain = 1.0f;
+                if (warpMode == WarpVocal)
+                    gain = computeFormantGain(dtK * static_cast<float>(sr), warpAmount);
+                else if (warpMode == WarpHarmonicKey)
+                    gain = computeHarmonicKeyGain(k, fundHz, warpAmount);
+                else if (warpMode == WarpComb3x)
+                    gain = computeComb3xGain(k, warpAmount);
+
+                const float eff = amp * gain;
                 modalEffAmp[idx] = eff;
                 rawEnergy += amp * amp;
                 shapedEnergy += eff * eff;
@@ -472,9 +614,9 @@ void WTOscillator::updateModalIncrements() noexcept
         }
     }
 
-    if (isFormant && shapedEnergy > 1.0e-9f)
+    if (hasAmpShape && shapedEnergy > 1.0e-9f)
     {
-        const float makeup = std::clamp(std::sqrt(rawEnergy / shapedEnergy), 0.75f, 2.2f);
+        const float makeup = std::clamp(std::sqrt(rawEnergy / shapedEnergy), 0.75f, 2.25f);
         for (int k = 0; k < modalMaxHarmonic; ++k)
             modalEffAmp[static_cast<size_t>(k)] *= makeup;
     }
@@ -565,6 +707,7 @@ float WTOscillator::processSample()
         return 0.0f;
 
     float s = 0.0f;
+    float phaseStep = inc;
 
     if (isModalWarp() && warpAmount > 0.001f)
     {
@@ -581,6 +724,84 @@ float WTOscillator::processSample()
         {
             s = modal;
         }
+    }
+    else if (warpMode == WarpStackOctavePlus && warpAmount > 0.001f)
+    {
+        float base = readSampleFast(ptr0, phase);
+        if (cachedFrac > 0.0005f && ptr1 != nullptr && ptr1 != ptr0)
+            base += (readSampleFast(ptr1, phase) - base) * cachedFrac;
+
+        const float* sPtr0 = (stackPtr0_A != nullptr) ? stackPtr0_A : ptr0;
+        const float* sPtr1 = (stackPtr1_A != nullptr) ? stackPtr1_A : ptr1;
+
+        const float pOctRaw = phase * 2.0f + 0.25f * warpAmount;
+        const float pOct = pOctRaw - std::floor(pOctRaw);
+        float oct = readSampleFast(sPtr0, pOct);
+        if (cachedFrac > 0.0005f && sPtr1 != nullptr && sPtr1 != sPtr0)
+            oct += (readSampleFast(sPtr1, pOct) - oct) * cachedFrac;
+
+        const float theta = warpAmount * (0.36f * juce::MathConstants<float>::pi);
+        const float c = std::cos(theta);
+        const float sn = std::sin(theta);
+        const float norm = 1.0f / std::sqrt(c * c + sn * sn + 0.35f * c * sn);
+        s = (base * c + oct * sn) * norm;
+    }
+    else if (warpMode == WarpStackHarmonicPlus && warpAmount > 0.001f)
+    {
+        float base = readSampleFast(ptr0, phase);
+        if (cachedFrac > 0.0005f && ptr1 != nullptr && ptr1 != ptr0)
+            base += (readSampleFast(ptr1, phase) - base) * cachedFrac;
+
+        const float u = warpAmount * 6.0f; // 2x..8x
+        const int h0 = std::min(2 + static_cast<int>(u), 8);
+        const int h1 = std::min(h0 + 1, 8);
+        const float t = u - std::floor(u);
+        const float smoothT = t * t * (3.0f - 2.0f * t);
+
+        const float* sPtr0A = (stackPtr0_A != nullptr) ? stackPtr0_A : ptr0;
+        const float* sPtr1A = (stackPtr1_A != nullptr) ? stackPtr1_A : ptr1;
+        const float p0Raw = phase * static_cast<float>(h0);
+        const float p0 = p0Raw - std::floor(p0Raw);
+        float sh = readSampleFast(sPtr0A, p0);
+        if (cachedFrac > 0.0005f && sPtr1A != nullptr && sPtr1A != sPtr0A)
+            sh += (readSampleFast(sPtr1A, p0) - sh) * cachedFrac;
+
+        if (h1 != h0 && smoothT > 0.001f)
+        {
+            const float* sPtr0B = (stackPtr0_B != nullptr) ? stackPtr0_B : ptr0;
+            const float* sPtr1B = (stackPtr1_B != nullptr) ? stackPtr1_B : ptr1;
+            const float p1Raw = phase * static_cast<float>(h1);
+            const float p1 = p1Raw - std::floor(p1Raw);
+            float sh1 = readSampleFast(sPtr0B, p1);
+            if (cachedFrac > 0.0005f && sPtr1B != nullptr && sPtr1B != sPtr0B)
+                sh1 += (readSampleFast(sPtr1B, p1) - sh1) * cachedFrac;
+            sh += (sh1 - sh) * smoothT;
+        }
+
+        const float mixIn = std::clamp(warpAmount * 8.0f, 0.0f, 1.0f);
+        s = base * (1.0f - 0.30f * mixIn) + sh * (0.62f * mixIn);
+    }
+    else if (warpMode == WarpSpirit && warpAmount > 0.001f)
+    {
+        uint32_t x = spiritRng;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        spiritRng = (x != 0u) ? x : 0x9E3779B9u;
+        const float rnd = (static_cast<float>(spiritRng & 0x00FFFFFFu) * (1.0f / 8388608.0f)) - 1.0f;
+
+        spiritSlow += spiritSlowCoef * (rnd - spiritSlow);
+        spiritFast += spiritFastCoef * (rnd - spiritFast);
+        const float normSlow = spiritSlow * spiritSlowGain;
+        const float normFast = spiritFast * spiritFastGain;
+
+        const float fmMod = 1.0f + 0.035f * warpAmount * normSlow
+                                 + 0.36f * (warpAmount * warpAmount) * normFast;
+        phaseStep = inc * std::clamp(fmMod, 0.1f, 2.8f);
+
+        s = readSampleFast(ptr0, phase);
+        if (cachedFrac > 0.0005f && ptr1 != nullptr && ptr1 != ptr0)
+            s += (readSampleFast(ptr1, phase) - s) * cachedFrac;
     }
     else
     {
@@ -608,7 +829,7 @@ float WTOscillator::processSample()
         pmPrev0 = s;
     }
 
-    phase += inc;
+    phase += phaseStep;
     if (oneShot)
     {
         if (phase >= 1.0f)
