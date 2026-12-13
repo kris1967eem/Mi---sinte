@@ -78,6 +78,11 @@ public:
     }
     bool loadGranularFile (int layer, const juce::File& file, bool enableUnit = true);
     bool loadSpectralFile (int layer, const juce::File& file, bool enableUnit = true);
+    void clearSpectralAudio (int layer);
+    std::shared_ptr<const resynth::Analysis> getSpectralData (int layer) const
+    {
+        return spectralData[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
+    }
     const granular::GranularDisplayState& getGranularDisplay (int layer) const
     {
         return granDisplays[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
@@ -142,6 +147,7 @@ private:
     std::array<granular::GranularSampleInfo, diffrakt::kNumLayers> granInfo;
     std::array<spectral::SpectrumStore, diffrakt::kNumLayers> spectra;
     std::array<juce::String, diffrakt::kNumLayers> spectralPath;
+    std::array<std::shared_ptr<const resynth::Analysis>, diffrakt::kNumLayers> spectralData;
 
     NoiseEngine noiseEngine;
     NoiseParams noiseParams;

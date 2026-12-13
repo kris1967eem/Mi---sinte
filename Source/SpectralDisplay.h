@@ -2,6 +2,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "SpectralParams.h"
 #include <functional>
+#include <memory>
 
 // Editor del espectro: barras de armonicos 1..128. Arrastra para dibujar, clic derecho
 // o Alt para borrar. Muestra tenue el espectro que estas editando (A o B) y brillante
@@ -26,6 +27,14 @@ public:
         repaint();
     }
 
+    // Analisis de la muestra cargada (modo RESYNTH): se dibuja como espectrograma
+    void setAnalysis (std::shared_ptr<const resynth::Analysis> a)
+    {
+        analysis = a;
+        buildSpectrogram();
+        repaint();
+    }
+
     void setEditSlot (int slot)
     {
         editSlot = juce::jlimit (0, spectral::kNumSlots - 1, slot);
@@ -44,6 +53,12 @@ public:
 
         if (store == nullptr || ptrs.morph == nullptr)
             return;
+
+        if (ptrs.isResynth())
+        {
+            paintResynth (g, bounds, accent);
+            return;
+        }
 
         const auto area = plotArea();
         const float colW = area.getWidth() / (float) spectral::kSrcHarm;
@@ -98,21 +113,19 @@ public:
 
         g.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)));
         g.setColour (accent.withAlpha (0.9f));
-        juce::String title = (editSlot == 0) ? "EDITING A" : "EDITING B";
+        juce::String title = (editSlot == 0) ? "EDIT A (draw)" : "EDIT B (draw)";
         if (editSlot == 0 && audioA)
-            title = "A = AUDIO  (root " + juce::String (juce::roundToInt (store->getRootHz())) + " Hz)";
-        g.drawText (title, juce::roundToInt (bounds.getX()) + 8,
-                    juce::roundToInt (bounds.getY()) + 3, 150, 12, juce::Justification::left);
+            title = "A = AUDIO";
+        g.drawText (title, juce::roundToInt (bounds.getX()) + 112,
+                    juce::roundToInt (bounds.getY()) + 3, 110, 12, juce::Justification::left);
         g.setColour (juce::Colours::white.withAlpha (0.35f));
-        g.drawText (store->hasAudio() ? "right-click = erase   |   drop audio to replace"
-                                      : "drag = draw   |   drop an audio file here",
-                    juce::roundToInt (bounds.getRight()) - 250, juce::roundToInt (bounds.getY()) + 3,
-                    244, 12, juce::Justification::right);
+        g.drawText ("drop audio here", juce::roundToInt (bounds.getRight()) - 100,
+                    juce::roundToInt (bounds.getY()) + 3, 94, 12, juce::Justification::right);
 
         // marca de version: permite saber que compilacion se esta ejecutando
         g.setFont (juce::Font (juce::FontOptions (8.5f)));
         g.setColour (juce::Colours::white.withAlpha (0.22f));
-        g.drawText ("SP v3", juce::roundToInt (bounds.getRight()) - 40, juce::roundToInt (bounds.getBottom()) - 11,
+        g.drawText ("SP v4", juce::roundToInt (bounds.getRight()) - 40, juce::roundToInt (bounds.getBottom()) - 11,
                     36, 10, juce::Justification::right);
 
         if (dragHover)
@@ -125,6 +138,102 @@ public:
             g.drawText ("DROP AUDIO TO ANALYSE", juce::roundToInt (bounds.getX()), juce::roundToInt (bounds.getY()),
                         juce::roundToInt (bounds.getWidth()), juce::roundToInt (bounds.getHeight()),
                         juce::Justification::centred);
+        }
+    }
+
+    void paintResynth (juce::Graphics& g, juce::Rectangle<float> bounds, juce::Colour accent)
+    {
+        const auto area = plotArea();
+
+        if (analysis != nullptr && spectro.isValid())
+        {
+            g.drawImage (spectro, area);
+            g.setColour (juce::Colour (0xffffd24a));
+            const float x = area.getX() + (float) ptrs.readPos() * area.getWidth();
+            g.drawVerticalLine (juce::roundToInt (x), area.getY(), area.getBottom());
+        }
+        else
+        {
+            g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
+            g.setColour (accent.withAlpha (0.8f));
+            g.drawText ("DROP AN AUDIO FILE HERE", juce::roundToInt (area.getX()), juce::roundToInt (area.getY()),
+                        juce::roundToInt (area.getWidth()), juce::roundToInt (area.getHeight()), juce::Justification::centred);
+        }
+
+        g.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)));
+        g.setColour (accent.withAlpha (0.9f));
+        g.drawText (analysis != nullptr ? "RESYNTH  " + juce::String (analysis->lengthSec, 1) + " s" : juce::String ("RESYNTH"),
+                    juce::roundToInt (bounds.getX()) + 112, juce::roundToInt (bounds.getY()) + 3, 110, 12, juce::Justification::left);
+        g.setColour (juce::Colours::white.withAlpha (0.35f));
+        g.drawText ("drop audio here", juce::roundToInt (bounds.getRight()) - 100,
+                    juce::roundToInt (bounds.getY()) + 3, 94, 12, juce::Justification::right);
+
+        g.setFont (juce::Font (juce::FontOptions (8.5f)));
+        g.setColour (juce::Colours::white.withAlpha (0.22f));
+        g.drawText ("SP v4", juce::roundToInt (bounds.getRight()) - 40, juce::roundToInt (bounds.getBottom()) - 11,
+                    36, 10, juce::Justification::right);
+
+        if (dragHover)
+        {
+            g.setColour (accent.withAlpha (0.22f));
+            g.fillRoundedRectangle (bounds, 6.0f);
+            g.setColour (accent);
+            g.drawRoundedRectangle (bounds, 6.0f, 2.0f);
+            g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
+            g.drawText ("DROP AUDIO TO ANALYSE", juce::roundToInt (bounds.getX()), juce::roundToInt (bounds.getY()),
+                        juce::roundToInt (bounds.getWidth()), juce::roundToInt (bounds.getHeight()),
+                        juce::Justification::centred);
+        }
+    }
+
+    // Espectrograma: tiempo en horizontal, frecuencia (logaritmica) en vertical
+    void buildSpectrogram()
+    {
+        spectro = juce::Image();
+        if (analysis == nullptr || analysis->numFrames < 1)
+            return;
+
+        const int W = 300, H = 90;
+        spectro = juce::Image (juce::Image::ARGB, W, H, true);
+
+        float ref = 1.0e-9f;
+        const int step = juce::jmax (1, analysis->numFrames / 64);
+        for (int f = 0; f < analysis->numFrames; f += step)
+        {
+            const float* m = analysis->frame (f);
+            for (int k = 1; k < resynth::kBins; ++k)
+                ref = juce::jmax (ref, m[k]);
+        }
+
+        const double binHz = analysis->sampleRate / (double) resynth::kN;
+        const double fLo = 40.0, fHi = juce::jmin (16000.0, 0.48 * analysis->sampleRate);
+        auto binAt = [&] (double y)
+        {
+            const double fr = fLo * std::pow (fHi / fLo, 1.0 - y / (double) (H - 1));
+            return juce::jlimit (1, resynth::kBins - 1, (int) std::lround (fr / binHz));
+        };
+
+        const juce::Colour c0 (0xff0f1119), c1 (0xff5a3d9a), c2 (0xffb48cff), c3 (0xffffd24a);
+        for (int x = 0; x < W; ++x)
+        {
+            const int f = juce::jlimit (0, analysis->numFrames - 1,
+                                        (int) ((double) x / (double) (W - 1) * (double) (analysis->numFrames - 1)));
+            const float* m = analysis->frame (f);
+
+            for (int y = 0; y < H; ++y)
+            {
+                const int kLo = binAt ((double) y), kHi = binAt ((double) y - 1.0);
+                float v = 0.0f;
+                for (int k = juce::jmin (kLo, kHi); k <= juce::jmax (kLo, kHi); ++k)
+                    v = juce::jmax (v, m[k]);
+
+                const float db = 20.0f * std::log10 (juce::jmax (v, 1.0e-9f) / ref);
+                const float t = juce::jlimit (0.0f, 1.0f, (db + 70.0f) / 70.0f);
+                const juce::Colour c = t < 0.4f  ? c0.interpolatedWith (c1, t / 0.4f)
+                                     : t < 0.75f ? c1.interpolatedWith (c2, (t - 0.4f) / 0.35f)
+                                                 : c2.interpolatedWith (c3, (t - 0.75f) / 0.25f);
+                spectro.setPixelAt (x, y, c);
+            }
         }
     }
 
@@ -197,7 +306,7 @@ private:
             return;
 
         const auto p = ptrs.read();
-        const float key = p.morph * 3.0f + p.tilt * 5.0f + p.formPos * 7.0f + p.formAmt * 11.0f
+        const float key = (float) ptrs.readPos() * 37.0f + (ptrs.isResynth() ? 1000.0f : 0.0f) + p.morph * 3.0f + p.tilt * 5.0f + p.formPos * 7.0f + p.formAmt * 11.0f
                         + p.comb * 13.0f + p.blur * 17.0f + p.shift * 19.0f + p.scan * 23.0f + (p.audio ? 29.0f : 0.0f)
                         + (float) store->getVersion() * 0.001f + (float) editSlot * 100.0f;
         if (key != lastKey)
@@ -212,5 +321,7 @@ private:
     spectral::UnitParamPtrs ptrs;
     int editSlot = 0, lastIndex = -1;
     bool dragHover = false;
+    std::shared_ptr<const resynth::Analysis> analysis;
+    juce::Image spectro;
     float lastValue = 0.0f, lastKey = -1.0f;
 };

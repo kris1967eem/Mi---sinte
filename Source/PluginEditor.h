@@ -193,15 +193,19 @@ private:
     FlatPillButton spAudioBtn { "AUDIO", juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> spAudioA;
     juce::ComboBox spPresetBox;
+    juce::ComboBox spModeBox, spFTypeBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> spModeA, spFTypeA;
+    FlatPillButton spLoadBtn { "LOAD AUDIO", juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
+    Knob spRPos, spRSpeed, spRCoh, spRTilt, spRBlur, spRShift, spFCut, spFWid;
     Knob spScan, spMorph, spTilt, spFormPos, spFormAmt, spComb, spBlur, spShift, spPhase;
     int spEditSlot = 0;
 
     // --- Pagina OSC comun ---
     WaveformDisplay waveDisplay;
     FilterResponseDisplay filterDisplay;
-    juce::Slider oscVolSlider, oscPanSlider;
-    juce::Label oscVolLabel, oscPanLabel;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> oscVolAttach, oscPanAttach;
+    juce::Slider oscVolSlider;
+    juce::Label oscVolLabel;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> oscVolAttach;
 
     FlatPillButton syncBtn  { "SYNC",  juce::Colour (0xfff5842a), juce::Colour (0xff1a1006) };
     FlatPillButton resetBtn { "RESET", juce::Colour (0xfff5842a), juce::Colour (0xff1a1006) };

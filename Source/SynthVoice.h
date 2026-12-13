@@ -48,7 +48,6 @@ struct OscUnitParams
 {
     std::atomic<float>* on       = nullptr;
     std::atomic<float>* vol      = nullptr;
-    std::atomic<float>* pan      = nullptr;
     std::atomic<float>* reset    = nullptr;
 
     std::atomic<float>* octave   = nullptr;
@@ -103,6 +102,7 @@ struct OscUnitParams
 
     spectral::UnitParamPtrs sp;
     spectral::SpectrumStore* spStore = nullptr;
+    std::shared_ptr<const resynth::Analysis> spData;     // analisis de la muestra (modo RESYNTH)
 
     FilterDisplayState* dispFilter = nullptr;
     WtDisplayState*     dispWt     = nullptr;
@@ -397,6 +397,21 @@ public:
             granEngines[(size_t) layer].setData (params.units[layer][diffrakt::OscGRA].granData);
     }
 
+    void setSpectralData (int layer, std::shared_ptr<const resynth::Analysis> data)
+    {
+        if (layer < 0 || layer >= diffrakt::kNumLayers)
+            return;
+
+        params.units[layer][diffrakt::OscSP].spData = data;
+    }
+
+    void startSpectral (int layer)
+    {
+        spTables[(size_t) layer].invalidate();
+        rsNeedStart[(size_t) layer] = true;
+        rsPlayhead[(size_t) layer] = 0.0;
+    }
+
     void setGranularData (int layer, std::shared_ptr<const SamplerData> data)
     {
         if (layer < 0 || layer >= diffrakt::kNumLayers)
@@ -482,8 +497,6 @@ public:
 
                 rt.activeInNote = isOn;
                 rt.filter.reset();
-                rt.panSmooth = (up.pan != nullptr) ? up.pan->load (std::memory_order_relaxed) : 0.0f;
-                ns_dsp::computeStereoPanMatrix (rt.panSmooth, rt.panGLL, rt.panGLR, rt.panGRL, rt.panGRR);
 
                 if (! isOn)
                 {
@@ -539,7 +552,7 @@ public:
                     if (osc == diffrakt::OscGRA)
                         granEngines[(size_t) layer].startNote();
                     if (osc == diffrakt::OscSP)
-                        spTables[(size_t) layer].invalidate();
+                        startSpectral (layer);
 
                     updateUnitEnvelopes (up, rt);
                     rt.adsr.noteOn();
@@ -681,9 +694,6 @@ public:
                         rt.activeInNote = true;
                         rt.glideNote = targetNote;
                         rt.filter.reset();
-                        rt.panSmooth = (up.pan != nullptr) ? up.pan->load (std::memory_order_relaxed) : 0.0f;
-                        ns_dsp::computeStereoPanMatrix (rt.panSmooth, rt.panGLL, rt.panGLR, rt.panGRL, rt.panGRR);
-
                         const int nUni = juce::jlimit (1, kMaxUnison, (up.unison != nullptr) ? (int) up.unison->load() : 1);
                         const bool rst = (up.reset != nullptr) && (up.reset->load() > 0.5f);
 
@@ -708,7 +718,7 @@ public:
                             if (osc == diffrakt::OscGRA)
                                 granEngines[(size_t) layer].startNote();
                             if (osc == diffrakt::OscSP)
-                                spTables[(size_t) layer].invalidate();
+                                startSpectral (layer);
                             updateUnitEnvelopes (up, rt);
                             rt.adsr.noteOn();
                             rt.filterAdsr.noteOn();
@@ -823,9 +833,6 @@ private:
         double glideNote = 60.0;
         int activeUnisonCount = 1;
         bool activeInNote = false;
-
-        float panSmooth = 0.0f;
-        float panGLL = 1.0f, panGLR = 0.0f, panGRL = 0.0f, panGRR = 1.0f;
     };
 
     static double frac (double x) { return x - std::floor (x); }
@@ -1014,25 +1021,11 @@ private:
                           bool publishDisplay)
     {
         const bool isGra = (osc == diffrakt::OscGRA);
-        const int n = isGra ? 1 : juce::jlimit (1, kMaxUnison, (int) up.unison->load());
+        const bool spRes = (osc == diffrakt::OscSP) && up.sp.isResynth();
+        const int n = isGra ? 1 : juce::jlimit (1, spRes ? resynth::kMaxLanes : kMaxUnison, (int) up.unison->load());
         controlUpdateUnit (up, rt, sr, n, chunk, isGra);
 
         const double unitVol    = (double) up.vol->load (std::memory_order_relaxed);
-        const float targetPan   = (up.pan != nullptr) ? up.pan->load (std::memory_order_relaxed) : 0.0f;
-        const float panAlpha    = 1.0f - std::exp (-(float) chunk / (0.012f * (float) sr));
-        rt.panSmooth += (targetPan - rt.panSmooth) * panAlpha;
-        if (std::abs (targetPan - rt.panSmooth) < 1.0e-4f)
-            rt.panSmooth = targetPan;
-
-        float tGLL = 1.0f, tGLR = 0.0f, tGRL = 0.0f, tGRR = 1.0f;
-        ns_dsp::computeStereoPanMatrix (rt.panSmooth, tGLL, tGLR, tGRL, tGRR);
-        const float invChunk = 1.0f / (float) std::max (1, chunk);
-        const float dGLL = (tGLL - rt.panGLL) * invChunk;
-        const float dGLR = (tGLR - rt.panGLR) * invChunk;
-        const float dGRL = (tGRL - rt.panGRL) * invChunk;
-        const float dGRR = (tGRR - rt.panGRR) * invChunk;
-        float curGLL = rt.panGLL, curGLR = rt.panGLR, curGRL = rt.panGRL, curGRR = rt.panGRR;
-
         const int filterType    = (int) up.filterType->load();
         const double cutoffBase = (double) up.cutoff->load();
         const double envAmt     = (double) up.envAmount->load();
@@ -1094,6 +1087,55 @@ private:
                 fm.updateControl (fmParams, rt.dt[u] * sr, chunk);
             }
             rt.activeUnisonCount = n;
+        }
+        else if (osc == diffrakt::OscSP && spRes)
+        {
+            auto& lanes = rsLanes[(size_t) layer];
+            const auto& data = up.spData;
+
+            if (data == nullptr)
+            {
+                for (auto& lane : lanes) lane.stop();
+                rsHeld[(size_t) layer] = nullptr;
+            }
+            else
+            {
+                if (data != rsHeld[(size_t) layer])
+                    rsNeedStart[(size_t) layer] = true;       // se ha cargado otro audio
+
+                auto ctl = up.sp.readControls();
+                ctl.coherence = juce::jlimit (0.0f, 1.0f, ctl.coherence + (float) lfoSpMorph);
+                ctl.shift     = juce::jlimit (-1.0f, 1.0f, ctl.shift + (float) lfoSpShift);
+                ctl.cutoff    = juce::jlimit (0.0f, 1.0f, ctl.cutoff + (float) lfoSpForm);
+
+                // La posicion avanza sola segun SPEED (0 = congelado); el tono no la afecta
+                auto& playhead = rsPlayhead[(size_t) layer];
+                playhead += up.sp.readSpeed() * 2.0 * (double) chunk / sr / juce::jmax (0.05, data->lengthSec);
+                playhead -= std::floor (playhead);
+                const double pos = frac (up.sp.readPos() + lfoSpScan + playhead);
+
+                const bool start = rsNeedStart[(size_t) layer];
+                if (start)
+                    rsHeld[(size_t) layer] = data;
+
+                for (int u = 0; u < n; ++u)
+                {
+                    const double ratio = rt.dt[u] * sr / resynth::kRootHz;
+                    if (start)
+                        lanes[(size_t) u].start (data.get(), sr, ratio, pos, ctl, (uint32_t) random.nextInt(),
+                                                 (u * resynth::kHop) / n);       // carriles escalonados
+                    else
+                    {
+                        lanes[(size_t) u].setRatio (ratio);
+                        lanes[(size_t) u].setPosition (pos);
+                        lanes[(size_t) u].setControls (ctl);
+                    }
+                }
+                for (int u = n; u < resynth::kMaxLanes; ++u)
+                    lanes[(size_t) u].stop();
+
+                rsNeedStart[(size_t) layer] = false;
+            }
         }
         else if (osc == diffrakt::OscSP && up.spStore != nullptr)
         {
@@ -1169,6 +1211,16 @@ private:
                 granEngines[(size_t) layer].process (gl, gr);
                 sumL = (double) gl;
                 sumR = (double) gr;
+            }
+            else if (osc == diffrakt::OscSP && spRes)
+            {
+                auto& lanes = rsLanes[(size_t) layer];
+                for (int u = 0; u < n; ++u)
+                {
+                    const double o = (double) lanes[(size_t) u].process();
+                    sumL += o * (double) rt.gainL[u];
+                    sumR += o * (double) rt.gainR[u];
+                }
             }
             else if (osc == diffrakt::OscSP)
             {
@@ -1255,20 +1307,11 @@ private:
             float sampleL = 0.0f, sampleR = 0.0f;
             rt.filter.processStereo (sumL * unitVol, sumR * unitVol, sampleL, sampleR);
 
-            curGLL += dGLL; curGLR += dGLR; curGRL += dGRL; curGRR += dGRR;
-            const float panL = curGLL * sampleL + curGLR * sampleR;
-            const float panR = curGRL * sampleL + curGRR * sampleR;
-
             const float amp = env * level * lfoVol;
-            outL[startPos + i] += panL * amp;
+            outL[startPos + i] += sampleL * amp;
             if (outR != nullptr)
-                outR[startPos + i] += panR * amp;
+                outR[startPos + i] += sampleR * amp;
         }
-
-        rt.panGLL = tGLL;
-        rt.panGLR = tGLR;
-        rt.panGRL = tGRL;
-        rt.panGRR = tGRR;
 
         if (isGra && publishDisplay && up.dispGra != nullptr)
             granEngines[(size_t) layer].publish (*up.dispGra);
@@ -1341,6 +1384,10 @@ private:
     std::array<std::array<fm_synth::FMOscillator, kMaxUnison>, diffrakt::kNumLayers> fmOscs;
     std::array<granular::GranularEngine, diffrakt::kNumLayers> granEngines;
     std::array<spectral::Table, diffrakt::kNumLayers> spTables;
+    std::array<std::array<resynth::Lane, resynth::kMaxLanes>, diffrakt::kNumLayers> rsLanes;
+    std::array<std::shared_ptr<const resynth::Analysis>, diffrakt::kNumLayers> rsHeld;
+    std::array<double, diffrakt::kNumLayers> rsPlayhead {};
+    std::array<bool, diffrakt::kNumLayers> rsNeedStart {};
     SamplerVoiceEngine samplerEngine;
 
     LfoCfg lfo[kNumLfos];

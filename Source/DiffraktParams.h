@@ -1,9 +1,7 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
-#include <algorithm>
 #include <atomic>
-#include <cmath>
 
 namespace diffrakt
 {
@@ -99,19 +97,6 @@ public:
         setColour (juce::ComboBox::arrowColourId, juce::Colour (0xff6ec6ff));
     }
 
-    juce::Label* createSliderTextBox (juce::Slider& slider) override
-    {
-        auto* l = juce::LookAndFeel_V4::createSliderTextBox (slider);
-        if (slider.getTextBoxPosition() == juce::Slider::TextBoxRight)
-        {
-            l->setBorderSize (juce::BorderSize<int> (0, 2, 0, 1));
-            l->setJustificationType (juce::Justification::centredLeft);
-            l->setMinimumHorizontalScale (0.5f);
-            l->setFont (juce::Font (juce::FontOptions (juce::jmax (9.5f, (float) slider.getTextBoxHeight() * 0.72f), juce::Font::bold)));
-        }
-        return l;
-    }
-
     void drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
                            float sliderPos, float rotaryStartAngle, float rotaryEndAngle,
                            juce::Slider& slider) override
@@ -123,35 +108,17 @@ public:
         const float cx = (float) x + (float) width * 0.5f;
         const float cy = (float) y + (float) height * 0.5f;
         const float angle = rotaryStartAngle + sliderPos * (rotaryEndAngle - rotaryStartAngle);
-        const float thick = juce::jmax (2.0f, r * 0.24f);
+        const float thick = juce::jmax (3.4f, r * 0.24f);
 
         const auto fillCol  = slider.findColour (juce::Slider::rotarySliderFillColourId);
         const auto trackCol = slider.findColour (juce::Slider::rotarySliderOutlineColourId);
-        const bool bipolar  = (bool) slider.getProperties().getWithDefault ("bipolarArc", false);
 
         juce::Path bgArc;
         bgArc.addCentredArc (cx, cy, r, r, 0.0f, rotaryStartAngle, rotaryEndAngle, true);
         g.setColour (trackCol);
         g.strokePath (bgArc, juce::PathStrokeType (thick, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-        if (bipolar)
-        {
-            const float midAngle = 0.5f * (rotaryStartAngle + rotaryEndAngle);
-            if (std::abs (sliderPos - 0.5f) > 0.002f)
-            {
-                juce::Path valArc;
-                valArc.addCentredArc (cx, cy, r, r, 0.0f,
-                                      std::min (midAngle, angle), std::max (midAngle, angle), true);
-
-                g.setColour (fillCol.withAlpha (0.16f));
-                g.strokePath (valArc, juce::PathStrokeType (thick * 2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-                g.setColour (fillCol.withAlpha (0.35f));
-                g.strokePath (valArc, juce::PathStrokeType (thick * 1.45f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-                g.setColour (fillCol);
-                g.strokePath (valArc, juce::PathStrokeType (thick, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-            }
-        }
-        else if (sliderPos > 0.001f)
+        if (sliderPos > 0.001f)
         {
             juce::Path valArc;
             valArc.addCentredArc (cx, cy, r, r, 0.0f, rotaryStartAngle, angle, true);
@@ -172,7 +139,7 @@ public:
         g.setColour (juce::Colours::white.withAlpha (0.08f));
         g.drawEllipse (cx - innerR, cy - innerR, innerR * 2.0f, innerR * 2.0f, 0.9f);
 
-        const float dotR = juce::jmax (2.0f, thick * 0.76f);
+        const float dotR = juce::jmax (3.0f, thick * 0.78f);
         const float dx = cx + r * std::cos (angle - juce::MathConstants<float>::halfPi);
         const float dy = cy + r * std::sin (angle - juce::MathConstants<float>::halfPi);
         g.setColour (fillCol.withAlpha (0.38f));
