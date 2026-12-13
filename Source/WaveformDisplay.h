@@ -141,7 +141,7 @@ public:
                                          : ((wtWarpAmtRaw != nullptr) ? wtWarpAmtRaw->load() : 0.0f);
             const float interp = (wtInterpRaw != nullptr) ? std::clamp (wtInterpRaw->load(), 0.0f, 1.0f) : 1.0f;
             const bool spectral = (wtMorphRaw != nullptr) && (wtMorphRaw->load() > 0.5f);
-            const int wMode = (wtWarpModeRaw != nullptr) ? (int) wtWarpModeRaw->load() : 0;
+            const int wMode = (wtWarpModeRaw != nullptr) ? static_cast<int> (std::lround (wtWarpModeRaw->load())) : 0;
 
             drawWavetable3D (g, area, *wt, pos01, interp, spectral, wMode, wAmt, oscEnabled);
         }
@@ -324,7 +324,9 @@ private:
 
         const bool isModal = (warpMode == wavetable::WTOscillator::WarpInharmonic
                               || warpMode == wavetable::WTOscillator::WarpFreqShift
-                              || warpMode == wavetable::WTOscillator::WarpFormant)
+                              || warpMode == wavetable::WTOscillator::WarpVocal
+                              || warpMode == wavetable::WTOscillator::WarpHarmonicKey
+                              || warpMode == wavetable::WTOscillator::WarpComb3x)
                              && warpAmount > 0.001f;
 
         // Panoramic centered perspective stack with DIFFRAKT cyan palette.
@@ -392,6 +394,18 @@ private:
                 return sLin;
             };
 
+            auto sampleFrameAt = [&] (float phase) -> float
+            {
+                const float ph = phase - std::floor (phase);
+                if (selected)
+                    return sampleSelectedAt (ph);
+                const float sampleIndex = ph * (float) N;
+                const int i0 = ((int) sampleIndex) & (N - 1);
+                const int i1 = (i0 + 1) & (N - 1);
+                const float fraction = sampleIndex - std::floor (sampleIndex);
+                return data[i0] + (data[i1] - data[i0]) * fraction;
+            };
+
             if (isModal)
             {
                 if (selected)
@@ -417,25 +431,14 @@ private:
                     const float phase0 = (float) column / (float) kColumns;
                     const float phase = wavetable::WTOscillator::warpPhase (
                         phase0, warpMode, warpAmount, 0.5f * (pmPrev0 + pmPrev1));
-                    float s = 0.0f;
-                    if (selected)
-                    {
-                        s = sampleSelectedAt (phase);
-                    }
-                    else
-                    {
-                        const float sampleIndex = phase * (float) N;
-                        const int i0 = ((int) sampleIndex) & (N - 1);
-                        const int i1 = (i0 + 1) & (N - 1);
-                        const float fraction = sampleIndex - std::floor (sampleIndex);
-                        s = data[i0] + (data[i1] - data[i0]) * fraction;
-                    }
+                    const float s = sampleFrameAt (phase);
                     pmPrev1 = pmPrev0;
                     pmPrev0 = s;
                 }
             }
 
             juce::Path wave;
+            float spiritAcc = 0.0f;
             for (int column = 0; column <= kColumns; ++column)
             {
                 float sample = 0.0f;
@@ -443,25 +446,55 @@ private:
                 {
                     sample = modalOut[static_cast<size_t>(column)];
                 }
+                else if (warpMode == wavetable::WTOscillator::WarpStackOctavePlus && warpAmount > 0.001f)
+                {
+                    const float phase0 = (float) column / (float) kColumns;
+                    const float base = sampleFrameAt (phase0);
+                    const float oct = sampleFrameAt (phase0 * 2.0f + 0.25f * warpAmount);
+                    const float theta = warpAmount * (0.36f * juce::MathConstants<float>::pi);
+                    const float c = std::cos (theta);
+                    const float sn = std::sin (theta);
+                    const float norm = 1.0f / std::sqrt (c * c + sn * sn + 0.35f * c * sn);
+                    sample = (base * c + oct * sn) * norm;
+                }
+                else if (warpMode == wavetable::WTOscillator::WarpStackHarmonicPlus && warpAmount > 0.001f)
+                {
+                    const float phase0 = (float) column / (float) kColumns;
+                    const float base = sampleFrameAt (phase0);
+                    const float u = warpAmount * 6.0f;
+                    const int h0 = std::min (2 + static_cast<int> (u), 8);
+                    const int h1 = std::min (h0 + 1, 8);
+                    const float t = u - std::floor (u);
+                    const float smoothT = t * t * (3.0f - 2.0f * t);
+
+                    float sh = sampleFrameAt (phase0 * static_cast<float> (h0));
+                    if (h1 != h0 && smoothT > 0.001f)
+                    {
+                        const float sh1 = sampleFrameAt (phase0 * static_cast<float> (h1));
+                        sh += (sh1 - sh) * smoothT;
+                    }
+                    const float mixIn = std::clamp (warpAmount * 8.0f, 0.0f, 1.0f);
+                    sample = base * (1.0f - 0.30f * mixIn) + sh * (0.62f * mixIn);
+                }
+                else if (warpMode == wavetable::WTOscillator::WarpSpirit && warpAmount > 0.001f)
+                {
+                    const float phase0 = (float) column / (float) kColumns;
+                    uint32_t h = static_cast<uint32_t> (row * 73856093 ^ column * 19349663 ^ 0x9E3779B9u);
+                    h = (h ^ (h >> 16)) * 0x85EBCA6Bu;
+                    h = (h ^ (h >> 13)) * 0xC2B2AE35u;
+                    h ^= (h >> 16);
+                    const float rnd = (static_cast<float> (h & 0xFFFFu) * (1.0f / 32768.0f)) - 1.0f;
+                    spiritAcc = spiritAcc * 0.65f + rnd * 0.35f;
+                    const float jitter = (0.045f * warpAmount * warpAmount) * spiritAcc;
+                    sample = sampleFrameAt (phase0 + jitter);
+                }
                 else
                 {
                     const float phase0 = (float) column / (float) kColumns;
                     const float phase = wavetable::WTOscillator::warpPhase (
                         phase0, warpMode, warpAmount, 0.5f * (pmPrev0 + pmPrev1));
 
-                    if (selected)
-                    {
-                        sample = sampleSelectedAt (phase);
-                    }
-                    else
-                    {
-                        const float sampleIndex = phase * (float) N;
-                        const int i0 = ((int) sampleIndex) & (N - 1);
-                        const int i1 = (i0 + 1) & (N - 1);
-                        const float fraction = sampleIndex - std::floor (sampleIndex);
-                        sample = data[i0] + (data[i1] - data[i0]) * fraction;
-                    }
-
+                    sample = sampleFrameAt (phase);
                     sample = wavetable::WTOscillator::applySampleWarp (sample, warpMode, warpAmount);
                     pmPrev1 = pmPrev0;
                     pmPrev0 = sample;
@@ -573,7 +606,7 @@ private:
                                   : ((wtWarpAmtRaw != nullptr) ? wtWarpAmtRaw->load() : 0.0f);
         const float wi = (wtInterpRaw != nullptr)   ? wtInterpRaw->load() : 1.0f;
         const int mm   = (wtMorphRaw != nullptr)    ? (int) wtMorphRaw->load() : 0;
-        const int wm   = (wtWarpModeRaw != nullptr) ? (int) wtWarpModeRaw->load() : 0;
+        const int wm   = (wtWarpModeRaw != nullptr) ? static_cast<int> (std::lround (wtWarpModeRaw->load())) : 0;
         const auto* wtPtr = (getWavetable)          ? getWavetable (activeLayer).get() : nullptr;
 
         if (t != lastType || pw != lastPw || sy != lastSync || fq != lastFreq
