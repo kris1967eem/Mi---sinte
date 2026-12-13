@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "Wavetable/WTParams.h"
 
 namespace
 {
@@ -95,6 +96,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
       fmAlgoPanel (p.apvts, [this] (int opIdx) { selectFmOperator (opIdx); }),
       fmOperatorsPanel (p.apvts, [this] (int opIdx) { selectFmOperator (opIdx); }),
       spDisplay (p.apvts),
+      spBig (p, [this] { return activeLayer; }, [this] { closeSpectralEditor(); }),
       waveDisplay (p.apvts,
                    [this] (int layer) -> const WtDisplayState& { return proc.getWtDisplay (layer); },
                    [this] (int layer) { return proc.getWavetable (layer); },
@@ -360,6 +362,13 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     addToPage (0, spModeBox);
     addToPage (0, spFTypeBox);
     addToPage (0, spLoadBtn);
+    spLoadBtn.setButtonText ("LOAD");
+    addToPage (0, spLoopBtn);
+    addToPage (0, spExpandBtn);
+    spLoopBtn.setClickingTogglesState (true);
+    spExpandBtn.onClick = [this] { openSpectralEditor(); };
+    spDisplay.onExpand  = [this] { openSpectralEditor(); };
+    addChildComponent (spBig);
     fillCombo (proc.apvts, spModeBox,  defSp + "sp_mode");
     fillCombo (proc.apvts, spFTypeBox, defSp + "sp_ftype");
     spModeBox.onChange = [this] { updateOscVisibility(); };
@@ -371,7 +380,9 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     setupKnob (spRBlur,  "BLUR",      defSp + "sp_rblur",  KnobFormat::Percent, kSp);
     setupKnob (spRShift, "SHIFT",     defSp + "sp_rshift", KnobFormat::Bipolar, kSp);
     setupKnob (spFCut,   "CUTOFF",    defSp + "sp_fcut",   KnobFormat::Percent, kSp);
-    setupKnob (spFWid,   "WIDTH",     defSp + "sp_fwid",   KnobFormat::Percent, kSp);
+    setupKnob (spFWid,   "F.WIDTH",   defSp + "sp_fwid",   KnobFormat::Percent, kSp);
+    setupKnob (spGain,   "GAIN",      defSp + "sp_rgain",  KnobFormat::Decibels, kSp);
+    setupKnob (spStereo, "STEREO",    defSp + "sp_width",  KnobFormat::Percent, kSp);
     setupKnob (spScan,    "SCAN",    defSp + "sp_scan",  KnobFormat::Percent, kSp);
     setupKnob (spMorph,   "MORPH",   defSp + "sp_morph", KnobFormat::Percent, kSp);
     setupKnob (spTilt,    "TILT",    defSp + "sp_tilt",  KnobFormat::Bipolar, kSp);
@@ -696,6 +707,7 @@ void MiSinteEditor::rebindActiveUnit()
     spAudioA.reset();
     spModeA.reset();
     spFTypeA.reset();
+    spLoopA.reset();
 
     if (! isNs)
     {
@@ -748,6 +760,9 @@ void MiSinteEditor::rebindActiveUnit()
             rebindKnob (spRShift, p + "sp_rshift");
             rebindKnob (spFCut,   p + "sp_fcut");
             rebindKnob (spFWid,   p + "sp_fwid");
+            rebindKnob (spGain,   p + "sp_rgain");
+            rebindKnob (spStereo, p + "sp_width");
+            spLoopA = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, p + "sp_loop", spLoopBtn);
             spModeA  = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, p + "sp_mode",  spModeBox);
             spFTypeA = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, p + "sp_ftype", spFTypeBox);
             spDisplay.setAnalysis (proc.getSpectralData (activeLayer));
@@ -810,10 +825,9 @@ void MiSinteEditor::rebindActiveUnit()
 
 void MiSinteEditor::showWarpMenu()
 {
-    static const char* labels[] = { "OFF", "BEND+", "BEND-", "SYNC", "SQUZ", "INHARM", "FREQ SHIFT", "FOLD", "MIRROR", "PHASE PM", "FORMANT" };
     juce::PopupMenu menu;
-    for (int i = 0; i < 11; ++i)
-        menu.addItem (i + 1, labels[i], true, cachedWtWarp == i);
+    for (const auto& spec : wavetable::getWarpModeSpecs())
+        menu.addItem (spec.mode + 1, spec.menuLabel, true, cachedWtWarp == spec.mode);
 
     juce::Component::SafePointer<MiSinteEditor> safe (this);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&wtWarpModeBtn),
@@ -972,6 +986,21 @@ void MiSinteEditor::chooseGranularFile()
     });
 }
 
+void MiSinteEditor::openSpectralEditor()
+{
+    spBig.setBounds (getLocalBounds());
+    spBig.refresh();
+    spBig.setVisible (true);
+    spBig.toFront (true);
+    spBig.grabKeyboardFocus();
+}
+
+void MiSinteEditor::closeSpectralEditor()
+{
+    spBig.setVisible (false);
+    spDisplay.setAnalysis (proc.getSpectralData (activeLayer));
+}
+
 void MiSinteEditor::chooseSpectralFile()
 {
     chooser = std::make_unique<juce::FileChooser> (
@@ -1001,7 +1030,7 @@ void MiSinteEditor::timerCallback()
     const int m    = (modeRaw != nullptr)        ? (int) modeRaw->load() : 0;
     const bool uo  = (unitOnRaw != nullptr)      && (unitOnRaw->load (std::memory_order_relaxed) > 0.5f);
     const int mm   = (wtMorphRaw != nullptr)     ? (int) wtMorphRaw->load() : 0;
-    const int wm   = (wtWarpRaw != nullptr)      ? (int) wtWarpRaw->load() : 0;
+    const int wm   = (wtWarpRaw != nullptr)      ? juce::roundToInt (wtWarpRaw->load()) : 0;
     const int nt   = (noiseTypeRaw != nullptr)   ? (int) noiseTypeRaw->load() : 0;
     const bool no  = (noiseOnRaw != nullptr)     && (noiseOnRaw->load (std::memory_order_relaxed) > 0.5f);
     const bool so  = (smpOnRaw != nullptr)       && (smpOnRaw->load (std::memory_order_relaxed) > 0.5f);
@@ -1114,8 +1143,7 @@ void MiSinteEditor::applyEnabledStates()
     setKnobEnabled (smpFormants, cachedSmpWarp && cachedSmpWarpMode == 2);
     updateSamplerWarpInfo();
 
-    static const char* warpShort[] = { "OFF", "BEND+", "BEND-", "SYNC", "SQUZ", "INH", "F-SHIFT", "FOLD", "MIRROR", "PHASE", "FORM" };
-    wtWarpModeBtn.setButtonText (warpShort[juce::jlimit (0, 10, cachedWtWarp)]);
+    wtWarpModeBtn.setButtonText (wavetable::getWarpModeSpec (cachedWtWarp).shortLabel);
     wtWarpModeBtn.setToggleState (cachedWtWarp != 0, juce::dontSendNotification);
     wtMorphBtn.setToggleState (cachedWtMorph == 1, juce::dontSendNotification);
 
@@ -1125,6 +1153,7 @@ void MiSinteEditor::applyEnabledStates()
     updateOscVisibility();
     updateChordControls();
 }
+
 void MiSinteEditor::updateOscVisibility()
 {
     const bool onOsc     = (currentPage == 0);
@@ -1183,6 +1212,10 @@ void MiSinteEditor::updateOscVisibility()
     spPresetBox.setVisible (onOsc && spHar);
     spFTypeBox.setVisible  (onOsc && spRes);
     spLoadBtn.setVisible   (onOsc && spRes);
+    spLoopBtn.setVisible   (onOsc && spRes);
+    spExpandBtn.setVisible (onOsc && spRes);
+    setKnobVisible (spStereo, onOsc && isSp);
+    setKnobVisible (spGain,   onOsc && spRes);
     for (auto* k : { &spScan, &spMorph, &spTilt, &spFormPos, &spFormAmt, &spComb, &spBlur, &spShift, &spPhase })
         setKnobVisible (*k, onOsc && spHar);
     for (auto* k : { &spRPos, &spRSpeed, &spRCoh, &spRTilt, &spRBlur, &spRShift, &spFCut, &spFWid })
@@ -1991,8 +2024,13 @@ void MiSinteEditor::resized()
     // Oscilador espectral: editor de espectro a la izquierda, controles en el panel derecho
     spDisplay.setBounds    (S (20),  S (114), S (298), S (120));
     spModeBox.setBounds    (S (24),  S (116), S (92),  S (17));
-    spFTypeBox.setBounds   (S (458), S (202), S (150), S (20));
-    spLoadBtn.setBounds    (S (614), S (202), S (90),  S (20));
+    spFTypeBox.setBounds   (S (458), S (202), S (92),  S (20));
+    spLoadBtn.setBounds    (S (552), S (202), S (50),  S (20));
+    spLoopBtn.setBounds    (S (606), S (202), S (42),  S (20));
+    spExpandBtn.setBounds  (S (650), S (202), S (56),  S (20));
+    placeKnob (spGain,   546, 298, 66, 54, s);
+    placeKnob (spStereo, 614, 298, 66, 54, s);
+    spBig.setBounds (getLocalBounds());
     placeKnob (spRPos,   342, 224, 66, 54, s);
     placeKnob (spRSpeed, 410, 224, 66, 54, s);
     placeKnob (spRCoh,   478, 224, 66, 54, s);

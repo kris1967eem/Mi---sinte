@@ -10,6 +10,7 @@
 #include "FM/FMDisplayComponents.h"
 #include "EffectsPage.h"
 #include "SpectralDisplay.h"
+#include "SpectralBigView.h"
 
 class MiSinteEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
@@ -67,6 +68,8 @@ private:
     void loadGranularFile (int layer, const juce::File& file);
     void chooseGranularFile();
     void chooseSpectralFile();
+    void openSpectralEditor();
+    void closeSpectralEditor();
     void setGranularParam (const juce::String& idSuffix, float value);
     void applyGranularNatural();
     void updateGranularInfo();
@@ -187,6 +190,11 @@ private:
 
     // --- Controles del oscilador ESPECTRAL ---
     SpectralDisplay spDisplay;
+    SpectralBigView spBig;
+    FlatPillButton spLoopBtn   { "LOOP",   juce::Colour (0xffffd24a), juce::Colour (0xff1c1606) };
+    FlatPillButton spExpandBtn { "EXPAND", juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> spLoopA;
+    Knob spGain, spStereo;
     FlatPillButton spABtn   { "A",   juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
     FlatPillButton spBBtn   { "B",   juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
     FlatPillButton spRndBtn { "RND", juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };

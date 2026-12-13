@@ -2,6 +2,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "SpectralCore.h"
 #include "SpectralResynth.h"
+#include "SpectralStereo.h"
 
 // Parametros APVTS del oscilador espectral. No dependen de la capa ni del slot:
 // basta con pasar otro prefijo para reutilizarlos.
@@ -34,7 +35,7 @@ inline void addParameters (juce::AudioProcessorValueTreeState::ParameterLayout& 
                                                         StringArray { "Harmonic", "Resynth" }, 0));
     add ("sp_rpos",   "SP R Position", 0.0f, 1.0f, 0.0f);
     add ("sp_rspeed", "SP R Speed",   -1.0f, 1.0f, 0.5f);
-    add ("sp_rcoh",   "SP R Coherence", 0.0f, 1.0f, 0.3f);
+    add ("sp_rcoh",   "SP R Coherence", 0.0f, 1.0f, 1.0f);
     add ("sp_rtilt",  "SP R Tilt",    -1.0f, 1.0f, 0.0f);
     add ("sp_rblur",  "SP R Blur",     0.0f, 1.0f, 0.0f);
     add ("sp_rshift", "SP R Shift",   -1.0f, 1.0f, 0.0f);
@@ -44,6 +45,13 @@ inline void addParameters (juce::AudioProcessorValueTreeState::ParameterLayout& 
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { p + "sp_ftype", 1 }, label + "SP Filter", filters, 0));
     add ("sp_fcut",   "SP Filter Cutoff", 0.0f, 1.0f, 1.0f);
     add ("sp_fwid",   "SP Filter Width",  0.0f, 1.0f, 0.3f);
+
+    // --- Ganancia, bucle y falso estereo ---
+    add ("sp_rgain",  "SP Gain",   -24.0f, 24.0f, 0.0f);
+    add ("sp_width",  "SP Stereo Width", 0.0f, 1.0f, 0.35f);
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { p + "sp_loop", 1 }, label + "SP Loop", false));
+    add ("sp_lstart", "SP Loop Start", 0.0f, 1.0f, 0.0f);
+    add ("sp_lend",   "SP Loop End",   0.0f, 1.0f, 1.0f);
 }
 
 struct UnitParamPtrs
@@ -68,6 +76,11 @@ struct UnitParamPtrs
     std::atomic<float>* ftype = nullptr;
     std::atomic<float>* fcut = nullptr;
     std::atomic<float>* fwid = nullptr;
+    std::atomic<float>* rgain = nullptr;
+    std::atomic<float>* width = nullptr;
+    std::atomic<float>* loop = nullptr;
+    std::atomic<float>* lstart = nullptr;
+    std::atomic<float>* lend = nullptr;
 
     void bind (juce::AudioProcessorValueTreeState& s, const juce::String& p)
     {
@@ -91,9 +104,16 @@ struct UnitParamPtrs
         ftype   = s.getRawParameterValue (p + "sp_ftype");
         fcut    = s.getRawParameterValue (p + "sp_fcut");
         fwid    = s.getRawParameterValue (p + "sp_fwid");
+        rgain   = s.getRawParameterValue (p + "sp_rgain");
+        width   = s.getRawParameterValue (p + "sp_width");
+        loop    = s.getRawParameterValue (p + "sp_loop");
+        lstart  = s.getRawParameterValue (p + "sp_lstart");
+        lend    = s.getRawParameterValue (p + "sp_lend");
     }
 
     bool isResynth() const noexcept { return mode != nullptr && mode->load (std::memory_order_relaxed) > 0.5f; }
+
+    float readWidth() const noexcept { return width != nullptr ? width->load (std::memory_order_relaxed) : 0.0f; }
 
     double readPos() const noexcept   { return rpos != nullptr ? (double) rpos->load (std::memory_order_relaxed) : 0.0; }
     double readSpeed() const noexcept { return rspeed != nullptr ? (double) rspeed->load (std::memory_order_relaxed) : 0.5; }
@@ -112,6 +132,10 @@ struct UnitParamPtrs
         c.filterType = std::clamp ((int) get (ftype), 0, (int) resynth::kNumFilterTypes - 1);
         c.cutoff     = get (fcut);
         c.width      = get (fwid);
+        c.gain       = std::pow (10.0f, get (rgain) / 20.0f);
+        c.loopOn     = get (loop) > 0.5f;
+        c.loopStart  = get (lstart);
+        c.loopEnd    = get (lend);
         return c;
     }
 

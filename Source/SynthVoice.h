@@ -68,9 +68,6 @@ struct OscUnitParams
     std::atomic<float>* envAmount  = nullptr;
     std::atomic<float>* keyTrack   = nullptr;
     std::atomic<float>* filterDrive= nullptr;
-    std::array<std::atomic<float>*, 8> customFreq {};
-    std::array<std::atomic<float>*, 8> customGain {};
-    std::array<std::atomic<float>*, 8> customEnabled {};
 
     std::atomic<float>* attack  = nullptr;
     std::atomic<float>* decay   = nullptr;
@@ -411,6 +408,7 @@ public:
     void startSpectral (int layer)
     {
         spTables[(size_t) layer].invalidate();
+        spStereo[(size_t) layer].reset();
         rsNeedStart[(size_t) layer] = true;
         rsPlayhead[(size_t) layer] = 0.0;
     }
@@ -472,6 +470,7 @@ public:
                     fm.prepare (newRate);
 
                 granEngines[(size_t) layer].prepare (newRate);
+                spStereo[(size_t) layer].prepare (newRate);
             }
         }
     }
@@ -1025,6 +1024,7 @@ private:
     {
         const bool isGra = (osc == diffrakt::OscGRA);
         const bool spRes = (osc == diffrakt::OscSP) && up.sp.isResynth();
+        const float spWidth = (osc == diffrakt::OscSP) ? up.sp.readWidth() : 0.0f;
         const int n = isGra ? 1 : juce::jlimit (1, spRes ? resynth::kMaxLanes : kMaxUnison, (int) up.unison->load());
         controlUpdateUnit (up, rt, sr, n, chunk, isGra);
 
@@ -1104,18 +1104,29 @@ private:
             else
             {
                 if (data != rsHeld[(size_t) layer])
-                    rsNeedStart[(size_t) layer] = true;       // se ha cargado otro audio
+                {
+                    const auto& held = rsHeld[(size_t) layer];
+                    const bool sameShape = held != nullptr && ! rsNeedStart[(size_t) layer]
+                                           && held->numFrames == data->numFrames && held->numSamples == data->numSamples
+                                           && held->sampleRate == data->sampleRate;
+                    if (sameShape)
+                    {
+                        // edicion espectral de la misma muestra: se cambia el analisis sin reiniciar la nota
+                        rsHeld[(size_t) layer] = data;
+                        for (auto& lane : lanes) lane.rebind (data.get());
+                    }
+                    else
+                        rsNeedStart[(size_t) layer] = true;   // se ha cargado otro audio
+                }
 
                 auto ctl = up.sp.readControls();
                 ctl.coherence = juce::jlimit (0.0f, 1.0f, ctl.coherence + (float) lfoSpMorph);
                 ctl.shift     = juce::jlimit (-1.0f, 1.0f, ctl.shift + (float) lfoSpShift);
                 ctl.cutoff    = juce::jlimit (0.0f, 1.0f, ctl.cutoff + (float) lfoSpForm);
 
-                // La posicion avanza sola segun SPEED (0 = congelado); el tono no la afecta
-                auto& playhead = rsPlayhead[(size_t) layer];
-                playhead += up.sp.readSpeed() * 2.0 * (double) chunk / sr / juce::jmax (0.05, data->lengthSec);
-                playhead -= std::floor (playhead);
-                const double pos = frac (up.sp.readPos() + lfoSpScan + playhead);
+                // POSITION marca el punto de lectura; SPEED lo hace avanzar (1 = tiempo real, 0 = congelado)
+                const double pos = juce::jlimit (0.0, 1.0, up.sp.readPos() + lfoSpScan);
+                const double speed = up.sp.readSpeed() * 2.0;
 
                 const bool start = rsNeedStart[(size_t) layer];
                 if (start)
@@ -1125,12 +1136,12 @@ private:
                 {
                     const double ratio = rt.dt[u] * sr / resynth::kRootHz;
                     if (start)
-                        lanes[(size_t) u].start (data.get(), sr, ratio, pos, ctl, (uint32_t) random.nextInt(),
+                        lanes[(size_t) u].start (data.get(), sr, ratio, pos, speed, ctl, (uint32_t) random.nextInt(),
                                                  (u * resynth::kHop) / n);       // carriles escalonados
                     else
                     {
                         lanes[(size_t) u].setRatio (ratio);
-                        lanes[(size_t) u].setPosition (pos);
+                        lanes[(size_t) u].setPlayback (pos, speed);
                         lanes[(size_t) u].setControls (ctl);
                     }
                 }
@@ -1185,13 +1196,6 @@ private:
                 const double keyOctaves = ((rt.glideNote - 60.0) / 12.0) * keyTrack;
                 const double fc = juce::jlimit (20.0, 0.45 * sr, cutoffBase * mod * std::exp2 (keyOctaves));
                 rt.filter.setParams (filterType, fc, resoEff);
-                for (int point = 0; point < 8; ++point)
-                {
-                    const double x = up.customFreq[(size_t) point] ? up.customFreq[(size_t) point]->load (std::memory_order_relaxed) : (double) point / 7.0;
-                    const double g = up.customGain[(size_t) point] ? up.customGain[(size_t) point]->load (std::memory_order_relaxed) : 0.0;
-                    const bool enabled = up.customEnabled[(size_t) point] && up.customEnabled[(size_t) point]->load (std::memory_order_relaxed) > 0.5f;
-                    rt.filter.setCustomPoint (point, x, g, enabled);
-                }
 
                 if (up.dispFilter != nullptr && noteId == params.noteCounter->load (std::memory_order_relaxed))
                 {
@@ -1231,6 +1235,7 @@ private:
                     sumL += o * (double) rt.gainL[u];
                     sumR += o * (double) rt.gainR[u];
                 }
+                spStereo[(size_t) layer].process (sumL, sumR, spWidth);
             }
             else if (osc == diffrakt::OscSP)
             {
@@ -1247,6 +1252,7 @@ private:
                     sumR += o * (double) rt.gainR[u];
                 }
                 table.tickFade();
+                spStereo[(size_t) layer].process (sumL, sumR, spWidth);
             }
             else if (osc == diffrakt::OscWT)
             {
@@ -1394,6 +1400,7 @@ private:
     std::array<std::array<fm_synth::FMOscillator, kMaxUnison>, diffrakt::kNumLayers> fmOscs;
     std::array<granular::GranularEngine, diffrakt::kNumLayers> granEngines;
     std::array<spectral::Table, diffrakt::kNumLayers> spTables;
+    std::array<spectral::FakeStereo, diffrakt::kNumLayers> spStereo;
     std::array<std::array<resynth::Lane, resynth::kMaxLanes>, diffrakt::kNumLayers> rsLanes;
     std::array<std::shared_ptr<const resynth::Analysis>, diffrakt::kNumLayers> rsHeld;
     std::array<double, diffrakt::kNumLayers> rsPlayhead {};

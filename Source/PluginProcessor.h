@@ -11,6 +11,7 @@
 #include "NoiseSamplerEngine.h"
 #include "GranularParams.h"
 #include "SpectralCore.h"
+#include "SpectralEdit.h"
 #include "SynthVoice.h"
 
 class MiSinteProcessor : public juce::AudioProcessor
@@ -79,6 +80,17 @@ public:
     bool loadGranularFile (int layer, const juce::File& file, bool enableUnit = true);
     bool loadSpectralFile (int layer, const juce::File& file, bool enableUnit = true);
     void clearSpectralAudio (int layer);
+
+    // --- Edicion espectral de la muestra cargada (borrar, ganancia, copiar/cortar/pegar) ---
+    bool applySpectralEdit (int layer, const resynth::EditOp& op);
+    bool undoSpectralEdit (int layer);
+    bool redoSpectralEdit (int layer);
+    bool canUndoSpectral (int layer) const { return spectralOpsApplied[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)] > 0; }
+    bool canRedoSpectral (int layer) const
+    {
+        const auto l = (size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer);
+        return spectralOpsApplied[l] < spectralOps[l].size();
+    }
     std::shared_ptr<const resynth::Analysis> getSpectralData (int layer) const
     {
         return spectralData[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
@@ -148,6 +160,10 @@ private:
     std::array<spectral::SpectrumStore, diffrakt::kNumLayers> spectra;
     std::array<juce::String, diffrakt::kNumLayers> spectralPath;
     std::array<std::shared_ptr<const resynth::Analysis>, diffrakt::kNumLayers> spectralData;
+    std::array<std::shared_ptr<const resynth::Analysis>, diffrakt::kNumLayers> spectralOriginal;   // sin editar
+    std::array<std::vector<resynth::EditOp>, diffrakt::kNumLayers> spectralOps;
+    std::array<size_t, diffrakt::kNumLayers> spectralOpsApplied {};
+    void publishSpectral (int layer, std::shared_ptr<const resynth::Analysis> data);
 
     NoiseEngine noiseEngine;
     NoiseParams noiseParams;

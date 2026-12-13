@@ -49,13 +49,6 @@ MiSinteProcessor::MiSinteProcessor()
             u.envAmount  = apvts.getRawParameterValue (p + "envamt");
             u.keyTrack   = apvts.getRawParameterValue (p + "keytrack");
             u.filterDrive= apvts.getRawParameterValue (p + "drive");
-            for (int point = 0; point < 8; ++point)
-            {
-                const auto suffix = juce::String (point);
-                u.customFreq[(size_t) point] = apvts.getRawParameterValue (p + "cf" + suffix + "x");
-                u.customGain[(size_t) point] = apvts.getRawParameterValue (p + "cf" + suffix + "g");
-                u.customEnabled[(size_t) point] = apvts.getRawParameterValue (p + "cf" + suffix + "on");
-            }
 
             u.attack   = apvts.getRawParameterValue (p + "attack");
             u.decay    = apvts.getRawParameterValue (p + "decay");
@@ -120,13 +113,6 @@ MiSinteProcessor::MiSinteProcessor()
     noiseParams.envamt     = apvts.getRawParameterValue ("noise_envamt");
     noiseParams.keytrack   = apvts.getRawParameterValue ("noise_keytrack");
     noiseParams.drive      = apvts.getRawParameterValue ("noise_drive");
-    for (int point = 0; point < 8; ++point)
-    {
-        const auto suffix = juce::String (point);
-        noiseParams.customFreq[(size_t) point] = apvts.getRawParameterValue ("noise_cf" + suffix + "x");
-        noiseParams.customGain[(size_t) point] = apvts.getRawParameterValue ("noise_cf" + suffix + "g");
-        noiseParams.customEnabled[(size_t) point] = apvts.getRawParameterValue ("noise_cf" + suffix + "on");
-    }
     noiseParams.attack     = apvts.getRawParameterValue ("noise_attack");
     noiseParams.decay      = apvts.getRawParameterValue ("noise_decay");
     noiseParams.sustain    = apvts.getRawParameterValue ("noise_sustain");
@@ -159,13 +145,6 @@ MiSinteProcessor::MiSinteProcessor()
     vp.sampler.envamt         = apvts.getRawParameterValue ("smp_envamt");
     vp.sampler.keytrack       = apvts.getRawParameterValue ("smp_keytrack");
     vp.sampler.drive          = apvts.getRawParameterValue ("smp_drive");
-    for (int point = 0; point < 8; ++point)
-    {
-        const auto suffix = juce::String (point);
-        vp.sampler.customFreq[(size_t) point] = apvts.getRawParameterValue ("smp_cf" + suffix + "x");
-        vp.sampler.customGain[(size_t) point] = apvts.getRawParameterValue ("smp_cf" + suffix + "g");
-        vp.sampler.customEnabled[(size_t) point] = apvts.getRawParameterValue ("smp_cf" + suffix + "on");
-    }
     vp.sampler.attack         = apvts.getRawParameterValue ("smp_attack");
     vp.sampler.decay          = apvts.getRawParameterValue ("smp_decay");
     vp.sampler.sustain        = apvts.getRawParameterValue ("smp_sustain");
@@ -363,6 +342,11 @@ void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData) {
         spectra[(size_t) layer].toHex (hex);
         state.setProperty ("spectra" + juce::String (layer), juce::String (hex), nullptr);
         state.setProperty ("spectralPath" + juce::String (layer), spectralPath[(size_t) layer], nullptr);
+        {
+            const auto& ops = spectralOps[(size_t) layer];
+            const std::vector<resynth::EditOp> applied (ops.begin(), ops.begin() + (long) std::min (ops.size(), spectralOpsApplied[(size_t) layer]));
+            state.setProperty ("spectralEdits" + juce::String (layer), juce::String (resynth::serialise (applied)), nullptr);
+        }
     }
 
     std::unique_ptr<juce::XmlElement> xml (state.createXml());
@@ -422,8 +406,18 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
             if (audioPath.isNotEmpty())
             {
                 const juce::File audioFile (audioPath);
-                if (audioFile.existsAsFile())
-                    loadSpectralFile (layer, audioFile, false);
+                if (audioFile.existsAsFile() && loadSpectralFile (layer, audioFile, false))
+                {
+                    // Se reaplican las ediciones espectrales guardadas con el proyecto
+                    const auto editsText = restored.getProperty ("spectralEdits" + juce::String (layer)).toString();
+                    auto ops = resynth::parse (editsText.toStdString());
+                    if (! ops.empty() && spectralOriginal[(size_t) layer] != nullptr)
+                    {
+                        spectralOps[(size_t) layer] = ops;
+                        spectralOpsApplied[(size_t) layer] = ops.size();
+                        publishSpectral (layer, resynth::applyOps (*spectralOriginal[(size_t) layer], ops, ops.size()));
+                    }
+                }
             }
         }
 
@@ -570,15 +564,16 @@ bool MiSinteProcessor::loadSpectralFile (int layer, const juce::File& file, bool
     if (! spectral::analyseAudio (mono.data(), (int) mono.size(), loaded->sampleRate, frames, numFrames, rootHz))
         return false;
 
-    // Analisis completo para RESYNTH. Si el archivo es demasiado corto o no
-    // puede analizarse, se conserva el modo armonico basado en SpectrumStore.
+    // Analisis completo para el modo RESYNTH (STFT de toda la muestra, hasta 20 s)
     std::shared_ptr<const resynth::Analysis> analysis = resynth::analyse (mono.data(), (int) mono.size(), loaded->sampleRate);
-    const bool canResynth = (analysis != nullptr);
 
     {
         const juce::ScopedLock sl (getCallbackLock());
         spectra[(size_t) layer].setFrames (frames.data(), numFrames, rootHz);
         spectralPath[(size_t) layer] = file.getFullPathName();
+        spectralOriginal[(size_t) layer] = analysis;
+        spectralOps[(size_t) layer].clear();
+        spectralOpsApplied[(size_t) layer] = 0;
         spectralData[(size_t) layer] = analysis;
         for (int i = 0; i < synth.getNumVoices(); ++i)
             if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
@@ -589,20 +584,68 @@ bool MiSinteProcessor::loadSpectralFile (int layer, const juce::File& file, bool
     if (enableUnit)
     {
         const auto prefix = diffrakt::unitPrefix (layer, diffrakt::OscSP);
-        for (const char* id : { "sp_audio", "on" })
+        for (const char* id : { "sp_audio", "sp_mode", "on" })
             if (auto* p = apvts.getParameter (prefix + id))
             {
                 p->beginChangeGesture();
                 p->setValueNotifyingHost (1.0f);
                 p->endChangeGesture();
             }
-        if (auto* mode = apvts.getParameter (prefix + "sp_mode"))
-        {
-            mode->beginChangeGesture();
-            mode->setValueNotifyingHost (canResynth ? 1.0f : 0.0f);
-            mode->endChangeGesture();
-        }
     }
+    return true;
+}
+
+void MiSinteProcessor::publishSpectral (int layer, std::shared_ptr<const resynth::Analysis> data)
+{
+    const juce::ScopedLock sl (getCallbackLock());
+    spectralData[(size_t) layer] = data;
+    for (int i = 0; i < synth.getNumVoices(); ++i)
+        if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
+            voice->setSpectralData (layer, data);
+}
+
+bool MiSinteProcessor::applySpectralEdit (int layer, const resynth::EditOp& op)
+{
+    if (layer < 0 || layer >= diffrakt::kNumLayers || spectralData[(size_t) layer] == nullptr)
+        return false;
+
+    auto& ops = spectralOps[(size_t) layer];
+    auto& applied = spectralOpsApplied[(size_t) layer];
+    if (ops.size() >= 400)
+        return false;
+
+    // Una edicion nueva descarta lo que se habia deshecho
+    ops.resize (applied);
+    ops.push_back (op);
+    ++applied;
+
+    auto next = std::make_shared<resynth::Analysis> (*spectralData[(size_t) layer]);
+    resynth::applyOp (*next, op);
+    resynth::renderWave (*next);
+    publishSpectral (layer, next);
+    return true;
+}
+
+bool MiSinteProcessor::undoSpectralEdit (int layer)
+{
+    if (! canUndoSpectral (layer) || spectralOriginal[(size_t) layer] == nullptr)
+        return false;
+
+    auto& applied = spectralOpsApplied[(size_t) layer];
+    --applied;
+    publishSpectral (layer, applied == 0 ? spectralOriginal[(size_t) layer]
+                                          : resynth::applyOps (*spectralOriginal[(size_t) layer], spectralOps[(size_t) layer], applied));
+    return true;
+}
+
+bool MiSinteProcessor::redoSpectralEdit (int layer)
+{
+    if (! canRedoSpectral (layer) || spectralOriginal[(size_t) layer] == nullptr)
+        return false;
+
+    auto& applied = spectralOpsApplied[(size_t) layer];
+    ++applied;
+    publishSpectral (layer, resynth::applyOps (*spectralOriginal[(size_t) layer], spectralOps[(size_t) layer], applied));
     return true;
 }
 
@@ -615,6 +658,9 @@ void MiSinteProcessor::clearSpectralAudio (int layer)
     spectra[(size_t) layer].clearFrames();
     spectralPath[(size_t) layer].clear();
     spectralData[(size_t) layer] = nullptr;
+    spectralOriginal[(size_t) layer] = nullptr;
+    spectralOps[(size_t) layer].clear();
+    spectralOpsApplied[(size_t) layer] = 0;
     for (int i = 0; i < synth.getNumVoices(); ++i)
         if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
             voice->setSpectralData (layer, nullptr);
