@@ -478,6 +478,14 @@ private:
     DisplayMatrix& displays;
     FilterDisplayState* activeDisplay = nullptr;
 
+    // Active filter namespace and the eight persistent custom-curve control points.
+    // These are pointers to APVTS-owned atomics; this component does not own them.
+    juce::String activePrefix;
+    std::array<std::atomic<float>*, 8> customFreqRaw {};
+    std::array<std::atomic<float>*, 8> customGainRaw {};
+    std::array<std::atomic<float>*, 8> customEnabledRaw {};
+    int selectedPoint = -1;
+
     std::atomic<float>* typeRaw = nullptr;
     std::atomic<float>* cutoffRaw = nullptr;
     std::atomic<float>* resoRaw = nullptr;
