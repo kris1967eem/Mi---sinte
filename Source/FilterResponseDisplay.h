@@ -40,6 +40,15 @@ public:
         typeRaw   = apvts.getRawParameterValue (prefix + "ftype");
         cutoffRaw = apvts.getRawParameterValue (prefix + "cutoff");
         resoRaw   = apvts.getRawParameterValue (prefix + "resonance");
+        activePrefix = prefix;
+        for (int point = 0; point < 8; ++point)
+        {
+            const auto suffix = juce::String (point);
+            customFreqRaw[(size_t) point] = apvts.getRawParameterValue (prefix + "cf" + suffix + "x");
+            customGainRaw[(size_t) point] = apvts.getRawParameterValue (prefix + "cf" + suffix + "g");
+            customEnabledRaw[(size_t) point] = apvts.getRawParameterValue (prefix + "cf" + suffix + "on");
+        }
+        selectedPoint = -1;
 
         if (cutoffRaw != nullptr)
             smoothLogCutoff = std::log (juce::jlimit (20.0, 20000.0, (double) cutoffRaw->load()));
@@ -83,6 +92,53 @@ public:
         g.setColour (juce::Colours::white.withAlpha (0.07f));
         g.drawHorizontalLine ((int) dbToY (0.0), area.getX(), area.getRight());
 
+        if (type == CreativeFilter::Custom)
+        {
+            juce::Path customPath;
+            const int customSteps = juce::jmax (64, (int) area.getWidth());
+            for (int i = 0; i <= customSteps; ++i)
+            {
+                const double xNorm = (double) i / (double) customSteps;
+                double db = 0.0;
+                for (int point = 0; point < 8; ++point)
+                {
+                    const double px = customFreqRaw[(size_t) point] ? customFreqRaw[(size_t) point]->load() : (double) point / 7.0;
+                    const double pg = customGainRaw[(size_t) point] ? customGainRaw[(size_t) point]->load() : 0.0;
+                    const bool enabled = customEnabledRaw[(size_t) point] && customEnabledRaw[(size_t) point]->load() > 0.5f;
+                    if (enabled)
+                    {
+                        const double d = (xNorm - px) * 7.0;
+                        db += pg * std::exp (-0.5 * d * d / (0.85 * 0.85));
+                    }
+                }
+                const float x = area.getX() + area.getWidth() * (float) xNorm;
+                const float y = dbToY (db);
+                if (i == 0) customPath.startNewSubPath (x, y); else customPath.lineTo (x, y);
+            }
+            g.setColour (juce::Colour (0xff36d8e6).withAlpha (0.18f));
+            g.strokePath (customPath, juce::PathStrokeType (4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.setColour (juce::Colour (0xff36d8e6));
+            g.strokePath (customPath, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            for (int point = 0; point < 8; ++point)
+            {
+                const float px = customFreqRaw[(size_t) point] ? customFreqRaw[(size_t) point]->load() : (float) point / 7.0f;
+                const float pg = customGainRaw[(size_t) point] ? customGainRaw[(size_t) point]->load() : 0.0f;
+                const bool enabled = customEnabledRaw[(size_t) point] && customEnabledRaw[(size_t) point]->load() > 0.5f;
+                if (enabled)
+                {
+                    const float x = area.getX() + area.getWidth() * px;
+                    const float y = dbToY (pg);
+                    g.setColour (juce::Colour (0xff0f1119)); g.fillEllipse (x - 4.0f, y - 4.0f, 8.0f, 8.0f);
+                    g.setColour (juce::Colour (0xff36d8e6)); g.drawEllipse (x - 4.0f, y - 4.0f, 8.0f, 8.0f, 1.5f);
+                }
+            }
+            g.setColour (juce::Colours::white.withAlpha (0.42f));
+            g.setFont (8.0f);
+            g.drawText ("Doble clic: añadir  ·  Arrastrar: editar  ·  Clic derecho: eliminar",
+                        area.toNearestInt().removeFromBottom (11), juce::Justification::centred, false);
+            return;
+        }
+
         juce::Path p;
         const int steps = juce::jmax (32, (int) area.getWidth());
         for (int i = 0; i <= steps; ++i)
@@ -105,7 +161,112 @@ public:
         g.strokePath (p, line);
     }
 
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (typeRaw == nullptr || (int) typeRaw->load() != CreativeFilter::Custom)
+            return;
+        const auto area = getLocalBounds().toFloat().reduced (13.0f, 15.0f);
+        float best = 14.0f;
+        selectedPoint = -1;
+        for (int i = 0; i < 8; ++i)
+        {
+            if (customFreqRaw[(size_t) i] == nullptr || customGainRaw[(size_t) i] == nullptr
+                || customEnabledRaw[(size_t) i] == nullptr || customEnabledRaw[(size_t) i]->load() < 0.5f)
+                continue;
+            const float x = area.getX() + area.getWidth() * customFreqRaw[(size_t) i]->load();
+            const float y = area.getCentreY() - (customGainRaw[(size_t) i]->load() / 36.0f) * area.getHeight();
+            const float d = e.position.getDistanceFrom ({ x, y });
+            if (d < best) { best = d; selectedPoint = i; }
+        }
+        if (selectedPoint >= 0 && e.mods.isRightButtonDown())
+        {
+            setCustomEnabled (selectedPoint, false);
+            selectedPoint = -1;
+            repaint();
+            return;
+        }
+        if (selectedPoint >= 0)
+        {
+            beginCustomGesture (selectedPoint, true);
+            beginCustomGesture (selectedPoint, false);
+            updateSelectedPoint (e.position, area);
+        }
+    }
+
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        if (typeRaw == nullptr || (int) typeRaw->load() != CreativeFilter::Custom || selectedPoint >= 0)
+            return;
+        int freePoint = -1;
+        for (int i = 0; i < 8; ++i)
+            if (customEnabledRaw[(size_t) i] == nullptr || customEnabledRaw[(size_t) i]->load() < 0.5f) { freePoint = i; break; }
+        if (freePoint < 0) return;
+        const auto area = getLocalBounds().toFloat().reduced (13.0f, 15.0f);
+        const float x = juce::jlimit (0.0f, 1.0f, (e.position.x - area.getX()) / area.getWidth());
+        const float gain = juce::jlimit (-18.0f, 18.0f, (area.getCentreY() - e.position.y) / area.getHeight() * 36.0f);
+        beginCustomGesture (freePoint, true);
+        beginCustomGesture (freePoint, false);
+        setCustomValue (freePoint, false, x);
+        setCustomValue (freePoint, true, gain);
+        setCustomEnabled (freePoint, true);
+        endCustomGesture (freePoint, true);
+        endCustomGesture (freePoint, false);
+        repaint();
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (selectedPoint < 0) return;
+        updateSelectedPoint (e.position, getLocalBounds().toFloat().reduced (13.0f, 15.0f));
+    }
+
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        if (selectedPoint >= 0)
+        {
+            endCustomGesture (selectedPoint, true);
+            endCustomGesture (selectedPoint, false);
+            selectedPoint = -1;
+        }
+    }
+
 private:
+    void updateSelectedPoint (juce::Point<float> pos, juce::Rectangle<float> area)
+    {
+        if (selectedPoint < 0 || area.isEmpty()) return;
+        const float x = juce::jlimit (0.0f, 1.0f, (pos.x - area.getX()) / area.getWidth());
+        const float gain = juce::jlimit (-18.0f, 18.0f, (area.getCentreY() - pos.y) / area.getHeight() * 36.0f);
+        setCustomValue (selectedPoint, false, x);
+        setCustomValue (selectedPoint, true, gain);
+        repaint();
+    }
+
+    void setCustomValue (int point, bool gain, float value)
+    {
+        const auto id = activePrefix + "cf" + juce::String (point) + (gain ? "g" : "x");
+        if (auto* parameter = apvts.getParameter (id))
+            parameter->setValueNotifyingHost (parameter->convertTo0to1 (value));
+    }
+
+    void setCustomEnabled (int point, bool enabled)
+    {
+        const auto id = activePrefix + "cf" + juce::String (point) + "on";
+        if (auto* parameter = apvts.getParameter (id))
+            parameter->setValueNotifyingHost (enabled ? 1.0f : 0.0f);
+    }
+
+    void beginCustomGesture (int point, bool gain)
+    {
+        const auto id = activePrefix + "cf" + juce::String (point) + (gain ? "g" : "x");
+        if (auto* parameter = apvts.getParameter (id)) parameter->beginChangeGesture();
+    }
+
+    void endCustomGesture (int point, bool gain)
+    {
+        const auto id = activePrefix + "cf" + juce::String (point) + (gain ? "g" : "x");
+        if (auto* parameter = apvts.getParameter (id)) parameter->endChangeGesture();
+    }
+
     static std::complex<double> svfH (int svfType, double f, double fc, double k, double fs)
     {
         const double pi = juce::MathConstants<double>::pi;
@@ -300,6 +461,7 @@ private:
         smoothReso += (juce::jlimit (0.0, 1.0, targetReso) - smoothReso) * 0.4;
 
         const int type = (int) typeRaw->load();
+        if (type == CreativeFilter::Custom) { repaint(); return; }
 
         if (std::abs (smoothLogCutoff - drawnLogCutoff) > 0.002
             || std::abs (smoothReso - drawnReso) > 0.002

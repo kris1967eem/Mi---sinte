@@ -126,6 +126,9 @@ struct NoiseParams
     std::atomic<float>* envamt    = nullptr;
     std::atomic<float>* keytrack  = nullptr;
     std::atomic<float>* drive     = nullptr;
+    std::array<std::atomic<float>*, 8> customFreq {};
+    std::array<std::atomic<float>*, 8> customGain {};
+    std::array<std::atomic<float>*, 8> customEnabled {};
 
     std::atomic<float>* attack  = nullptr;
     std::atomic<float>* decay   = nullptr;
@@ -272,6 +275,13 @@ public:
                 const double keyOctaves = (((double) lastMidiNote - 60.0) / 12.0) * keyTrack;
                 const double fc = std::clamp (cutBase * mod * std::exp2 (keyOctaves), 20.0, 0.45 * sampleRate);
                 filter.setParams (ftype, fc, reso);
+                for (int point = 0; point < 8; ++point)
+                {
+                    const double x = p.customFreq[(size_t) point] ? p.customFreq[(size_t) point]->load (std::memory_order_relaxed) : (double) point / 7.0;
+                    const double g = p.customGain[(size_t) point] ? p.customGain[(size_t) point]->load (std::memory_order_relaxed) : 0.0;
+                    const bool enabled = p.customEnabled[(size_t) point] && p.customEnabled[(size_t) point]->load (std::memory_order_relaxed) > 0.5f;
+                    filter.setCustomPoint (point, x, g, enabled);
+                }
 
                 if (i == 0 && p.dispFilter != nullptr)
                 {
@@ -535,6 +545,9 @@ struct SamplerParams
     std::atomic<float>* envamt    = nullptr;
     std::atomic<float>* keytrack  = nullptr;
     std::atomic<float>* drive     = nullptr;
+    std::array<std::atomic<float>*, 8> customFreq {};
+    std::array<std::atomic<float>*, 8> customGain {};
+    std::array<std::atomic<float>*, 8> customEnabled {};
 
     std::atomic<float>* attack  = nullptr;
     std::atomic<float>* decay   = nullptr;
@@ -752,7 +765,7 @@ public:
                 }
 
                 if (i == 0)
-                    updateFilterAndDisplay (ftype, cutBase, reso, envAmt, keyTrack, fenv, publishDisplays, p.dispFilter);
+                    updateFilterAndDisplay (p, ftype, cutBase, reso, envAmt, keyTrack, fenv, publishDisplays, p.dispFilter);
 
                 const int i0 = std::clamp ((int) pos, 0, data->numSamples - 1);
                 const int i1 = std::min (i0 + 1, data->numSamples - 1);
@@ -836,7 +849,7 @@ public:
                     }
 
                     if (offset == 0 && i == 0)
-                        updateFilterAndDisplay (ftype, cutBase, reso, envAmt, keyTrack, fenv, publishDisplays, p.dispFilter);
+                        updateFilterAndDisplay (p, ftype, cutBase, reso, envAmt, keyTrack, fenv, publishDisplays, p.dispFilter);
 
                     float fL = 0.0f, fR = 0.0f;
                     filter.processStereo ((double) outBufL[(size_t) i], (double) outBufR[(size_t) i], fL, fR);
@@ -905,13 +918,20 @@ private:
         return std::clamp (tempoRatio * (data->sampleRate / hostSr), 0.05, 4.0);
     }
 
-    void updateFilterAndDisplay (int ftype, double cutBase, double reso, double envAmt, double keyTrack,
+    void updateFilterAndDisplay (const SamplerParams& params, int ftype, double cutBase, double reso, double envAmt, double keyTrack,
                                  float fenv, bool publishDisplays, FilterDisplayState* dispFilter) noexcept
     {
         const double mod = std::pow (2.0, envAmt * 7.0 * (double) fenv);
         const double keyOctaves = (((double) baseNote - 60.0) / 12.0) * keyTrack;
         const double fc = std::clamp (cutBase * mod * std::exp2 (keyOctaves), 20.0, 0.45 * hostSr);
         filter.setParams (ftype, fc, reso);
+        for (int point = 0; point < 8; ++point)
+        {
+            const double x = params.customFreq[(size_t) point] ? params.customFreq[(size_t) point]->load (std::memory_order_relaxed) : (double) point / 7.0;
+            const double g = params.customGain[(size_t) point] ? params.customGain[(size_t) point]->load (std::memory_order_relaxed) : 0.0;
+            const bool enabled = params.customEnabled[(size_t) point] && params.customEnabled[(size_t) point]->load (std::memory_order_relaxed) > 0.5f;
+            filter.setCustomPoint (point, x, g, enabled);
+        }
 
         if (publishDisplays && dispFilter != nullptr)
         {

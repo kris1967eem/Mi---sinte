@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <vector>
+#include "CustomFilterDSP.h"
 
 class CreativeFilter
 {
@@ -13,7 +14,7 @@ public:
         LP12 = 0, HP12, BP12, Notch,
         LP24, HP24, Acid,
         CombPlus, CombMinus, Formant, Phaser,
-        Flanger, DjFilter, LoFiSH, Resonator,
+        Flanger, DjFilter, LoFiSH, Custom, Resonator,
         NumModes
     };
 
@@ -28,6 +29,7 @@ public:
             combBufL.assign (kCombSize, 0.0f);
             combBufR.assign (kCombSize, 0.0f);
         }
+        customFilter.prepare (sampleRate);
         reset();
     }
 
@@ -35,6 +37,7 @@ public:
     {
         for (auto& st : svf)
             st = SvfState();
+        customFilter.reset();
         for (int i = 0; i < 6; ++i)
         {
             apStateL[i] = 0.0;
@@ -64,7 +67,7 @@ public:
 
     void setParams (int mode, double fcHz, double reso01) noexcept
     {
-        curMode = std::clamp (mode, 0, (int) LoFiSH);
+        curMode = std::clamp (mode, 0, (int) Custom);
         curReso = std::clamp (reso01, 0.0, 1.0);
         curFc   = std::clamp (fcHz, 20.0, 0.45 * sampleRate);
 
@@ -199,6 +202,11 @@ public:
             default:
                 break;
         }
+    }
+
+    void setCustomPoint (int index, double normalizedFrequency, double gainDb, bool enabled) noexcept
+    {
+        customFilter.setPoint (index, normalizedFrequency, gainDb, enabled);
     }
 
     inline void processStereo (double inL, double inR, float& outL, float& outR) noexcept
@@ -379,6 +387,10 @@ public:
                 break;
             }
 
+            case Custom:
+                customFilter.process (inL, inR, outL, outR);
+                break;
+
             default:
                 outL = (float) inL;
                 outR = (float) inR;
@@ -388,7 +400,7 @@ public:
         // A small, bounded make-up gain keeps the output level more consistent
         // across the filter bank as RESO increases. Formant and Resonator have
         // dedicated, frequency-aware compensation in their own mix stages.
-        if (curMode != Formant && curMode != Resonator)
+        if (curMode != Formant && curMode != Resonator && curMode != Custom)
         {
             const float makeup = (float) (1.0 + 0.35 * curReso);
             outL *= makeup;
@@ -507,6 +519,7 @@ private:
     int curMode = LP12;
     double curFc = 20000.0, curReso = 0.1;
 
+    CustomFilterDSP customFilter;
     std::array<SvfState, 5> svf;
     double acidSt[4] {}, acidStR[4] {};
     double acidG = 0.2, acidFb = 0.0;
