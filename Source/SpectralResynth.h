@@ -274,9 +274,9 @@ private:
             float prev = 0.0f;
             for (int k = 1; k < kBins - 1; ++k)
             {
-                const float cur = mag[k];
-                mag[k] = 0.25f * prev + 0.5f * cur + 0.25f * mag[k + 1];
-                prev = cur;
+                const float centre = mag[k];
+                mag[k] = 0.25f * prev + 0.5f * centre + 0.25f * mag[k + 1];
+                prev = centre;
             }
         }
 
