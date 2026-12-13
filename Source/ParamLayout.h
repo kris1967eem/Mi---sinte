@@ -13,6 +13,7 @@
 #include "FM/FMAlgorithm.h"
 #include "GranularParams.h"
 #include "SpectralParams.h"
+#include "Wavetable/WTParams.h"
 #include "SynthVoice.h"
 
 namespace diffrakt_layout
@@ -83,13 +84,7 @@ namespace diffrakt_layout
                 }
                 else if (osc == diffrakt::OscWT)
                 {
-                    layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "wtPos", 1 },         label + "Position", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
-                    layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "wtInterp", 1 },      label + "Interp", NormalisableRange<float> (0.0f, 1.0f), 1.0f));
-                    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { p + "wtMorphMode", 1 },   label + "Morph", StringArray { "Time", "Spectral" }, 0));
-                    layout.add (std::make_unique<AudioParameterBool>   (ParameterID { p + "wtOneShot", 1 },     label + "One Shot", false));
-                    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { p + "wtWarpMode", 1 },    label + "Warp Mode", StringArray { "Off", "Bend+", "Bend-", "Sync", "Squeeze" }, 0));
-                    layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "wtWarpAmt", 1 },     label + "Warp", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
-                    layout.add (std::make_unique<AudioParameterBool>   (ParameterID { p + "wtHighQuality", 1 }, label + "HQ", true));
+                    wavetable::addParameters (layout, p, label);
                 }
                 else if (osc == diffrakt::OscFM)
                 {

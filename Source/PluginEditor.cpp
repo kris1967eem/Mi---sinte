@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "Wavetable/WTParams.h"
 
 namespace
 {
@@ -810,10 +811,9 @@ void MiSinteEditor::rebindActiveUnit()
 
 void MiSinteEditor::showWarpMenu()
 {
-    static const char* labels[] = { "OFF", "BEND+", "BEND-", "SYNC", "SQUZ" };
     juce::PopupMenu menu;
-    for (int i = 0; i < 5; ++i)
-        menu.addItem (i + 1, labels[i], true, cachedWtWarp == i);
+    for (const auto& spec : wavetable::getWarpModeSpecs())
+        menu.addItem (spec.mode + 1, spec.menuLabel, true, cachedWtWarp == spec.mode);
 
     juce::Component::SafePointer<MiSinteEditor> safe (this);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&wtWarpModeBtn),
@@ -1001,7 +1001,7 @@ void MiSinteEditor::timerCallback()
     const int m    = (modeRaw != nullptr)        ? (int) modeRaw->load() : 0;
     const bool uo  = (unitOnRaw != nullptr)      && (unitOnRaw->load (std::memory_order_relaxed) > 0.5f);
     const int mm   = (wtMorphRaw != nullptr)     ? (int) wtMorphRaw->load() : 0;
-    const int wm   = (wtWarpRaw != nullptr)      ? (int) wtWarpRaw->load() : 0;
+    const int wm   = (wtWarpRaw != nullptr)      ? juce::roundToInt (wtWarpRaw->load()) : 0;
     const int nt   = (noiseTypeRaw != nullptr)   ? (int) noiseTypeRaw->load() : 0;
     const bool no  = (noiseOnRaw != nullptr)     && (noiseOnRaw->load (std::memory_order_relaxed) > 0.5f);
     const bool so  = (smpOnRaw != nullptr)       && (smpOnRaw->load (std::memory_order_relaxed) > 0.5f);
@@ -1114,8 +1114,7 @@ void MiSinteEditor::applyEnabledStates()
     setKnobEnabled (smpFormants, cachedSmpWarp && cachedSmpWarpMode == 2);
     updateSamplerWarpInfo();
 
-    static const char* warpShort[] = { "OFF", "BEND+", "BEND-", "SYNC", "SQUZ" };
-    wtWarpModeBtn.setButtonText (warpShort[juce::jlimit (0, 4, cachedWtWarp)]);
+    wtWarpModeBtn.setButtonText (wavetable::getWarpModeSpec (cachedWtWarp).shortLabel);
     wtWarpModeBtn.setToggleState (cachedWtWarp != 0, juce::dontSendNotification);
     wtMorphBtn.setToggleState (cachedWtMorph == 1, juce::dontSendNotification);
 
@@ -1125,6 +1124,7 @@ void MiSinteEditor::applyEnabledStates()
     updateOscVisibility();
     updateChordControls();
 }
+
 void MiSinteEditor::updateOscVisibility()
 {
     const bool onOsc     = (currentPage == 0);
