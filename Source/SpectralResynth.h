@@ -2,16 +2,16 @@
 
 // Resintesis espectral de una muestra (C++ puro, sin JUCE).
 //
-// Vocoder de fase con bloqueo de fase ("identity phase locking"):
-//  - analyse(): STFT de toda la muestra (Hann 4096, salto 1024) guardando magnitud y FASE.
-//    La muestra se normaliza de volumen al analizarla.
-//  - Lane: reconstruye el sonido fotograma a fotograma. Cada pico espectral conserva su
-//    frecuencia exacta (medida con la diferencia de fase entre fotogramas) y arrastra consigo
-//    los bins de su region, de modo que a velocidad y tono originales el resultado es
-//    practicamente la muestra original. Tiempo y tono son independientes: el vocoder solo
-//    cambia el tiempo y el tono se obtiene leyendo su salida a otra velocidad.
+//  1) analyse(): la muestra se divide en fotogramas (ventana Hann de 4096, salto de 1024)
+//     y de cada uno se guardan las magnitudes de la FFT. Se hace una sola vez al cargar.
+//  2) Lane: cada carril de unison reconstruye el sonido fotograma a fotograma:
+//     magnitudes en la posicion de reproduccion -> cambio de tono (desplazar bins) ->
+//     operaciones (shift, tilt, blur, filtro espectral) -> fases -> FFT inversa ->
+//     ventana -> solapado y suma. Tiempo y tono son independientes: la posicion avanza
+//     por su cuenta, el tono solo escala el eje de frecuencias.
 //
-//  COHERENCE = 1: fiel a la muestra. COHERENCE = 0: fases aleatorias (textura difusa).
+//  COHERENCE = 0: fases aleatorias (texturas difusas tipo pad, sin ataque).
+//  COHERENCE = 1: fases coherentes (el sonido conserva su caracter tonal).
 
 #include <algorithm>
 #include <cmath>
@@ -23,13 +23,12 @@
 namespace resynth
 {
 inline constexpr int kN        = 4096;
-inline constexpr int kHop      = 1024;              // salto de analisis = salto de sintesis (75 % de solape)
+inline constexpr int kHop      = kN / 2;
 inline constexpr int kBins     = kN / 2 + 1;
-inline constexpr int kAnaHop   = kHop;
+inline constexpr int kAnaHop   = 1024;
 inline constexpr int kMaxLanes = 4;
-inline constexpr int kLead     = 3;                 // fotogramas de cabecera del analisis
 inline constexpr double kPi    = 3.14159265358979323846;
-inline constexpr double kRootHz = 261.6255653;      // la muestra suena a su tono original con la nota C4
+inline constexpr double kRootHz = 261.6255653;     // la muestra suena a su tono original con la nota C4
 
 enum FilterType { FilterOff = 0, FilterLow, FilterHigh, FilterBand, FilterNotch, FilterComb, kNumFilterTypes };
 
@@ -41,7 +40,7 @@ inline const char* const* filterNames() noexcept
 
 struct Controls
 {
-    float coherence = 1.0f;    // 0..1
+    float coherence = 0.3f;    // 0..1
     float tilt      = 0.0f;    // -1..1
     float blur      = 0.0f;    // 0..1
     float shift     = 0.0f;    // -1..1  (+-1 = +-80 bins, unos 940 Hz a 48 kHz)
@@ -51,41 +50,41 @@ struct Controls
 };
 
 // ------------------------------------------------------------------------------ FFT
-template <int Size>
-class FftT
+class Fft
 {
 public:
-    FftT()
+    Fft()
     {
-        for (int i = 0; i < Size / 2; ++i)
+        for (int i = 0; i < kN / 2; ++i)
         {
-            cosT[i] = (float) std::cos (2.0 * kPi * i / Size);
-            sinT[i] = (float) std::sin (2.0 * kPi * i / Size);
+            cosT[i] = (float) std::cos (2.0 * kPi * i / kN);
+            sinT[i] = (float) std::sin (2.0 * kPi * i / kN);
         }
-        int bits = 0;
-        while ((1 << bits) < Size) ++bits;
-        for (int i = 0; i < Size; ++i)
+        for (int i = 0; i < kN; ++i)
         {
             int r = 0, x = i;
-            for (int b = 0; b < bits; ++b) { r = (r << 1) | (x & 1); x >>= 1; }
+            for (int b = 0; b < 12; ++b) { r = (r << 1) | (x & 1); x >>= 1; }
             rev[i] = (uint16_t) r;
         }
+        for (int i = 0; i < kN; ++i) hann[i] = 0.5f - 0.5f * (float) std::cos (2.0 * kPi * i / kN);
+        for (int k = 1; k < kBins; ++k) log2Bin[k] = std::log2 ((float) k);
+        log2Bin[0] = 0.0f;
     }
 
     // exponente negativo (directa) o positivo (inversa); sin normalizar
     void run (float* re, float* im, bool inverse) const noexcept
     {
-        for (int i = 0; i < Size; ++i)
+        for (int i = 0; i < kN; ++i)
         {
             const int j = rev[i];
             if (i < j) { std::swap (re[i], re[j]); std::swap (im[i], im[j]); }
         }
 
         const float sgn = inverse ? 1.0f : -1.0f;
-        for (int len = 2; len <= Size; len <<= 1)
+        for (int len = 2; len <= kN; len <<= 1)
         {
-            const int half = len >> 1, step = Size / len;
-            for (int i = 0; i < Size; i += len)
+            const int half = len >> 1, step = kN / len;
+            for (int i = 0; i < kN; i += len)
                 for (int j = 0; j < half; ++j)
                 {
                     const float wr = cosT[j * step], wi = sgn * sinT[j * step];
@@ -98,61 +97,15 @@ public:
         }
     }
 
-private:
-    float cosT[Size / 2], sinT[Size / 2];
-    uint16_t rev[Size];
-};
-
-// Tablas compartidas: FFT completa para el analisis, FFT de media longitud para la sintesis real
-struct Tables
-{
-    FftT<kN> full;
-    FftT<kN / 2> half;
     float hann[kN];
     float log2Bin[kBins];
-    float twRe[kN / 2], twIm[kN / 2];       // e^{+j 2 pi k / N}
 
-    Tables()
-    {
-        for (int i = 0; i < kN; ++i) hann[i] = 0.5f - 0.5f * (float) std::cos (2.0 * kPi * i / kN);
-        for (int k = 1; k < kBins; ++k) log2Bin[k] = std::log2 ((float) k);
-        log2Bin[0] = 0.0f;
-        for (int k = 0; k < kN / 2; ++k)
-        {
-            twRe[k] = (float) std::cos (2.0 * kPi * k / kN);
-            twIm[k] = (float) std::sin (2.0 * kPi * k / kN);
-        }
-    }
-
-    // out[n] = sum_k X[k] e^{+j 2 pi k n / N}  para un espectro hermitiano X[0..N/2] (X[N-k] = conj X[k]).
-    // Usa una FFT compleja de N/2 puntos.
-    void inverseReal (const float* xr, const float* xi, float* out) const noexcept
-    {
-        static thread_local float zr[kN / 2], zi[kN / 2];
-        constexpr int M = kN / 2;
-
-        for (int k = 0; k < M; ++k)
-        {
-            const float ar = xr[k], ai = xi[k];
-            const float br = (k == 0) ? xr[M] : xr[M - k];             // X[k+M]
-            const float bi = (k == 0) ? xi[M] : -xi[M - k];
-            const float er = 0.5f * (ar + br), ei = 0.5f * (ai + bi);  // E_k
-            const float dr = 0.5f * (ar - br), di = 0.5f * (ai - bi);  // (X[k] - X[k+M]) / 2
-            const float orr = dr * twRe[k] - di * twIm[k];             // O_k = D_k * e^{+j2 pi k/N}
-            const float oii = dr * twIm[k] + di * twRe[k];
-            zr[k] = er - oii;                                          // Z_k = E_k + j O_k
-            zi[k] = ei + orr;
-        }
-        half.run (zr, zi, true);
-        for (int m = 0; m < M; ++m)
-        {
-            out[2 * m]     = 2.0f * zr[m];
-            out[2 * m + 1] = 2.0f * zi[m];
-        }
-    }
+private:
+    float cosT[kN / 2], sinT[kN / 2];
+    uint16_t rev[kN];
 };
 
-inline const Tables& tables() noexcept { static const Tables t; return t; }
+inline const Fft& fft() noexcept { static const Fft f; return f; }
 
 // -------------------------------------------------------------------------- analisis
 struct Analysis
@@ -160,12 +113,9 @@ struct Analysis
     int numFrames = 0;
     double sampleRate = 44100.0;
     double lengthSec = 0.0;
-    float gain = 1.0f;                                        // normalizacion de volumen aplicada
     std::vector<float> mag;                                   // numFrames x kBins
-    std::vector<float> phase;                                 // numFrames x kBins
 
-    const float* frame (int f) const noexcept      { return mag.data() + (size_t) f * (size_t) kBins; }
-    const float* phaseFrame (int f) const noexcept { return phase.data() + (size_t) f * (size_t) kBins; }
+    const float* frame (int f) const noexcept { return mag.data() + (size_t) f * (size_t) kBins; }
 };
 
 // Fuera del hilo de audio. Limita la muestra a 20 s.
@@ -174,48 +124,32 @@ inline std::shared_ptr<Analysis> analyse (const float* mono, int numSamples, dou
     if (mono == nullptr || numSamples < 512 || sr <= 0.0)
         return nullptr;
 
-    const int n = std::min (numSamples, (int) (20.0 * sr));
-
-    // Normalizacion de volumen: RMS de las partes no silenciosas -> 0.3 (una sierra tiene 0.58)
-    float peak = 0.0f;
-    for (int i = 0; i < n; ++i) peak = std::max (peak, std::abs (mono[i]));
-    if (peak < 1.0e-6f)
-        return nullptr;
-
-    double sum = 0.0; long count = 0;
-    for (int i = 0; i < n; ++i)
-        if (std::abs (mono[i]) > 0.02f * peak) { sum += (double) mono[i] * mono[i]; ++count; }
-    const double rms = count > 0 ? std::sqrt (sum / (double) count) : (double) peak;
+    const int maxSamples = (int) (20.0 * sr);
+    const int n = std::min (numSamples, maxSamples);
 
     auto a = std::make_shared<Analysis>();
     a->sampleRate = sr;
     a->lengthSec = (double) n / sr;
-    a->gain = (float) std::clamp (0.3 / std::max (1.0e-6, rms), 0.25, 12.0);
-    a->numFrames = (n + kAnaHop - 1) / kAnaHop + kLead + 1;
+    a->numFrames = std::max (2, (n + kAnaHop - 1) / kAnaHop);
     a->mag.assign ((size_t) a->numFrames * (size_t) kBins, 0.0f);
-    a->phase.assign ((size_t) a->numFrames * (size_t) kBins, 0.0f);
 
     std::vector<float> re (kN), im (kN);
-    const auto& t = tables();
+    const auto& f = fft();
 
     for (int fr = 0; fr < a->numFrames; ++fr)
     {
-        const int start = (fr - kLead) * kAnaHop;      // el fotograma 'kLead' empieza en la muestra 0
+        const int start = fr * kAnaHop - kN / 2 + kAnaHop / 2;
         for (int i = 0; i < kN; ++i)
         {
             const int idx = start + i;
-            re[(size_t) i] = (idx >= 0 && idx < n) ? mono[idx] * a->gain * t.hann[i] : 0.0f;
+            re[(size_t) i] = (idx >= 0 && idx < n) ? mono[idx] * f.hann[i] : 0.0f;
             im[(size_t) i] = 0.0f;
         }
-        t.full.run (re.data(), im.data(), false);
+        f.run (re.data(), im.data(), false);
 
-        float* m = a->mag.data() + (size_t) fr * (size_t) kBins;
-        float* p = a->phase.data() + (size_t) fr * (size_t) kBins;
+        float* dst = a->mag.data() + (size_t) fr * (size_t) kBins;
         for (int k = 0; k < kBins; ++k)
-        {
-            m[k] = std::sqrt (re[(size_t) k] * re[(size_t) k] + im[(size_t) k] * im[(size_t) k]);
-            p[k] = std::atan2 (im[(size_t) k], re[(size_t) k]);
-        }
+            dst[k] = std::sqrt (re[(size_t) k] * re[(size_t) k] + im[(size_t) k] * im[(size_t) k]);
     }
     return a;
 }
@@ -224,17 +158,16 @@ inline std::shared_ptr<Analysis> analyse (const float* mono, int numSamples, dou
 class Lane
 {
 public:
-    Lane() : ring ((size_t) kRing, 0.0f) {}
+    Lane() : ring (2 * kN, 0.0f) {}
 
-    // skip: muestras de salida que se descartan al principio para escalonar los carriles
-    void start (const Analysis* analysis, double playbackRate, double ratio, double pos01, double speed,
+    // skip: muestras que se descartan al principio para escalonar los carriles
+    void start (const Analysis* analysis, double playbackRate, double ratio, double pos01,
                 const Controls& c, uint32_t seed, int skip)
     {
         an = analysis;
         sr = playbackRate;
-        setRatio (ratio);
-        posBase = std::clamp (pos01, 0.0, 1.0);
-        speedRate = speed;
+        pitch = ratio;
+        pos = pos01;
         ctl = c;
         rng = seed * 2654435761u + 0x9E3779B9u;
         if (rng == 0) rng = 1;
@@ -242,31 +175,28 @@ public:
         std::fill (ring.begin(), ring.end(), 0.0f);
         std::memset (hasPeak, 0, sizeof (hasPeak));
         cur = 0;
-        lastFrame = -100;
-        elapsed = 0.0;
-        active = false;
+        readPos = 0;
+        hopIndex = 0;
+        nextStart = kHop;
 
-        if (an == nullptr || an->numFrames < 2)
+        if (an == nullptr || an->numFrames < 1)
             return;
 
-        // Cabecera: los tres fotogramas anteriores al inicio y el primero
-        nextStart = -kLead * kHop;
-        while (nextStart <= 0)
-        {
-            addFrame (nextStart, (double) (nextStart / kHop));
-            nextStart += kHop;
-        }
+        addFrame (-kHop);     // solo su segunda mitad: el sonido empieza en el pico de la ventana
+        ++hopIndex;
+        addFrame (0);
+        ++hopIndex;
 
-        elapsed = speedRate / pitch;            // el siguiente fotograma ya es el siguiente del analisis
-        readPos = (double) std::clamp (skip, 0, kHop - 1);
-        cleared = 0;
+        skip = std::clamp (skip, 0, kHop - 1);
+        readPos = skip;
+        untilNext = kHop - skip;
         active = true;
     }
 
-    void setRatio (double r) noexcept { pitch = std::clamp (r, 0.0625, 8.0); }
-    void setPlayback (double pos01, double speed) noexcept { posBase = std::clamp (pos01, 0.0, 1.0); speedRate = speed; }
-    void setControls (const Controls& c) noexcept { ctl = c; }
     void stop() noexcept { active = false; an = nullptr; }
+    void setRatio (double r) noexcept { pitch = std::clamp (r, 0.0625, 16.0); }
+    void setPosition (double p) noexcept { pos = std::clamp (p, 0.0, 1.0); }
+    void setControls (const Controls& c) noexcept { ctl = c; }
     bool isActive() const noexcept { return active; }
 
     float process() noexcept
@@ -274,229 +204,192 @@ public:
         if (! active)
             return 0.0f;
 
-        // Genera los fotogramas que hagan falta antes de leer
-        while ((int) readPos + 3 >= nextStart)
+        if (untilNext <= 0)
         {
-            addFrame (nextStart, elapsed);
+            addFrame (nextStart);
             nextStart += kHop;
-            elapsed += speedRate / pitch;       // fotogramas de analisis que avanza cada fotograma de sintesis
+            ++hopIndex;
+            untilNext = kHop;
         }
 
-        // Interpolacion de Lagrange de 4 puntos (cambio de tono)
-        const int i0 = (int) readPos;
-        const float fr = (float) (readPos - (double) i0);
-        const float ym1 = at (i0 - 1), y0 = at (i0), y1 = at (i0 + 1), y2 = at (i0 + 2);
-        float y = ym1 * (-fr * (fr - 1.0f) * (fr - 2.0f) / 6.0f)
-                + y0  * ((fr + 1.0f) * (fr - 1.0f) * (fr - 2.0f) / 2.0f)
-                + y1  * (-(fr + 1.0f) * fr * (fr - 2.0f) / 2.0f)
-                + y2  * ((fr + 1.0f) * fr * (fr - 1.0f) / 6.0f);
-
-        readPos += pitch;
-        const int limit = (int) readPos - 3;
-        while (cleared < limit)
-        {
-            ring[(size_t) (cleared & kRingMask)] = 0.0f;
-            ++cleared;
-        }
-
-        // limitador suave por si la muestra tiene picos muy altos
-        const float a = std::abs (y);
-        if (a > 0.9f)
-            y = std::copysign (0.9f + 0.1f * std::tanh ((a - 0.9f) / 0.1f), y);
+        const int idx = readPos & (2 * kN - 1);
+        const float y = ring[(size_t) idx];
+        ring[(size_t) idx] = 0.0f;
+        ++readPos;
+        --untilNext;
         return y;
     }
 
 private:
-    static constexpr int kRing = 4 * kN;
-    static constexpr int kRingMask = kRing - 1;
-
-    float at (int i) const noexcept { return ring[(size_t) (i & kRingMask)]; }
-
     float rand01() noexcept
     {
         rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
         return (float) (rng & 0xFFFFFF) * (1.0f / 16777216.0f);
     }
 
-    static float wrapPi (float x) noexcept
+    // Reconstruye un fotograma y lo suma en el anillo empezando en 'startIndex'
+    void addFrame (int startIndex) noexcept
     {
-        const float twoPi = 2.0f * (float) kPi;
-        x = std::fmod (x + (float) kPi, twoPi);
-        if (x < 0.0f) x += twoPi;
-        return x - (float) kPi;
-    }
+        static thread_local float tmp[kBins + 2], mag[kBins + 2], re[kN], im[kN];
+        const auto& f = fft();
 
-    // Reconstruye un fotograma (posicion 'frameOffset' respecto al punto de lectura) y lo suma en el anillo
-    void addFrame (int startIndex, double frameOffset) noexcept
-    {
-        static thread_local float M[kBins + 2], P[kBins], Pp[kBins], outMag[kBins + 2], outPh[kBins + 2];
-        static thread_local float xr[kBins], xi[kBins], td[kN];
-        static thread_local int peaks[kBins];
-        const auto& t = tables();
+        // 1) magnitudes en la posicion de reproduccion (interpolando entre fotogramas)
+        const double fp = pos * (double) (an->numFrames - 1);
+        const int f0 = std::clamp ((int) fp, 0, an->numFrames - 1);
+        const int f1 = std::min (f0 + 1, an->numFrames - 1);
+        const float fr = (float) (fp - (double) f0);
+        const float* m0 = an->frame (f0);
+        const float* m1 = an->frame (f1);
+        for (int k = 0; k < kBins; ++k) tmp[k] = m0[k] + (m1[k] - m0[k]) * fr;
+        tmp[kBins] = tmp[kBins + 1] = 0.0f;
 
-        // 1) fotograma de analisis que toca ahora (el contenido avanza segun SPEED)
-        double fp = posBase * (double) (an->numFrames - 1 - kLead - 1) + (double) kLead + frameOffset;
-        const double total = (double) an->numFrames;
-        fp = std::fmod (fp, total);
-        if (fp < 0.0) fp += total;
-        const int f = std::clamp ((int) std::lround (fp), 0, an->numFrames - 1);
-        const int fPrev = std::max (0, f - 1);
-        const bool sequential = (f == lastFrame + 1) && std::abs (speedRate / pitch - 1.0) < 1.0e-3;
-        lastFrame = f;
+        // 2) cambio de tono + desplazamiento de frecuencia: mag[k] = tmp[(k - shift) * sr/sr_file / ratio]
+        const double scale = (sr / an->sampleRate) / pitch;
+        const double shiftBins = (double) ctl.shift * 80.0;
+        for (int k = 0; k < kBins; ++k)
+        {
+            const double src = ((double) k - shiftBins) * scale;
+            if (src < 0.0 || src >= (double) (kBins - 1)) { mag[k] = 0.0f; continue; }
+            const int i = (int) src;
+            const float t = (float) (src - (double) i);
+            mag[k] = tmp[i] + (tmp[i + 1] - tmp[i]) * t;
+        }
+        mag[0] = 0.0f;
+        mag[kBins - 1] = 0.0f;
 
-        const float* m0 = an->frame (f);
-        const float* p0 = an->phaseFrame (f);
-        const float* p1 = an->phaseFrame (fPrev);
-        std::memcpy (M, m0, sizeof (float) * (size_t) kBins);
-        std::memcpy (P, p0, sizeof (float) * (size_t) kBins);
-        std::memcpy (Pp, p1, sizeof (float) * (size_t) kBins);
-        M[kBins] = M[kBins + 1] = 0.0f;
-
+        // 3) tilt
         const double binHz = sr / (double) kN;
-
-        // 2) tilt y blur sobre las magnitudes
         if (std::abs (ctl.tilt) > 0.001f)
         {
-            const float tl = ctl.tilt * 0.75f;
-            const float c0 = (float) std::log2 (binHz * pitch / 1000.0);
+            const float t = ctl.tilt * 0.75f;
+            const float c0 = (float) std::log2 (binHz / 1000.0);
             for (int k = 1; k < kBins; ++k)
-                M[k] *= std::clamp (std::exp2 (tl * (t.log2Bin[k] + c0)), 0.03f, 30.0f);
+                mag[k] *= std::clamp (std::exp2 (t * (f.log2Bin[k] + c0)), 0.03f, 30.0f);
         }
+
+        // 4) blur: filtro [1 2 1] repetido
         const int passes = (int) std::lround (std::clamp (ctl.blur, 0.0f, 1.0f) * 8.0f);
         for (int p = 0; p < passes; ++p)
         {
             float prev = 0.0f;
             for (int k = 1; k < kBins - 1; ++k)
             {
-                const float centre = M[k];
-                M[k] = 0.25f * prev + 0.5f * centre + 0.25f * M[k + 1];
+                const float centre = mag[k];
+                mag[k] = 0.25f * prev + 0.5f * centre + 0.25f * mag[k + 1];
                 prev = centre;
             }
         }
 
-        // 3) picos espectrales
-        float maxMag = 0.0f;
-        for (int k = 1; k < kBins - 1; ++k) maxMag = std::max (maxMag, M[k]);
-        int numPeaks = 0;
-        if (maxMag > 1.0e-9f)
-        {
-            const float thr = 1.0e-4f * maxMag;
-            for (int k = 2; k < kBins - 2; ++k)
-                if (M[k] > thr && M[k] >= M[k - 1] && M[k] > M[k + 1])
-                    peaks[numPeaks++] = k;
-        }
+        // 5) filtro espectral
+        applyFilter (mag, binHz, f);
 
-        std::memset (outMag, 0, sizeof (outMag));
-        std::memset (outPh, 0, sizeof (outPh));
+        // 6) fases: los picos conservan su frecuencia exacta (la fase avanza segun la
+        //    frecuencia real medida por interpolacion parabolica); el resto es aleatorio
+        static thread_local float lobePhase[kBins];
+        static thread_local bool inLobe[kBins];
+        std::memset (inLobe, 0, sizeof (inLobe));
 
-        // 4) por cada pico: frecuencia exacta, fase acumulada y arrastre de su region
-        const float shiftBins = ctl.shift * 80.0f;
-        const int dInt = (int) std::lround (shiftBins);
-        const float omegaShift = shiftBins * 2.0f * (float) kPi / (float) kN;
         const int next = 1 - cur;
         std::memset (hasPeak[next], 0, sizeof (hasPeak[next]));
 
-        for (int i = 0; i < numPeaks; ++i)
+        float maxMag = 0.0f;
+        for (int k = 1; k < kBins - 1; ++k) maxMag = std::max (maxMag, tmp[k]);
+        const float thr = 0.01f * maxMag;
+        const double srcBinHz = an->sampleRate / (double) kN;
+
+        for (int k = 2; k < kBins - 3 && maxMag > 0.0f; ++k)
         {
-            const int p = peaks[i];
-            const int lo = (i == 0) ? 1 : (peaks[i - 1] + p) / 2 + 1;
-            const int hi = (i == numPeaks - 1) ? kBins - 2 : (p + peaks[i + 1]) / 2;
+            if (! (tmp[k] > thr && tmp[k] > tmp[k - 1] && tmp[k] >= tmp[k + 1]))
+                continue;
 
-            const float omega = 2.0f * (float) kPi * (float) p / (float) kN;
-            const float dev = wrapPi ((P[p] - Pp[p]) - omega * (float) kHop) / (float) kHop;
-            const float omegaTrue = omega + dev + omegaShift;
+            const float a = std::log (tmp[k - 1] + 1.0e-9f), b = std::log (tmp[k] + 1.0e-9f), c = std::log (tmp[k + 1] + 1.0e-9f);
+            const float den = a - 2.0f * b + c;
+            const float delta = std::abs (den) > 1.0e-9f ? std::clamp (0.5f * (a - c) / den, -0.5f, 0.5f) : 0.0f;
 
-            const int pOut = p + dInt;
-            double psi;
+            const double outHz = ((double) k + (double) delta) * srcBinHz * pitch + shiftBins * binHz;
+            const double cOut = outHz / binHz;
+            const int kc = (int) std::lround (cOut);
+            if (kc < 2 || kc > kBins - 3)
+                continue;
+
+            double phi0;
             bool found = false;
             double base = 0.0;
-            if (pOut >= 1 && pOut < kBins - 1)
-                for (int d : { 0, -1, 1 })
-                    if (pOut + d >= 0 && pOut + d < kBins && hasPeak[cur][pOut + d]) { base = acc[cur][pOut + d]; found = true; break; }
+            for (int d : { 0, -1, 1 })
+                if (hasPeak[cur][kc + d]) { base = acc[cur][kc + d]; found = true; break; }
 
-            psi = found ? base + (double) omegaTrue * (double) kHop : (double) P[p] + (double) omegaShift * (double) kHop;
-            if (sequential && dInt == 0 && std::abs (ctl.shift) < 1.0e-4f)
-                psi = (double) P[p];             // reproduccion a velocidad original: se recupera la fase exacta del analisis
-            psi = std::fmod (psi, 2.0 * kPi);
+            if (found) phi0 = base + 2.0 * kPi * outHz * (double) kHop / sr;
+            else       phi0 = (double) rand01() * 2.0 * kPi;
+            phi0 = std::fmod (phi0, 2.0 * kPi);
 
-            if (pOut >= 1 && pOut < kBins - 1)
+            acc[next][kc] = phi0;
+            hasPeak[next][kc] = true;
+            for (int j = -2; j <= 2; ++j)
             {
-                acc[next][pOut] = psi;
-                hasPeak[next][pOut] = true;
-            }
-
-            for (int k = lo; k <= hi; ++k)
-            {
-                const int ko = k + dInt;
-                if (ko < 1 || ko >= kBins - 1) continue;
-                outMag[ko] = M[k];
-                outPh[ko] = (float) std::fmod (psi + (double) (P[k] - P[p]), 2.0 * kPi);
+                const int kk = kc + j;
+                inLobe[kk] = true;
+                lobePhase[kk] = (float) (phi0 - kPi * ((double) kk - cOut) * (double) (kN - 1) / (double) kN);
             }
         }
         cur = next;
 
-        // 5) filtro espectral y antialiasing para la lectura a otra velocidad
-        applyMask (outMag, binHz, t);
+        // Ventana: la parte coherente ya lleva la ventana Hann del analisis; la parte aleatoria se
+        // ventanea convolucionando su espectro con [-1/4 1/2 -1/4] (equivale a multiplicar por Hann).
+        static thread_local float rr[kBins], ri[kBins];
+        std::memset (re, 0, sizeof (re));
+        std::memset (im, 0, sizeof (im));
+        std::memset (rr, 0, sizeof (rr));
+        std::memset (ri, 0, sizeof (ri));
 
-        // 6) fases (COHERENCE mezcla fase conservada y aleatoria) y FFT inversa real
         const float coh = std::clamp (ctl.coherence, 0.0f, 1.0f);
-        xr[0] = xi[0] = 0.0f;
-        xr[kBins - 1] = xi[kBins - 1] = 0.0f;
         for (int k = 1; k < kBins - 1; ++k)
         {
-            float ph = outPh[k];
-            if (coh < 0.999f)
-                ph = coh * ph + (1.0f - coh) * (rand01() * 2.0f * (float) kPi);
-            xr[k] = outMag[k] * std::cos (ph);
-            xi[k] = outMag[k] * std::sin (ph);
+            const float ph = rand01() * 2.0f * (float) kPi;
+            float randomMag = mag[k];
+            if (inLobe[k])
+            {
+                randomMag = mag[k] * (1.0f - coh);
+                re[k] = mag[k] * coh * std::cos (lobePhase[k]);
+                im[k] = mag[k] * coh * std::sin (lobePhase[k]);
+            }
+            rr[k] = randomMag * std::cos (ph);
+            ri[k] = randomMag * std::sin (ph);
         }
-        t.inverseReal (xr, xi, td);
+        for (int k = 1; k < kBins - 1; ++k)
+        {
+            re[k] += 0.5f * rr[k] - 0.25f * (rr[k - 1] + rr[k + 1]);
+            im[k] += 0.5f * ri[k] - 0.25f * (ri[k - 1] + ri[k + 1]);
+        }
+        f.run (re, im, true);
 
-        // 7) ventana de sintesis y suma (solape del 75 %: la suma de Hann^2 vale 1.5)
-        const float gain = (1.0f / (float) kN) * (1.0f / 1.5f) * calibration (coh);
+        // Ganancia calibrada con senos y ruido para que el nivel de salida iguale al de la muestra
+        const float gain = (2.0f / (float) kN) * calibration (coh);
         for (int n = 0; n < kN; ++n)
         {
             const int idx = startIndex + n;
             if (idx < 0) continue;
-            ring[(size_t) (idx & kRingMask)] += td[n] * t.hann[n] * gain;
+            ring[(size_t) (idx & (2 * kN - 1))] += re[n] * gain;
         }
     }
 
-    // Con fases aleatorias el nivel es algo distinto que con fases conservadas
     static float calibration (float coh) noexcept
     {
-        static const float pts[5] = { 2.10f, 2.05f, 1.84f, 1.27f, 1.0f };      // coh = 0, .25, .5, .75, 1
-        const float x = std::clamp (coh, 0.0f, 1.0f) * 4.0f;
-        const int i = std::min ((int) x, 3);
-        return pts[i] + (pts[i + 1] - pts[i]) * (x - (float) i);
+        return coh < 0.3f ? 1.95f + 0.34f * (coh / 0.3f) : 2.29f - 1.305f * ((coh - 0.3f) / 0.7f);
     }
 
-    void applyMask (float* mag, double binHz, const Tables& t) const noexcept
+    void applyFilter (float* mag, double binHz, const Fft& f) const noexcept
     {
-        // antialiasing: al leer a 'pitch' veces la velocidad, lo que supere Nyquist/pitch se apaga
-        if (pitch > 1.0)
-        {
-            const int top = (int) ((double) (kBins - 1) / pitch * 0.95);
-            const int fadeStart = (int) ((double) top * 0.9);
-            for (int k = fadeStart; k < kBins - 1; ++k)
-            {
-                const float g = k >= top ? 0.0f : 1.0f - (float) (k - fadeStart) / (float) std::max (1, top - fadeStart);
-                mag[k] *= g;
-            }
-        }
-
         if (ctl.filterType == FilterOff)
             return;
 
-        // El corte se expresa en Hz de salida; el vocoder trabaja a 1/pitch de esa frecuencia
-        const float fc = (30.0f * std::pow (20000.0f / 30.0f, std::clamp (ctl.cutoff, 0.0f, 1.0f))) / (float) pitch;
+        const float fc = 30.0f * std::pow (20000.0f / 30.0f, std::clamp (ctl.cutoff, 0.0f, 1.0f));
         const float widthOct = 0.05f + 2.0f * std::clamp (ctl.width, 0.0f, 1.0f);
         const float lfc = std::log2 (fc);
         const float lb = (float) std::log2 (binHz);
 
         for (int k = 1; k < kBins - 1; ++k)
         {
-            const float d = (t.log2Bin[k] + lb - lfc) / widthOct;
+            const float d = (f.log2Bin[k] + lb - lfc) / widthOct;       // distancia al corte, en "anchuras"
             float m = 1.0f;
             switch (ctl.filterType)
             {
@@ -520,10 +413,11 @@ private:
     const Analysis* an = nullptr;
     std::vector<float> ring;
     Controls ctl;
-    double sr = 48000.0, pitch = 1.0, posBase = 0.0, speedRate = 1.0, elapsed = 0.0, readPos = 0.0;
+    double sr = 48000.0, pitch = 1.0, pos = 0.0;
     double acc[2][kBins] {};
     bool hasPeak[2][kBins] {};
-    int cur = 0, nextStart = 0, cleared = 0, lastFrame = -100;
+    int cur = 0;
+    int readPos = 0, hopIndex = 0, nextStart = kHop, untilNext = kHop;
     uint32_t rng = 1u;
     bool active = false;
 };
