@@ -1108,9 +1108,11 @@ private:
                 ctl.shift     = juce::jlimit (-1.0f, 1.0f, ctl.shift + (float) lfoSpShift);
                 ctl.cutoff    = juce::jlimit (0.0f, 1.0f, ctl.cutoff + (float) lfoSpForm);
 
-                // POSITION marca el punto de lectura; SPEED lo hace avanzar (1 = tiempo real, 0 = congelado)
-                const double pos = juce::jlimit (0.0, 1.0, up.sp.readPos() + lfoSpScan);
-                const double speed = up.sp.readSpeed() * 2.0;
+                // La posicion avanza sola segun SPEED (0 = congelado); el tono no la afecta
+                auto& playhead = rsPlayhead[(size_t) layer];
+                playhead += up.sp.readSpeed() * 2.0 * (double) chunk / sr / juce::jmax (0.05, data->lengthSec);
+                playhead -= std::floor (playhead);
+                const double pos = frac (up.sp.readPos() + lfoSpScan + playhead);
 
                 const bool start = rsNeedStart[(size_t) layer];
                 if (start)
@@ -1120,12 +1122,12 @@ private:
                 {
                     const double ratio = rt.dt[u] * sr / resynth::kRootHz;
                     if (start)
-                        lanes[(size_t) u].start (data.get(), sr, ratio, pos, speed, ctl, (uint32_t) random.nextInt(),
+                        lanes[(size_t) u].start (data.get(), sr, ratio, pos, ctl, (uint32_t) random.nextInt(),
                                                  (u * resynth::kHop) / n);       // carriles escalonados
                     else
                     {
                         lanes[(size_t) u].setRatio (ratio);
-                        lanes[(size_t) u].setPlayback (pos, speed);
+                        lanes[(size_t) u].setPosition (pos);
                         lanes[(size_t) u].setControls (ctl);
                     }
                 }

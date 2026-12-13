@@ -401,29 +401,28 @@ inline const Fft& fft() noexcept { static const Fft f; return f; }
 // Detecta la fundamental del conjunto del audio (producto armonico) y mide, en cada
 // fotograma, el pico del espectro alrededor de cada multiplo de esa fundamental.
 // Se ejecuta fuera del hilo de audio (reserva memoria).
-inline constexpr int kAnaN = 4096;
-
 inline bool analyseAudio (const float* mono, int numSamples, double sr,
                           std::vector<float>& outFrames, int& nFrames, float& rootHz)
 {
+    constexpr int N = 4096;
     if (mono == nullptr || numSamples < 256 || sr <= 0.0)
         return false;
 
-    // FFT compleja generica de tamano kAnaN (radix-2 iterativa)
+    // FFT compleja generica de tamano N (radix-2 iterativa)
     auto fftN = [] (std::vector<float>& re, std::vector<float>& im)
     {
-        for (int i = 1, j = 0; i < kAnaN; ++i)
+        for (int i = 1, j = 0; i < N; ++i)
         {
-            int bit = kAnaN >> 1;
+            int bit = N >> 1;
             for (; j & bit; bit >>= 1) j ^= bit;
             j ^= bit;
             if (i < j) { std::swap (re[i], re[j]); std::swap (im[i], im[j]); }
         }
-        for (int len = 2; len <= kAnaN; len <<= 1)
+        for (int len = 2; len <= N; len <<= 1)
         {
             const double ang = -2.0 * kPi / (double) len;
             const float wlr = (float) std::cos (ang), wli = (float) std::sin (ang);
-            for (int i = 0; i < kAnaN; i += len)
+            for (int i = 0; i < N; i += len)
             {
                 float wr = 1.0f, wi = 0.0f;
                 for (int k = 0; k < len / 2; ++k)
@@ -440,25 +439,25 @@ inline bool analyseAudio (const float* mono, int numSamples, double sr,
     };
 
     nFrames = std::clamp (numSamples / 2048, 1, kMaxFrames);
-    std::vector<float> window (kAnaN), re (kAnaN), im (kAnaN);
-    for (int i = 0; i < kAnaN; ++i) window[i] = 0.5f - 0.5f * std::cos (2.0f * (float) kPi * (float) i / (float) kAnaN);
+    std::vector<float> window (N), re (N), im (N);
+    for (int i = 0; i < N; ++i) window[i] = 0.5f - 0.5f * std::cos (2.0f * (float) kPi * (float) i / (float) N);
 
-    std::vector<std::vector<float>> mags ((size_t) nFrames, std::vector<float> (kAnaN / 2));
-    std::vector<float> avg (kAnaN / 2, 0.0f);
+    std::vector<std::vector<float>> mags ((size_t) nFrames, std::vector<float> (N / 2));
+    std::vector<float> avg (N / 2, 0.0f);
 
     for (int f = 0; f < nFrames; ++f)
     {
         const int centre = (nFrames == 1) ? numSamples / 2
                          : (int) ((double) f / (double) (nFrames - 1) * (double) (numSamples - 1));
-        const int start = centre - kAnaN / 2;
-        for (int i = 0; i < kAnaN; ++i)
+        const int start = centre - N / 2;
+        for (int i = 0; i < N; ++i)
         {
             const int idx = start + i;
             re[i] = (idx >= 0 && idx < numSamples) ? mono[idx] * window[i] : 0.0f;
             im[i] = 0.0f;
         }
         fftN (re, im);
-        for (int k = 0; k < kAnaN / 2; ++k)
+        for (int k = 0; k < N / 2; ++k)
         {
             const float m = std::sqrt (re[k] * re[k] + im[k] * im[k]);
             mags[(size_t) f][(size_t) k] = m;
@@ -467,8 +466,8 @@ inline bool analyseAudio (const float* mono, int numSamples, double sr,
     }
 
     // Fundamental: producto armonico sobre el espectro medio (40 .. 1500 Hz)
-    const double binHz = sr / (double) kAnaN;
-    const int kMin = std::max (2, (int) (40.0 / binHz)), kMax = std::min (kAnaN / 8, (int) (1500.0 / binHz));
+    const double binHz = sr / (double) N;
+    const int kMin = std::max (2, (int) (40.0 / binHz)), kMax = std::min (N / 8, (int) (1500.0 / binHz));
     double bestScore = 0.0; int bestK = 0;
     for (int k = kMin; k <= kMax; ++k)
     {
@@ -476,7 +475,7 @@ inline bool analyseAudio (const float* mono, int numSamples, double sr,
         for (int r = 1; r <= 4; ++r)
         {
             // maximo en +-1 bin: un armonico entre dos bins no debe perder frente a uno alineado
-            const int c = std::min (k * r, kAnaN / 2 - 2);
+            const int c = std::min (k * r, N / 2 - 2);
             const float m = (c < 24) ? avg[(size_t) c]
                                      : std::max (avg[(size_t) c - 1], std::max (avg[(size_t) c], avg[(size_t) c + 1]));
             score *= (double) m + 1.0e-9;
@@ -501,7 +500,7 @@ inline bool analyseAudio (const float* mono, int numSamples, double sr,
         for (int h = 1; h <= kSrcHarm; ++h)
         {
             const double lo = ((double) h - 0.5) * f0 / binHz, hi = ((double) h + 0.5) * f0 / binHz;
-            if (hi >= kAnaN / 2 - 1 || (double) h * f0 >= 0.45 * sr) break;
+            if (hi >= N / 2 - 1 || (double) h * f0 >= 0.45 * sr) break;
             float peak = 0.0f;
             for (int k = std::max (1, (int) std::ceil (lo)); k <= (int) hi; ++k)
                 peak = std::max (peak, mags[(size_t) f][(size_t) k]);

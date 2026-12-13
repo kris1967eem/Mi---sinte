@@ -34,7 +34,7 @@ inline void addParameters (juce::AudioProcessorValueTreeState::ParameterLayout& 
                                                         StringArray { "Harmonic", "Resynth" }, 0));
     add ("sp_rpos",   "SP R Position", 0.0f, 1.0f, 0.0f);
     add ("sp_rspeed", "SP R Speed",   -1.0f, 1.0f, 0.5f);
-    add ("sp_rcoh",   "SP R Coherence", 0.0f, 1.0f, 1.0f);
+    add ("sp_rcoh",   "SP R Coherence", 0.0f, 1.0f, 0.3f);
     add ("sp_rtilt",  "SP R Tilt",    -1.0f, 1.0f, 0.0f);
     add ("sp_rblur",  "SP R Blur",     0.0f, 1.0f, 0.0f);
     add ("sp_rshift", "SP R Shift",   -1.0f, 1.0f, 0.0f);

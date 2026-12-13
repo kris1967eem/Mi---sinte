@@ -30,7 +30,6 @@ MiSinteProcessor::MiSinteProcessor()
 
             u.on       = apvts.getRawParameterValue (p + "on");
             u.vol      = apvts.getRawParameterValue (p + "vol");
-            u.pan      = apvts.getRawParameterValue (p + "pan");
             u.reset    = apvts.getRawParameterValue (p + "reset");
             u.octave   = apvts.getRawParameterValue (p + "oct");
             u.semi     = apvts.getRawParameterValue (p + "semi");
@@ -50,13 +49,6 @@ MiSinteProcessor::MiSinteProcessor()
             u.envAmount  = apvts.getRawParameterValue (p + "envamt");
             u.keyTrack   = apvts.getRawParameterValue (p + "keytrack");
             u.filterDrive= apvts.getRawParameterValue (p + "drive");
-            for (int point = 0; point < 8; ++point)
-            {
-                const auto suffix = juce::String (point);
-                u.customFreq[(size_t) point] = apvts.getRawParameterValue (p + "cf" + suffix + "x");
-                u.customGain[(size_t) point] = apvts.getRawParameterValue (p + "cf" + suffix + "g");
-                u.customEnabled[(size_t) point] = apvts.getRawParameterValue (p + "cf" + suffix + "on");
-            }
 
             u.attack   = apvts.getRawParameterValue (p + "attack");
             u.decay    = apvts.getRawParameterValue (p + "decay");
@@ -110,7 +102,6 @@ MiSinteProcessor::MiSinteProcessor()
 
     noiseParams.on         = apvts.getRawParameterValue ("noise_on");
     noiseParams.vol        = apvts.getRawParameterValue ("noise_vol");
-    noiseParams.pan        = apvts.getRawParameterValue ("noise_pan");
     noiseParams.type       = apvts.getRawParameterValue ("noise_type");
     noiseParams.lp         = apvts.getRawParameterValue ("noise_lp");
     noiseParams.hp         = apvts.getRawParameterValue ("noise_hp");
@@ -122,13 +113,6 @@ MiSinteProcessor::MiSinteProcessor()
     noiseParams.envamt     = apvts.getRawParameterValue ("noise_envamt");
     noiseParams.keytrack   = apvts.getRawParameterValue ("noise_keytrack");
     noiseParams.drive      = apvts.getRawParameterValue ("noise_drive");
-    for (int point = 0; point < 8; ++point)
-    {
-        const auto suffix = juce::String (point);
-        noiseParams.customFreq[(size_t) point] = apvts.getRawParameterValue ("noise_cf" + suffix + "x");
-        noiseParams.customGain[(size_t) point] = apvts.getRawParameterValue ("noise_cf" + suffix + "g");
-        noiseParams.customEnabled[(size_t) point] = apvts.getRawParameterValue ("noise_cf" + suffix + "on");
-    }
     noiseParams.attack     = apvts.getRawParameterValue ("noise_attack");
     noiseParams.decay      = apvts.getRawParameterValue ("noise_decay");
     noiseParams.sustain    = apvts.getRawParameterValue ("noise_sustain");
@@ -141,7 +125,6 @@ MiSinteProcessor::MiSinteProcessor()
 
     vp.sampler.on             = apvts.getRawParameterValue ("smp_on");
     vp.sampler.vol            = apvts.getRawParameterValue ("smp_vol");
-    vp.sampler.pan            = apvts.getRawParameterValue ("smp_pan");
     vp.sampler.oct            = apvts.getRawParameterValue ("smp_oct");
     vp.sampler.semi           = apvts.getRawParameterValue ("smp_semi");
     vp.sampler.fine           = apvts.getRawParameterValue ("smp_fine");
@@ -162,13 +145,6 @@ MiSinteProcessor::MiSinteProcessor()
     vp.sampler.envamt         = apvts.getRawParameterValue ("smp_envamt");
     vp.sampler.keytrack       = apvts.getRawParameterValue ("smp_keytrack");
     vp.sampler.drive          = apvts.getRawParameterValue ("smp_drive");
-    for (int point = 0; point < 8; ++point)
-    {
-        const auto suffix = juce::String (point);
-        vp.sampler.customFreq[(size_t) point] = apvts.getRawParameterValue ("smp_cf" + suffix + "x");
-        vp.sampler.customGain[(size_t) point] = apvts.getRawParameterValue ("smp_cf" + suffix + "g");
-        vp.sampler.customEnabled[(size_t) point] = apvts.getRawParameterValue ("smp_cf" + suffix + "on");
-    }
     vp.sampler.attack         = apvts.getRawParameterValue ("smp_attack");
     vp.sampler.decay          = apvts.getRawParameterValue ("smp_decay");
     vp.sampler.sustain        = apvts.getRawParameterValue ("smp_sustain");
@@ -420,8 +396,7 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
                 spectra[(size_t) layer].reset();
 
             // Audio analizado (si el archivo ya no existe, el espectro A vuelve a ser el dibujado)
-            spectra[(size_t) layer].clearFrames();
-            spectralPath[(size_t) layer].clear();
+            clearSpectralAudio (layer);
             const auto audioPath = restored.getProperty ("spectralPath" + juce::String (layer)).toString();
             if (audioPath.isNotEmpty())
             {
@@ -463,8 +438,7 @@ void MiSinteProcessor::initPatch()
         granInfo[(size_t) layer].bpm.store (0.0f);
         granInfo[(size_t) layer].beats.store (0);
         spectra[(size_t) layer].reset();
-        spectra[(size_t) layer].clearFrames();
-        spectralPath[(size_t) layer].clear();
+        clearSpectralAudio (layer);
 
         for (int i = 0; i < synth.getNumVoices(); ++i)
         {
@@ -575,24 +549,46 @@ bool MiSinteProcessor::loadSpectralFile (int layer, const juce::File& file, bool
     if (! spectral::analyseAudio (mono.data(), (int) mono.size(), loaded->sampleRate, frames, numFrames, rootHz))
         return false;
 
-    spectra[(size_t) layer].setFrames (frames.data(), numFrames, rootHz);
-    spectralPath[(size_t) layer] = file.getFullPathName();
+    // Analisis completo para el modo RESYNTH (STFT de toda la muestra, hasta 20 s)
+    std::shared_ptr<const resynth::Analysis> analysis = resynth::analyse (mono.data(), (int) mono.size(), loaded->sampleRate);
 
-    const auto prefix = diffrakt::unitPrefix (layer, diffrakt::OscSP);
-    auto setOn = [this] (const juce::String& id)
     {
-        if (auto* p = apvts.getParameter (id))
-        {
-            p->beginChangeGesture();
-            p->setValueNotifyingHost (1.0f);
-            p->endChangeGesture();
-        }
-    };
+        const juce::ScopedLock sl (getCallbackLock());
+        spectra[(size_t) layer].setFrames (frames.data(), numFrames, rootHz);
+        spectralPath[(size_t) layer] = file.getFullPathName();
+        spectralData[(size_t) layer] = analysis;
+        for (int i = 0; i < synth.getNumVoices(); ++i)
+            if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
+                voice->setSpectralData (layer, analysis);
+    }
 
-    setOn (prefix + "sp_audio");
+    // Al cargar un audio a mano se activa el oscilador y el modo RESYNTH
     if (enableUnit)
-        setOn (prefix + "on");
+    {
+        const auto prefix = diffrakt::unitPrefix (layer, diffrakt::OscSP);
+        for (const char* id : { "sp_audio", "sp_mode", "on" })
+            if (auto* p = apvts.getParameter (prefix + id))
+            {
+                p->beginChangeGesture();
+                p->setValueNotifyingHost (1.0f);
+                p->endChangeGesture();
+            }
+    }
     return true;
+}
+
+void MiSinteProcessor::clearSpectralAudio (int layer)
+{
+    if (layer < 0 || layer >= diffrakt::kNumLayers)
+        return;
+
+    const juce::ScopedLock sl (getCallbackLock());
+    spectra[(size_t) layer].clearFrames();
+    spectralPath[(size_t) layer].clear();
+    spectralData[(size_t) layer] = nullptr;
+    for (int i = 0; i < synth.getNumVoices(); ++i)
+        if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
+            voice->setSpectralData (layer, nullptr);
 }
 
 bool MiSinteProcessor::loadSamplerFile (const juce::File& file)
