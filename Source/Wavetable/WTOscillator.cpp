@@ -64,7 +64,7 @@ namespace
                                            float rawEnergy,
                                            int mult,
                                            float inc,
-                                           bool isStackFilter,
+                                           bool isStackOctaveHarm,
                                            float* dstCycle) noexcept
     {
         std::array<float, WTOscillator::kHarmSize * 2> work {};
@@ -73,10 +73,17 @@ namespace
         work[0] = 0.0f;
         work[1] = 0.0f;
 
-        float keptEnergy = 0.0f;
         const float fMult = static_cast<float>(std::max(1, mult));
-        const float nyqLimit = 0.44f;
-        const float taperStart = 0.36f;
+        constexpr float nyqLimit = 0.44f;
+        constexpr float taperStart = 0.36f;
+
+        auto nyquistTaper = [](float normFreq) noexcept -> float
+        {
+            if (normFreq <= taperStart)
+                return 1.0f;
+            const float u = (normFreq - taperStart) / (nyqLimit - taperStart);
+            return 0.5f * (1.0f + std::cos(juce::MathConstants<float>::pi * u));
+        };
 
         for (int k = 1; k <= kHarmMaxBins; ++k)
         {
@@ -84,33 +91,51 @@ namespace
             if (normFreq >= nyqLimit)
                 break;
 
-            float gain = 1.0f;
-            if (normFreq > taperStart)
-            {
-                const float u = (normFreq - taperStart) / (nyqLimit - taperStart);
-                gain = 0.5f * (1.0f + std::cos(juce::MathConstants<float>::pi * u));
-            }
-
-            if (isStackFilter && k > 10)
-            {
-                // Preserva intactos los 10 primeros parciales definitorios de la onda
-                // y suaviza los parciales superiores para fundirse con la fundamental 1x
-                const float excess = static_cast<float>(k - 10) / 10.0f;
-                gain /= (1.0f + excess * excess);
-            }
-
+            const float gain = nyquistTaper(normFreq);
             const size_t reIdx = static_cast<size_t>(2 * k);
             const size_t imIdx = reIdx + 1u;
-            const float re = fwdSpec[reIdx] * gain;
-            const float im = fwdSpec[imIdx] * gain;
-            work[reIdx] = re;
-            work[imIdx] = im;
-            keptEnergy += re * re + im * im;
+            work[reIdx] = fwdSpec[reIdx] * gain;
+            work[imIdx] = fwdSpec[imIdx] * gain;
         }
 
-        const float maxMakeup = isStackFilter ? 2.4f : 3.5f;
+        // En Stack Harmonic+, apila en fase su octava armonica (2*h) dentro del propio ciclo,
+        // de modo que toda la onda sube/baja unida sin dejar la onda 1x solapada detras.
+        if (isStackOctaveHarm)
+        {
+            const float octWeight = 0.42f * std::clamp((0.40f - 2.0f * fMult * inc) / 0.16f, 0.0f, 1.0f);
+            if (octWeight > 0.001f)
+            {
+                for (int k = 1; 2 * k <= kHarmMaxBins; ++k)
+                {
+                    const float normFreq2 = static_cast<float>(2 * k) * fMult * inc;
+                    if (normFreq2 >= nyqLimit)
+                        break;
+
+                    float gain2 = octWeight * nyquistTaper(normFreq2);
+                    if (k > 10)
+                    {
+                        const float excess = static_cast<float>(k - 10) / 10.0f;
+                        gain2 /= (1.0f + excess * excess);
+                    }
+
+                    const size_t srcRe = static_cast<size_t>(2 * k);
+                    const size_t dstRe = static_cast<size_t>(2 * (2 * k));
+                    work[dstRe]      += fwdSpec[srcRe]      * gain2;
+                    work[dstRe + 1u] += fwdSpec[srcRe + 1u] * gain2;
+                }
+            }
+        }
+
+        float keptEnergy = 0.0f;
+        for (int k = 1; k <= kHarmMaxBins; ++k)
+        {
+            const size_t reIdx = static_cast<size_t>(2 * k);
+            const size_t imIdx = reIdx + 1u;
+            keptEnergy += work[reIdx] * work[reIdx] + work[imIdx] * work[imIdx];
+        }
+
         const float eq = (keptEnergy > 1.0e-10f && rawEnergy > 1.0e-10f)
-                           ? std::clamp(std::sqrt(rawEnergy / keptEnergy), 0.5f, maxMakeup)
+                           ? std::clamp(std::sqrt(rawEnergy / keptEnergy), 0.5f, 3.5f)
                            : 1.0f;
 
         if (std::abs(eq - 1.0f) > 1.0e-4f)
@@ -143,11 +168,10 @@ namespace
         const float g2 = g * g;
         const float g3 = g2 * g;
 
-        const float y = rd(p)
-            + g  * (rd(p - t1) + rd(p - t2) + rd(p - t3))
-            + g2 * (rd(p - t1 - t2) + rd(p - t1 - t3) + rd(p - t2 - t3))
-            + g3 *  rd(p - t1 - t2 - t3);
-        return y;
+        return rd(p)
+             + g  * (rd(p - t1) + rd(p - t2) + rd(p - t3))
+             + g2 * (rd(p - t1 - t2) + rd(p - t1 - t3) + rd(p - t2 - t3))
+             + g3 *  rd(p - t1 - t2 - t3);
     }
 }
 
@@ -325,10 +349,25 @@ void WTOscillator::renderPreviewWave(const float* srcWave, int srcSamples,
             rawEnergy += re * re + im * im;
         }
 
-        const int maxHarm = 8;
-        std::array<float, kHarmSize> cycBase {};
+        constexpr int maxHarm = 8;
+        const bool isStack = (mode == WarpStackHarmonicPlus);
+        const float pos = amt * static_cast<float>(maxHarm - 1);
+        const int step = std::min(static_cast<int>(pos), maxHarm - 2);
+        const float frac = pos - static_cast<float>(step);
+        const int h0 = 1 + step;
+        const int h1 = std::min(h0 + 1, maxHarm);
+
+        const float edge = isStack ? 0.35f : 0.30f;
+        const float u = std::clamp((frac - edge) / (1.0f - 2.0f * edge), 0.0f, 1.0f);
+        const float t = u * u * (3.0f - 2.0f * u);
+        const float c = std::cos(t * juce::MathConstants<float>::halfPi);
+        const float s = std::sin(t * juce::MathConstants<float>::halfPi);
+
         std::array<float, kHarmSize> cyc0 {};
         std::array<float, kHarmSize> cyc1 {};
+        buildBandLimitedCycleFromSpectrum(fwdSpec, rawEnergy, h0, kPreviewInc, isStack, cyc0.data());
+        if (h1 != h0)
+            buildBandLimitedCycleFromSpectrum(fwdSpec, rawEnergy, h1, kPreviewInc, isStack, cyc1.data());
 
         auto readCyc = [](const std::array<float, kHarmSize>& cyc, float ph) noexcept -> float
         {
@@ -342,94 +381,23 @@ void WTOscillator::renderPreviewWave(const float* srcWave, int srcSamples,
             return cyc[static_cast<size_t>(i0)] + (cyc[static_cast<size_t>(i1)] - cyc[static_cast<size_t>(i0)]) * f;
         };
 
-        if (mode == WarpHarmonicKey)
-        {
-            const float pos = amt * static_cast<float>(maxHarm - 1);
-            const int step = std::min(static_cast<int>(pos), maxHarm - 2);
-            const float frac = pos - static_cast<float>(step);
-            const int h0 = 1 + step;
-            const int h1 = std::min(h0 + 1, maxHarm);
-            const float u = std::clamp((frac - 0.30f) / 0.40f, 0.0f, 1.0f);
-            const float t = u * u * (3.0f - 2.0f * u);
-            const float c = std::cos(t * juce::MathConstants<float>::halfPi);
-            const float s = std::sin(t * juce::MathConstants<float>::halfPi);
-
-            buildBandLimitedCycleFromSpectrum(fwdSpec, rawEnergy, h0, kPreviewInc, false, cyc0.data());
-            if (h1 != h0)
-                buildBandLimitedCycleFromSpectrum(fwdSpec, rawEnergy, h1, kPreviewInc, false, cyc1.data());
-
-            const float dryBlend = (amt < 0.05f) ? (amt * 20.0f) : 1.0f;
-            for (int i = 0; i < dstSamples; ++i)
-            {
-                const float ph = static_cast<float>(i) / static_cast<float>(dstSamples);
-                const float y0 = readCyc(cyc0, ph * static_cast<float>(h0));
-                const float y = (h1 != h0 && t > 0.0005f)
-                                    ? (c * y0 + s * readCyc(cyc1, ph * static_cast<float>(h1)))
-                                    : y0;
-                if (dryBlend < 0.9999f)
-                {
-                    const float base = readSrc(ph);
-                    dstWave[i] = softClipPeak(base + (y - base) * dryBlend);
-                }
-                else
-                {
-                    dstWave[i] = softClipPeak(y);
-                }
-            }
-            return;
-        }
-
-        // Stack Harmonic+ (13)
-        float stackPresence = 1.0f;
-        int h0 = 2;
-        int h1 = 2;
-        float t = 0.0f;
-
-        if (amt <= 0.08f)
-        {
-            stackPresence = std::sin(std::clamp((amt - 0.001f) / 0.079f, 0.0f, 1.0f)
-                                     * juce::MathConstants<float>::halfPi);
-        }
-        else
-        {
-            const float normW = std::clamp((amt - 0.08f) / 0.92f, 0.0f, 1.0f);
-            const float pos = normW * static_cast<float>(maxHarm - 2);
-            const int step = std::min(static_cast<int>(pos), maxHarm - 3);
-            const float frac = pos - static_cast<float>(step);
-            h0 = 2 + step;
-            h1 = std::min(h0 + 1, maxHarm);
-            constexpr float kEdge = 0.37f;
-            const float u = std::clamp((frac - kEdge) / (1.0f - 2.0f * kEdge), 0.0f, 1.0f);
-            t = u * u * (3.0f - 2.0f * u);
-        }
-
-        const float c = std::cos(t * juce::MathConstants<float>::halfPi);
-        const float s = std::sin(t * juce::MathConstants<float>::halfPi);
-        const float effH = static_cast<float>(h0) + static_cast<float>(h1 - h0) * t;
-        const float effWeight = stackPresence * (0.76f / std::pow(0.5f * effH, 0.38f));
-        const float invNorm = 1.0f / std::sqrt(1.0f + effWeight * effWeight);
-        const float dryBlend = (amt < 0.04f) ? std::clamp((amt - 0.001f) / 0.039f, 0.0f, 1.0f) : 1.0f;
-
-        buildBandLimitedCycleFromSpectrum(fwdSpec, rawEnergy, 1, kPreviewInc, false, cycBase.data());
-        buildBandLimitedCycleFromSpectrum(fwdSpec, rawEnergy, h0, kPreviewInc, true, cyc0.data());
-        if (h1 != h0)
-            buildBandLimitedCycleFromSpectrum(fwdSpec, rawEnergy, h1, kPreviewInc, true, cyc1.data());
-
+        const float dryBlend = (amt < 0.05f) ? (amt * 20.0f) : 1.0f;
         for (int i = 0; i < dstSamples; ++i)
         {
             const float ph = static_cast<float>(i) / static_cast<float>(dstSamples);
-            const float base = readCyc(cycBase, ph);
             const float y0 = readCyc(cyc0, ph * static_cast<float>(h0));
-            const float stack = (h1 != h0 && t > 0.0005f)
-                                    ? (c * y0 + s * readCyc(cyc1, ph * static_cast<float>(h1)))
-                                    : y0;
-            float out = (base + effWeight * stack) * invNorm;
+            const float y = (h1 != h0 && t > 0.0005f)
+                                ? (c * y0 + s * readCyc(cyc1, ph * static_cast<float>(h1)))
+                                : y0;
             if (dryBlend < 0.9999f)
             {
-                const float raw = readSrc(ph);
-                out = raw + (out - raw) * dryBlend;
+                const float base = readSrc(ph);
+                dstWave[i] = softClipPeak(base + (y - base) * dryBlend);
             }
-            dstWave[i] = softClipPeak(out);
+            else
+            {
+                dstWave[i] = softClipPeak(y);
+            }
         }
         return;
     }
@@ -544,7 +512,6 @@ void WTOscillator::prepare(double sampleRate)
     lastHarmMode = -1;
     lastBuiltH0 = -1;
     lastBuiltH1 = -1;
-    lastBuiltBase = false;
     combCacheDirty = true;
 
     const uintptr_t addr = reinterpret_cast<uintptr_t>(this);
@@ -859,59 +826,21 @@ void WTOscillator::updateHarmonicCycles() noexcept
     const int maxHarm = std::clamp(static_cast<int>(std::floor(0.22f / safeInc)), 2, 8);
     const bool isStack = (warpMode == WarpStackHarmonicPlus);
 
-    if (isStack)
-    {
-        float stackPresence = 1.0f;
-        int h0 = 2;
-        int h1 = 2;
-        float t = 0.0f;
+    const float pos = warpAmount * static_cast<float>(maxHarm - 1);
+    const int step = std::min(static_cast<int>(pos), maxHarm - 2);
+    const float frac = pos - static_cast<float>(step);
+    const int h0 = 1 + step;
+    const int h1 = std::min(h0 + 1, maxHarm);
 
-        if (warpAmount <= 0.08f)
-        {
-            stackPresence = std::sin(std::clamp((warpAmount - 0.001f) / 0.079f, 0.0f, 1.0f)
-                                     * juce::MathConstants<float>::halfPi);
-        }
-        else if (maxHarm > 2)
-        {
-            const float normW = std::clamp((warpAmount - 0.08f) / 0.92f, 0.0f, 1.0f);
-            const float pos = normW * static_cast<float>(maxHarm - 2);
-            const int step = std::min(static_cast<int>(pos), maxHarm - 3);
-            const float frac = pos - static_cast<float>(step);
-            h0 = 2 + step;
-            h1 = std::min(h0 + 1, maxHarm);
-            constexpr float kEdge = 0.37f;
-            const float u = std::clamp((frac - kEdge) / (1.0f - 2.0f * kEdge), 0.0f, 1.0f);
-            t = u * u * (3.0f - 2.0f * u);
-        }
+    const float edge = isStack ? 0.35f : 0.30f;
+    const float u = std::clamp((frac - edge) / (1.0f - 2.0f * edge), 0.0f, 1.0f);
+    const float t = u * u * (3.0f - 2.0f * u);
 
-        harmH0 = h0;
-        harmH1 = h1;
-        harmBlend = t;
-        harmCos = std::cos(t * juce::MathConstants<float>::halfPi);
-        harmSin = std::sin(t * juce::MathConstants<float>::halfPi);
-
-        const float effH = static_cast<float>(h0) + static_cast<float>(h1 - h0) * t;
-        harmEffWeight = stackPresence * (0.76f / std::pow(0.5f * effH, 0.38f));
-        harmInvNorm = 1.0f / std::sqrt(1.0f + harmEffWeight * harmEffWeight);
-    }
-    else
-    {
-        const float pos = warpAmount * static_cast<float>(maxHarm - 1);
-        const int step = std::min(static_cast<int>(pos), maxHarm - 2);
-        const float frac = pos - static_cast<float>(step);
-        const int h0 = 1 + step;
-        const int h1 = std::min(h0 + 1, maxHarm);
-        const float u = std::clamp((frac - 0.30f) / 0.40f, 0.0f, 1.0f);
-        const float t = u * u * (3.0f - 2.0f * u);
-
-        harmH0 = h0;
-        harmH1 = h1;
-        harmBlend = t;
-        harmCos = std::cos(t * juce::MathConstants<float>::halfPi);
-        harmSin = std::sin(t * juce::MathConstants<float>::halfPi);
-        harmEffWeight = 0.0f;
-        harmInvNorm = 1.0f;
-    }
+    harmH0 = h0;
+    harmH1 = h1;
+    harmBlend = t;
+    harmCos = std::cos(t * juce::MathConstants<float>::halfPi);
+    harmSin = std::sin(t * juce::MathConstants<float>::halfPi);
 
     const bool frameChanged = (lastHarmWt != wavetable.get()
                                || lastHarmMode != warpMode
@@ -924,9 +853,8 @@ void WTOscillator::updateHarmonicCycles() noexcept
 
     const bool needH0 = frameChanged || (harmH0 != lastBuiltH0);
     const bool needH1 = (harmH1 != harmH0) && (frameChanged || (harmH1 != lastBuiltH1));
-    const bool needBase = isStack && (frameChanged || !lastBuiltBase);
 
-    if (!needH0 && !needH1 && !needBase)
+    if (!needH0 && !needH1)
         return;
 
     lastHarmWt = wavetable.get();
@@ -960,16 +888,6 @@ void WTOscillator::updateHarmonicCycles() noexcept
         const float re = fwdSpec[static_cast<size_t>(2 * k)];
         const float im = fwdSpec[static_cast<size_t>(2 * k + 1)];
         rawEnergy += re * re + im * im;
-    }
-
-    if (needBase)
-    {
-        buildBandLimitedCycleFromSpectrum(fwdSpec, rawEnergy, 1, safeInc, false, stackBaseCycle.data());
-        lastBuiltBase = true;
-    }
-    else if (!isStack)
-    {
-        lastBuiltBase = false;
     }
 
     if (needH0)
@@ -1145,7 +1063,7 @@ float WTOscillator::processModalSample() noexcept
     return sum;
 }
 
-float WTOscillator::processHarmonicKeySample() noexcept
+float WTOscillator::processHarmonicSample() noexcept
 {
     if (harmCacheDirty)
         updateHarmonicCycles();
@@ -1166,31 +1084,6 @@ float WTOscillator::processHarmonicKeySample() noexcept
     }
 
     return softClipPeak(y);
-}
-
-float WTOscillator::processStackHarmonicSample() noexcept
-{
-    if (harmCacheDirty)
-        updateHarmonicCycles();
-
-    const float base = readHarmonic(stackBaseCycle.data(), phase);
-    const float y0 = readHarmonic(harmCycle0.data(), phase * static_cast<float>(harmH0));
-    float stack = y0;
-    if (harmH1 != harmH0 && harmBlend > 0.0005f)
-    {
-        const float y1 = readHarmonic(harmCycle1.data(), phase * static_cast<float>(harmH1));
-        stack = harmCos * y0 + harmSin * y1;
-    }
-
-    float out = (base + harmEffWeight * stack) * harmInvNorm;
-    if (warpAmount < 0.04f)
-    {
-        const float raw = readMorphed(phase);
-        const float blend = std::clamp((warpAmount - 0.001f) / 0.039f, 0.0f, 1.0f);
-        out = raw + (out - raw) * blend;
-    }
-
-    return softClipPeak(out);
 }
 
 float WTOscillator::processStackOctaveSample() noexcept
@@ -1256,13 +1149,9 @@ float WTOscillator::processSample()
             s = modal;
         }
     }
-    else if (warpMode == WarpHarmonicKey && warpAmount > 0.001f)
+    else if (isHarmonicWarp() && warpAmount > 0.001f)
     {
-        s = processHarmonicKeySample();
-    }
-    else if (warpMode == WarpStackHarmonicPlus && warpAmount > 0.001f)
-    {
-        s = processStackHarmonicSample();
+        s = processHarmonicSample();
     }
     else if (warpMode == WarpStackOctavePlus && warpAmount > 0.001f)
     {
