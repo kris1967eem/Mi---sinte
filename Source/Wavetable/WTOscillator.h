@@ -16,31 +16,30 @@ class WTOscillator
 public:
     enum WarpMode
     {
-        WarpOff               = 0,
-        WarpBendPlus          = 1,
-        WarpBendMinus         = 2,
-        WarpSync              = 3,
-        WarpSqueeze           = 4,
-        WarpInharmonic        = 5,
-        WarpFreqShift         = 6,
-        WarpFold              = 7,
-        WarpMirror            = 8,
-        WarpPhasePM           = 9,
-        WarpVocal             = 10,
-        WarpFormant           = WarpVocal, // Alias de compatibilidad
-        WarpHarmonicKey       = 11,
-        WarpStackOctavePlus   = 12,
+        WarpOff             = 0,
+        WarpBendPlus        = 1,
+        WarpBendMinus       = 2,
+        WarpSync            = 3,
+        WarpSqueeze         = 4,
+        WarpInharmonic      = 5,
+        WarpFreqShift       = 6,
+        WarpFold            = 7,
+        WarpMirror          = 8,
+        WarpPhasePM         = 9,
+        WarpVocal           = 10,
+        WarpFormant         = WarpVocal, // Alias de compatibilidad
+        WarpHarmonicKey     = 11,
+        WarpStackOctavePlus = 12,
         WarpStackHarmonicPlus = 13,
-        WarpComb3x            = 14,
-        WarpNoise             = 15,
-        WarpSpirit            = WarpNoise, // Alias de compatibilidad
-        kNumWarpModes         = 16
+        WarpComb3x          = 14,
+        WarpNoise           = 15,
+        WarpSpirit          = WarpNoise, // Alias de compatibilidad
+        kNumWarpModes       = 16
     };
 
     static constexpr int kModalHarmonics = 48;
-    static constexpr int kHarmOrder      = 8;
-    static constexpr int kHarmSize       = 1 << kHarmOrder; // 256 muestras / 127 armonicos (mip 3)
-    static constexpr int kHarmMaxBins    = (kHarmSize / 2) - 1;
+    static constexpr int kHarmOrder = 8;
+    static constexpr int kHarmSize = 1 << kHarmOrder; // 256 muestras por ciclo
 
     WTOscillator() = default;
     ~WTOscillator() = default;
@@ -69,13 +68,16 @@ public:
 
     static float computeFormantGain(float freqHz, float amt01) noexcept;
 
-    static void renderModalPreview(const float* srcWave, int srcSamples,
-                                   int mode, float amt,
-                                   float* dstWave, int dstSamples) noexcept;
-
     static void renderPreviewWave(const float* srcWave, int srcSamples,
                                   int mode, float amt,
                                   float* dstWave, int dstSamples) noexcept;
+
+    static void renderModalPreview(const float* srcWave, int srcSamples,
+                                   int mode, float amt,
+                                   float* dstWave, int dstSamples) noexcept
+    {
+        renderPreviewWave(srcWave, srcSamples, mode, amt, dstWave, dstSamples);
+    }
 
     static inline float warpPhase(float p, int mode, float amt, float pmFeedback = 0.0f) noexcept
     {
@@ -146,12 +148,15 @@ private:
         return ((c3 * t + c2) * t + c1) * t + c0;
     }
 
-    static inline float wrapPhase01(float p) noexcept
+    static inline float softClipPeak(float x) noexcept
     {
-        p -= std::floor(p);
-        if (p >= 1.0f) p -= 1.0f;
-        if (p < 0.0f)  p += 1.0f;
-        return p;
+        constexpr float kThresh = 0.95f;
+        const float ax = std::abs(x);
+        if (ax <= kThresh)
+            return x;
+        const float excess = (ax - kThresh) / (1.0f - kThresh);
+        const float limited = kThresh + (1.0f - kThresh) * std::tanh(excess);
+        return (x >= 0.0f) ? limited : -limited;
     }
 
     inline bool isModalWarp() const noexcept
@@ -161,26 +166,30 @@ private:
             || warpMode == WarpVocal;
     }
 
+    inline bool isHarmonicWarp() const noexcept
+    {
+        return warpMode == WarpHarmonicKey
+            || warpMode == WarpStackHarmonicPlus;
+    }
+
     inline float readSampleFast(const float* data, float phase01) const noexcept;
-    inline float readSampleLinear(const float* data, float phase01) const noexcept;
-    inline float readDryMixFast(float phase01) const noexcept;
-    inline float readDryMixLinear(float phase01) const noexcept;
-    inline float readHarmCycleFast(const std::array<float, kHarmSize>& cycle, float phase01) const noexcept;
+    inline float readMorphed(float phase01) const noexcept;
+    inline float readHarmonic(const float* cycle, float phase01) const noexcept;
 
     void refreshFramePointers() noexcept;
-    void refreshOctavePointers() noexcept;
-    void refreshHarmonicCycles(int multA, int multB) noexcept;
-    void buildSingleHarmonicCycle(int harmMult, std::array<float, kHarmSize>& dstCycle) noexcept;
-    void refreshHarmonicKeyState() noexcept;
-    void refreshStackHarmonicState() noexcept;
-    void refreshComb3xCalibration() noexcept;
-
     void syncModalPhasesFromMaster() noexcept;
     void updateModalSpectrum() noexcept;
     void updateModalIncrements() noexcept;
     float processModalSample() noexcept;
 
-    inline float evalComb3x(float phase01, bool hq) const noexcept;
+    void updateHarmonicCycles() noexcept;
+    float processHarmonicKeySample() noexcept;
+    float processStackHarmonicSample() noexcept;
+
+    void updateCombStats() noexcept;
+    float processComb3xSample() noexcept;
+    float processStackOctaveSample() noexcept;
+    float processNoiseWarpSample() noexcept;
 
     std::shared_ptr<const WavetableData> wavetable;
     double sr = 44100.0;
@@ -209,7 +218,7 @@ private:
     float pmPrev0 = 0.0f;
     float pmPrev1 = 0.0f;
 
-    // Banco aditivo modal (exclusivo para Inharmonic / Freq Shift / Vocal)
+    // Estado del banco aditivo modal (Inharmonic / Freq Shift / Vocal)
     std::array<float, kModalHarmonics> modalAmp {};
     std::array<float, kModalHarmonics> modalEffAmp {};
     std::array<uint32_t, kModalHarmonics> modalPhase {};
@@ -223,58 +232,41 @@ private:
     float lastFftFrac = -1.0f;
     bool lastFftSpectral = false;
 
-    // Ciclos armonicos band-limited exactos sub-Nyquist (compartidos por Harmonic Key y Stack Harmonic+)
-    std::array<float, kHarmSize> harmCycleA {};
-    std::array<float, kHarmSize> harmCycleB {};
-    bool harmCycleDirty = true;
-    const WavetableData* lastHarmCycleWt = nullptr;
-    int lastHarmCycleF0 = -1;
-    int lastHarmCycleF1 = -1;
-    float lastHarmCycleFrac = -1.0f;
-    float lastHarmCycleInc = -1.0f;
-    bool lastHarmCycleSpectral = false;
-    int cachedMultA = -1;
-    int cachedMultB = -1;
+    // Cache band-limited para Harmonic Key (11) y Stack Harmonic+ (13)
+    std::array<float, kHarmSize> stackBaseCycle {};
+    std::array<float, kHarmSize> harmCycle0 {};
+    std::array<float, kHarmSize> harmCycle1 {};
+    int harmH0 = 1;
+    int harmH1 = 1;
+    float harmCos = 1.0f;
+    float harmSin = 0.0f;
+    float harmBlend = 0.0f;
+    float harmEffWeight = 0.0f;
+    float harmInvNorm = 1.0f;
+    bool harmCacheDirty = true;
+    const WavetableData* lastHarmWt = nullptr;
+    int lastHarmMode = -1;
+    int lastHarmF0 = -1;
+    int lastHarmF1 = -1;
+    float lastHarmFrac = -1.0f;
+    bool lastHarmSpectral = false;
+    float lastHarmInc = -1.0f;
+    int lastBuiltH0 = -1;
+    int lastBuiltH1 = -1;
+    bool lastBuiltBase = false;
 
-    // Parametros activos de Harmonic Key
-    int hKeyH0 = 1;
-    int hKeyH1 = 2;
-    float hKeyW0 = 1.0f;
-    float hKeyW1 = 0.0f;
-    bool hKeyDirty = true;
-
-    // Stack Octave+
-    int octMip = 0;
-    const float* octPtr0 = nullptr;
-    const float* octPtr1 = nullptr;
-
-    // Parametros activos de Stack Harmonic+
-    int harmH0 = 2;
-    int harmH1 = 3;
-    float harmW0 = 1.0f;
-    float harmW1 = 0.0f;
-    float stackFadeIn = 0.0f;
-    float stackMixScale = 1.0f;
-    bool stackDirty = true;
-
-    // Comb 3x
-    float combT1 = 0.012f;
-    float combT2 = 0.013f;
-    float combT3 = 0.014f;
+    // Cache de compensacion RMS para Comb 3x (14)
     float combG = 0.0f;
-    float combDc = 0.0f;
-    float combGain = 1.0f;
-    bool combDirty = true;
-    const WavetableData* lastCombWt = nullptr;
-    int lastCombF0 = -1;
-    int lastCombF1 = -1;
-    int lastCombMip = -1;
-    float lastCombFrac = -1.0f;
-    float lastCombWarp = -1.0f;
-    bool lastCombSpectral = false;
+    float combT1 = 0.0f;
+    float combT2 = 0.0f;
+    float combT3 = 0.0f;
+    float combMean = 0.0f;
+    float combRawMean = 0.0f;
+    float combScale = 1.0f;
+    bool combCacheDirty = true;
 
-    // Noise (ex-Spirit)
-    uint32_t noiseState = 0x13579BDFu;
+    // Estado por voz para modo Noise (15)
+    uint32_t noiseState = 0x12345678u;
     float noiseLp = 0.0f;
 };
 
