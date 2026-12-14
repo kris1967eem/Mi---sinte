@@ -6,7 +6,7 @@
 namespace diffrakt
 {
     inline constexpr int kNumLayers = 2;
-    inline constexpr int kNumOscKinds = 5;
+    inline constexpr int kNumOscKinds = 6;
 
     enum OscKind
     {
@@ -14,7 +14,8 @@ namespace diffrakt
         OscWT  = 1,
         OscFM  = 2,
         OscGRA = 3,
-        OscSP  = 4   // espectral
+        OscSP  = 4,  // espectral
+        OscFRK = 5   // FRAKMENTS (nube espectral estilo Abyss)
     };
 
     inline juce::StringArray getFilterModeNames()
@@ -37,6 +38,7 @@ namespace diffrakt
             case OscFM:  oStr = "fm_";  break;
             case OscGRA: oStr = "gra_"; break;
             case OscSP:  oStr = "sp_";  break;
+            case OscFRK: oStr = "frk_"; break;
             default:     oStr = "va_";  break;
         }
         return juce::String (lStr) + oStr;
@@ -52,6 +54,7 @@ namespace diffrakt
             case OscFM:  oStr = "FM";  break;
             case OscGRA: oStr = "GRA"; break;
             case OscSP:  oStr = "SP";  break;
+            case OscFRK: oStr = "FRK"; break;
             default:     oStr = "VA";  break;
         }
         return juce::String (lStr) + " · " + oStr;
@@ -71,6 +74,7 @@ namespace diffrakt
             case OscFM:  return juce::Colour (0xff8be04e);
             case OscGRA: return juce::Colour (0xffe85ca8);
             case OscSP:  return juce::Colour (0xffb48cff);
+            case OscFRK: return juce::Colour (0xff2ee6a6);
             default:     return juce::Colour (0xff36d8e6);
         }
     }
