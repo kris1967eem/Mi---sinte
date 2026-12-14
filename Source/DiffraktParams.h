@@ -118,7 +118,33 @@ public:
         g.setColour (trackCol);
         g.strokePath (bgArc, juce::PathStrokeType (thick, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-        if (sliderPos > 0.001f)
+        const bool bipolarArc = (bool) slider.getProperties().getWithDefault ("bipolarArc", false);
+        if (bipolarArc)
+        {
+            const float midAngle = 0.5f * (rotaryStartAngle + rotaryEndAngle);
+            if (std::abs (angle - midAngle) > 0.01f)
+            {
+                juce::Path valArc;
+                valArc.addCentredArc (cx, cy, r, r, 0.0f,
+                                      juce::jmin (midAngle, angle),
+                                      juce::jmax (midAngle, angle), true);
+
+                g.setColour (fillCol.withAlpha (0.16f));
+                g.strokePath (valArc, juce::PathStrokeType (thick * 2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.setColour (fillCol.withAlpha (0.35f));
+                g.strokePath (valArc, juce::PathStrokeType (thick * 1.45f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.setColour (fillCol);
+                g.strokePath (valArc, juce::PathStrokeType (thick, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            }
+            else
+            {
+                const float tickX = cx + r * std::cos (midAngle - juce::MathConstants<float>::halfPi);
+                const float tickY = cy + r * std::sin (midAngle - juce::MathConstants<float>::halfPi);
+                g.setColour (fillCol.withAlpha (0.45f));
+                g.fillEllipse (tickX - thick * 0.65f, tickY - thick * 0.65f, thick * 1.3f, thick * 1.3f);
+            }
+        }
+        else if (sliderPos > 0.001f)
         {
             juce::Path valArc;
             valArc.addCentredArc (cx, cy, r, r, 0.0f, rotaryStartAngle, angle, true);

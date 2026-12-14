@@ -1070,6 +1070,11 @@ void MiSinteEditor::timerCallback()
             lfoUI[i].syncBtn.setButtonText (lsync ? "SYNC" : "FREE");
             lfoUI[i].rate.slider.updateText();
         }
+
+        const bool luni = (lfoAmtUniRaw[(size_t) i] != nullptr)
+                       && (lfoAmtUniRaw[(size_t) i]->load (std::memory_order_relaxed) > 0.5f);
+        if (luni != cachedLfoAmtUni[(size_t) i])
+            applyLfoAmtMode (lfoUI[i], i);
     }
 
     if (currentPage == 0 && activeOscTab == diffrakt::OscFM)
@@ -1502,6 +1507,59 @@ void MiSinteEditor::applyKnobFormat (Knob& k)
     k.slider.updateText();
 }
 
+void MiSinteEditor::applyLfoAmtMode (LfoUI& u, int index)
+{
+    const bool uni = (lfoAmtUniRaw[(size_t) index] != nullptr)
+                  && (lfoAmtUniRaw[(size_t) index]->load (std::memory_order_relaxed) > 0.5f);
+
+    cachedLfoAmtUni[(size_t) index] = uni;
+    u.amtModeBtn.setButtonText (uni ? "0-100" : juce::String::fromUTF8 ("\xc2\xb1"));
+    u.amtModeBtn.setToggleState (uni, juce::dontSendNotification);
+
+    auto& s = u.amt.slider;
+
+    if (uni)
+    {
+        // Unipolar: 0..100, solo valores >= 0 del parametro (-1..1)
+        s.getProperties().set ("bipolarArc", false);
+        s.setDoubleClickReturnValue (true, 0.0);
+        s.textFromValueFunction = [] (double val)
+        {
+            const int pct = juce::roundToInt (juce::jlimit (0.0, 1.0, val) * 100.0);
+            return juce::String (pct);
+        };
+        s.valueFromTextFunction = [] (const juce::String& str)
+        {
+            const double pct = juce::jlimit (0.0, 100.0, str.getDoubleValue());
+            return pct / 100.0;
+        };
+
+        if (s.getValue() < 0.0)
+            s.setValue (0.0, juce::dontSendNotification);
+    }
+    else
+    {
+        // Bipolar: -100..+100 (comportamiento original)
+        s.getProperties().set ("bipolarArc", true);
+        s.setDoubleClickReturnValue (true, 0.0);
+        s.textFromValueFunction = [&sl = s] (double val)
+        {
+            const double norm = sl.valueToProportionOfLength (val);
+            const int pct = juce::roundToInt ((norm * 2.0 - 1.0) * 100.0);
+            return juce::String (pct == 0 ? 0 : pct);
+        };
+        s.valueFromTextFunction = [&sl = s] (const juce::String& str)
+        {
+            const double pct = juce::jlimit (-100.0, 100.0, str.getDoubleValue());
+            const double norm = (pct / 100.0 + 1.0) * 0.5;
+            return sl.proportionOfLengthToValue (norm);
+        };
+    }
+
+    s.updateText();
+    s.repaint();
+}
+
 void MiSinteEditor::setupLfo (LfoUI& u, int index)
 {
     const juce::String n (index + 1);
@@ -1597,6 +1655,33 @@ void MiSinteEditor::setupLfo (LfoUI& u, int index)
     setupKnob (u.amt,   "AMOUNT",  "lfo" + n + "amt",   KnobFormat::Bipolar, kCyan, 1);
     setupKnob (u.fade,  "FADE IN", "lfo" + n + "fade",  KnobFormat::Percent, kCyan, 1);
     setupKnob (u.phase, "PHASE",   "lfo" + n + "phase", KnobFormat::Percent, kCyan, 1);
+
+    // Modo del knob AMOUNT: bipolar (-100..+100) o unipolar (0..100)
+    u.amtModeBtn.setClickingTogglesState (true);
+    u.amtModeBtn.setTooltip ("AMOUNT mode: ± bipolar / 0-100 unipolar");
+    addToPage (1, u.amtModeBtn);
+
+    lfoAmtUniRaw[(size_t) index] = proc.apvts.getRawParameterValue ("lfo" + n + "amtuni");
+    cachedLfoAmtUni[(size_t) index] = (lfoAmtUniRaw[(size_t) index] != nullptr)
+                                   && (lfoAmtUniRaw[(size_t) index]->load (std::memory_order_relaxed) > 0.5f);
+
+    u.amtModeA = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+        proc.apvts, "lfo" + n + "amtuni", u.amtModeBtn);
+
+    u.amtModeBtn.onClick = [this, index] ()
+    {
+        applyLfoAmtMode (lfoUI[index], index);
+    };
+
+    // Si el usuario arrastra a negativo en modo unipolar, forzar >= 0
+    u.amt.slider.onValueChange = [this, index] ()
+    {
+        auto& ui = lfoUI[index];
+        if (cachedLfoAmtUni[(size_t) index] && ui.amt.slider.getValue() < 0.0)
+            ui.amt.slider.setValue (0.0, juce::sendNotificationAsync);
+    };
+
+    applyLfoAmtMode (u, index);
 }
 
 void MiSinteEditor::loadLfoWaveFile (int index, const juce::File& file)
@@ -1691,6 +1776,10 @@ void MiSinteEditor::layoutLfo (LfoUI& u, int index, float s)
         placeKnob (*k, x, by + 34, 66, 124, s);
         x += 66;
     }
+
+    // Boton de modo justo debajo del valor del knob AMOUNT (segundo knob)
+    const int amtX = bx + 200 + 66;
+    u.amtModeBtn.setBounds (S (amtX + 8), S (by + 34 + 18 + 124 - 2), S (50), S (18));
 }
 
 // ------------------------------------------------------------------------------------

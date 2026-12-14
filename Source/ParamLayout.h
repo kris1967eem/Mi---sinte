@@ -13,7 +13,6 @@
 #include "FM/FMAlgorithm.h"
 #include "GranularParams.h"
 #include "SpectralParams.h"
-#include "Wavetable/WTParams.h"
 #include "SynthVoice.h"
 
 namespace diffrakt_layout
@@ -33,7 +32,7 @@ namespace diffrakt_layout
         layout.add (std::make_unique<AudioParameterInt>    (ParameterID { "pbRange", 1 },   "PB Range", 1, 24, 2));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "bpm", 1 },       "BPM", NormalisableRange<float> (20.0f, 300.0f, 1.0f), 120.0f));
 
-        // 2. 8 motores independientes (Capas A/B x VA/WT/FM/GRA)
+        // 2. 8 motores independientes (Capas A/B x VA/WT/FM/GRA/SP)
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
         {
             for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
@@ -44,6 +43,7 @@ namespace diffrakt_layout
 
                 layout.add (std::make_unique<AudioParameterBool>  (ParameterID { p + "on", 1 }, label + "On", defaultOn));
                 layout.add (std::make_unique<AudioParameterFloat> (ParameterID { p + "vol", 1 }, label + "Vol", NormalisableRange<float> (0.0f, 1.0f), 0.8f));
+                layout.add (std::make_unique<AudioParameterFloat> (ParameterID { p + "pan", 1 }, label + "Pan", NormalisableRange<float> (-1.0f, 1.0f), 0.0f));
                 layout.add (std::make_unique<AudioParameterBool>  (ParameterID { p + "reset", 1 }, label + "Reset", false));
 
                 layout.add (std::make_unique<AudioParameterInt>   (ParameterID { p + "oct", 1 },   label + "Oct", -4, 4, 0));
@@ -64,13 +64,6 @@ namespace diffrakt_layout
                 layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "envamt", 1 },    label + "Env Amt", NormalisableRange<float> (-1.0f, 1.0f), 0.0f));
                 layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "keytrack", 1 },  label + "Key Track", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
                 layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "drive", 1 },     label + "Filter Drive", NormalisableRange<float> (0.0f, 24.0f), 0.0f));
-                for (int point = 0; point < 8; ++point)
-                {
-                    const auto suffix = juce::String (point);
-                    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { p + "cf" + suffix + "x", 1 }, label + " Custom Point " + suffix + " Frequency", NormalisableRange<float> (0.0f, 1.0f), (float) point / 7.0f));
-                    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { p + "cf" + suffix + "g", 1 }, label + " Custom Point " + suffix + " Gain", NormalisableRange<float> (-18.0f, 18.0f), 0.0f));
-                    layout.add (std::make_unique<AudioParameterBool>  (ParameterID { p + "cf" + suffix + "on", 1 }, label + " Custom Point " + suffix + " Enabled", false));
-                }
 
                 layout.add (std::make_unique<AudioParameterFloat> (ParameterID { p + "attack", 1 },  label + "Attack",  timeRange (10.0f), 0.01f));
                 layout.add (std::make_unique<AudioParameterFloat> (ParameterID { p + "decay", 1 },   label + "Decay",   timeRange (10.0f), 0.3f));
@@ -91,7 +84,13 @@ namespace diffrakt_layout
                 }
                 else if (osc == diffrakt::OscWT)
                 {
-                    wavetable::addParameters (layout, p, label);
+                    layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "wtPos", 1 },         label + "Position", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
+                    layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "wtInterp", 1 },      label + "Interp", NormalisableRange<float> (0.0f, 1.0f), 1.0f));
+                    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { p + "wtMorphMode", 1 },   label + "Morph", StringArray { "Time", "Spectral" }, 0));
+                    layout.add (std::make_unique<AudioParameterBool>   (ParameterID { p + "wtOneShot", 1 },     label + "One Shot", false));
+                    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { p + "wtWarpMode", 1 },    label + "Warp Mode", StringArray { "Off", "Bend+", "Bend-", "Sync", "Squeeze" }, 0));
+                    layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "wtWarpAmt", 1 },     label + "Warp", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
+                    layout.add (std::make_unique<AudioParameterBool>   (ParameterID { p + "wtHighQuality", 1 }, label + "HQ", true));
                 }
                 else if (osc == diffrakt::OscFM)
                 {
@@ -131,6 +130,7 @@ namespace diffrakt_layout
         // 3. NOISE
         layout.add (std::make_unique<AudioParameterBool>   (ParameterID { "noise_on", 1 },        "Noise On", false));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_vol", 1 },       "Noise Vol", NormalisableRange<float> (0.0f, 1.0f), 0.7f));
+        layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_pan", 1 },       "Noise Pan", NormalisableRange<float> (-1.0f, 1.0f), 0.0f));
         layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "noise_type", 1 },      "Noise Type", StringArray { "White", "Pink", "Brown", "Blue", "Vinyl", "S&H" }, 0));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_lp", 1 },        "Noise LP", NormalisableRange<float> (200.0f, 20000.0f, 0.0f, 0.3f), 20000.0f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_hp", 1 },        "Noise HP", NormalisableRange<float> (20.0f, 5000.0f, 0.0f, 0.3f), 20.0f));
@@ -142,13 +142,6 @@ namespace diffrakt_layout
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_envamt", 1 },    "Noise Env Amt", NormalisableRange<float> (-1.0f, 1.0f), 0.0f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_keytrack", 1 },  "Noise Key Track", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_drive", 1 },     "Noise Filter Drive", NormalisableRange<float> (0.0f, 24.0f), 0.0f));
-        for (int point = 0; point < 8; ++point)
-        {
-            const auto suffix = juce::String (point);
-            layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "noise_cf" + suffix + "x", 1 }, "Noise Custom Point " + suffix + " Frequency", NormalisableRange<float> (0.0f, 1.0f), (float) point / 7.0f));
-            layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "noise_cf" + suffix + "g", 1 }, "Noise Custom Point " + suffix + " Gain", NormalisableRange<float> (-18.0f, 18.0f), 0.0f));
-            layout.add (std::make_unique<AudioParameterBool>  (ParameterID { "noise_cf" + suffix + "on", 1 }, "Noise Custom Point " + suffix + " Enabled", false));
-        }
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_attack", 1 },    "Noise Attack", timeRange (10.0f), 0.005f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_decay", 1 },     "Noise Decay", timeRange (10.0f), 0.3f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_sustain", 1 },   "Noise Sustain", NormalisableRange<float> (0.0f, 1.0f), 1.0f));
@@ -161,6 +154,7 @@ namespace diffrakt_layout
         // 4. SAMPLER
         layout.add (std::make_unique<AudioParameterBool>   (ParameterID { "smp_on", 1 },        "Sampler On", false));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_vol", 1 },       "Sampler Vol", NormalisableRange<float> (0.0f, 1.0f), 0.8f));
+        layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_pan", 1 },       "Sampler Pan", NormalisableRange<float> (-1.0f, 1.0f), 0.0f));
         layout.add (std::make_unique<AudioParameterInt>    (ParameterID { "smp_oct", 1 },       "Sampler Oct", -4, 4, 0));
         layout.add (std::make_unique<AudioParameterInt>    (ParameterID { "smp_semi", 1 },      "Sampler Semi", -12, 12, 0));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_fine", 1 },      "Sampler Fine", NormalisableRange<float> (-100.0f, 100.0f, 1.0f), 0.0f));
@@ -180,13 +174,6 @@ namespace diffrakt_layout
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_envamt", 1 },    "Sampler Env Amt", NormalisableRange<float> (-1.0f, 1.0f), 0.0f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_keytrack", 1 },  "Sampler Key Track", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_drive", 1 },     "Sampler Filter Drive", NormalisableRange<float> (0.0f, 24.0f), 0.0f));
-        for (int point = 0; point < 8; ++point)
-        {
-            const auto suffix = juce::String (point);
-            layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "smp_cf" + suffix + "x", 1 }, "Sampler Custom Point " + suffix + " Frequency", NormalisableRange<float> (0.0f, 1.0f), (float) point / 7.0f));
-            layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "smp_cf" + suffix + "g", 1 }, "Sampler Custom Point " + suffix + " Gain", NormalisableRange<float> (-18.0f, 18.0f), 0.0f));
-            layout.add (std::make_unique<AudioParameterBool>  (ParameterID { "smp_cf" + suffix + "on", 1 }, "Sampler Custom Point " + suffix + " Enabled", false));
-        }
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_attack", 1 },    "Sampler Attack", timeRange (10.0f), 0.005f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_decay", 1 },     "Sampler Decay", timeRange (10.0f), 0.3f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_sustain", 1 },   "Sampler Sustain", NormalisableRange<float> (0.0f, 1.0f), 1.0f));
@@ -201,7 +188,7 @@ namespace diffrakt_layout
             "Off", "Pitch", "Cutoff", "Reso", "Volume", "Detune", "PW", "Sync",
             "Rate 1", "Rate 2", "Rate 3", "Rate 4",
             "WT Pos", "WT Warp", "GRA Pos",
-            "SP Morph", "SP Formant", "SP Shift", "SP Scan"
+            "SP Morph", "SP Formant", "SP Shift"
         };
 
         for (int i = 1; i <= kNumLfos; ++i) {
@@ -210,6 +197,7 @@ namespace diffrakt_layout
             layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "lfo" + n + "rate", 1 }, "LFO" + n + " Rate", NormalisableRange<float> (0.01f, 20.0f, 0.0f, 0.3f), 2.0f));
             layout.add (std::make_unique<AudioParameterBool>   (ParameterID { "lfo" + n + "sync", 1 }, "LFO" + n + " Sync", false));
             layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "lfo" + n + "amt", 1 },  "LFO" + n + " Amt", NormalisableRange<float> (-1.0f, 1.0f), 0.0f));
+            layout.add (std::make_unique<AudioParameterBool>   (ParameterID { "lfo" + n + "amtuni", 1 }, "LFO" + n + " Amt Uni", false));
             layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "lfo" + n + "dest", 1 }, "LFO" + n + " Dest", lfoDestChoices, 0));
             layout.add (std::make_unique<AudioParameterBool>   (ParameterID { "lfo" + n + "retrig", 1 }, "LFO" + n + " Retrig", false));
             layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "lfo" + n + "fade", 1 },   "LFO" + n + " Fade", NormalisableRange<float> (0.0f, 5.0f, 0.0f, 0.5f), 0.0f));

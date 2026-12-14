@@ -10,7 +10,6 @@
 #include "FM/FMDisplayComponents.h"
 #include "EffectsPage.h"
 #include "SpectralDisplay.h"
-#include "SpectralBigView.h"
 
 class MiSinteEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
@@ -49,8 +48,10 @@ private:
         juce::ToggleButton retrig, poly;
         juce::TextButton loadBtn;
         Knob rate, amt, fade, phase;
+        // Selector de modo del knob AMOUNT: bipolar (-100..+100) o unipolar (0..100)
+        FlatPillButton amtModeBtn { "±", juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> destA;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> syncA, retrigA, polyA;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> syncA, retrigA, polyA, amtModeA;
     };
 
     void timerCallback() override;
@@ -61,15 +62,13 @@ private:
     void applyKnobFormat (Knob& k);
 
     void setupLfo (LfoUI& u, int index);
+    void applyLfoAmtMode (LfoUI& u, int index);
     void chooseLfoWave (int index);
     void loadLfoWaveFile (int index, const juce::File& file);
     void loadWavetableFile (int layer, const juce::File& file);
     void loadSamplerFile (const juce::File& file);
     void loadGranularFile (int layer, const juce::File& file);
     void chooseGranularFile();
-    void chooseSpectralFile();
-    void openSpectralEditor();
-    void closeSpectralEditor();
     void setGranularParam (const juce::String& idSuffix, float value);
     void applyGranularNatural();
     void updateGranularInfo();
@@ -190,30 +189,19 @@ private:
 
     // --- Controles del oscilador ESPECTRAL ---
     SpectralDisplay spDisplay;
-    SpectralBigView spBig;
-    FlatPillButton spLoopBtn   { "LOOP",   juce::Colour (0xffffd24a), juce::Colour (0xff1c1606) };
-    FlatPillButton spExpandBtn { "EXPAND", juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> spLoopA;
-    Knob spGain, spStereo;
     FlatPillButton spABtn   { "A",   juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
     FlatPillButton spBBtn   { "B",   juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
     FlatPillButton spRndBtn { "RND", juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
-    FlatPillButton spAudioBtn { "AUDIO", juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> spAudioA;
     juce::ComboBox spPresetBox;
-    juce::ComboBox spModeBox, spFTypeBox;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> spModeA, spFTypeA;
-    FlatPillButton spLoadBtn { "LOAD AUDIO", juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
-    Knob spRPos, spRSpeed, spRCoh, spRTilt, spRBlur, spRShift, spFCut, spFWid;
-    Knob spScan, spMorph, spTilt, spFormPos, spFormAmt, spComb, spBlur, spShift, spPhase;
+    Knob spMorph, spTilt, spFormPos, spFormAmt, spComb, spBlur, spShift, spPhase;
     int spEditSlot = 0;
 
     // --- Pagina OSC comun ---
     WaveformDisplay waveDisplay;
     FilterResponseDisplay filterDisplay;
-    juce::Slider oscVolSlider;
-    juce::Label oscVolLabel;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> oscVolAttach;
+    juce::Slider oscVolSlider, oscPanSlider;
+    juce::Label  oscVolLabel,  oscPanLabel;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> oscVolAttach, oscPanAttach;
 
     FlatPillButton syncBtn  { "SYNC",  juce::Colour (0xfff5842a), juce::Colour (0xff1a1006) };
     FlatPillButton resetBtn { "RESET", juce::Colour (0xfff5842a), juce::Colour (0xff1a1006) };
@@ -269,6 +257,8 @@ private:
 
     std::array<std::atomic<float>*, kNumLfos> lfoSyncRaw {};
     std::array<bool, kNumLfos> cachedLfoSync {};
+    std::array<std::atomic<float>*, kNumLfos> lfoAmtUniRaw {};
+    std::array<bool, kNumLfos> cachedLfoAmtUni {};
 
     std::array<std::array<std::atomic<float>*, diffrakt::kNumOscKinds>, diffrakt::kNumLayers> allOnRaws {};
     int lastMidiPulse = 0;
