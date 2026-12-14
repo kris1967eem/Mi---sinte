@@ -1,7 +1,6 @@
 #include "WTOscillator.h"
 #include <juce_dsp/juce_dsp.h>
 #include <algorithm>
-#include <atomic>
 
 namespace wavetable
 {
@@ -15,6 +14,12 @@ namespace
     const juce::dsp::FFT& getSharedFft()
     {
         static const juce::dsp::FFT fft(kFftOrder);
+        return fft;
+    }
+
+    const juce::dsp::FFT& getSpecFft()
+    {
+        static const juce::dsp::FFT fft(WTOscillator::kSpecOrder);
         return fft;
     }
 
@@ -42,14 +47,137 @@ namespace
         return a + (lut[idx1] - a) * frac;
     }
 
-    uint32_t nextSpiritSeed() noexcept
+    inline float sampleWaveWrapped(const float* wave, int len, float phase01) noexcept
     {
-        static std::atomic<uint32_t> counter { 0x13579BDFu };
-        uint32_t z = counter.fetch_add(0x9E3779B9u, std::memory_order_relaxed);
-        z = (z ^ (z >> 16)) * 0x85EBCA6Bu;
-        z = (z ^ (z >> 13)) * 0xC2B2AE35u;
-        z = z ^ (z >> 16);
-        return (z != 0u) ? z : 0x9E3779B9u;
+        float p = phase01 - std::floor(phase01);
+        if (p >= 1.0f) p -= 1.0f;
+        if (p < 0.0f)  p += 1.0f;
+
+        const float x = p * static_cast<float>(len);
+        const int i0 = static_cast<int>(x) % len;
+        const int i1 = (i0 + 1) % len;
+        const float t = x - std::floor(x);
+        return wave[i0] + (wave[i1] - wave[i0]) * t;
+    }
+
+    inline void computeStackHarmonicParams(float amt,
+                                           int& outH0, int& outH1,
+                                           float& outW0, float& outW1,
+                                           float& outFadeIn) noexcept
+    {
+        outFadeIn = std::clamp(amt / 0.06f, 0.0f, 1.0f);
+        const float u = std::clamp((amt - 0.04f) / 0.96f, 0.0f, 1.0f) * 6.0f;
+        const int idx = std::min(static_cast<int>(u), 5);
+        outH0 = 2 + idx;
+        outH1 = outH0 + 1;
+        const float frac = u - static_cast<float>(idx);
+
+        // Mesetas limpias sobre cada armonico entero y crossfade equal-power suave entre ellos
+        const float xf = std::clamp((frac - 0.25f) * 2.0f, 0.0f, 1.0f);
+        const float theta = xf * juce::MathConstants<float>::halfPi;
+        outW0 = std::cos(theta);
+        outW1 = std::sin(theta);
+    }
+
+    inline void computeComb3xParams(float amt,
+                                    float& outT1, float& outT2, float& outT3,
+                                    float& outG) noexcept
+    {
+        outG = 0.68f * std::clamp(amt / 0.10f, 0.0f, 1.0f);
+        outT1 = 0.012f * std::pow(30.0f, std::clamp(amt, 0.0f, 1.0f));
+        outT2 = outT1 * 1.09f;
+        outT3 = outT1 * 1.19f;
+    }
+
+    // Motor espectral compartido para Harmonic Key (audio y preview 3D)
+    void shapeHarmonicKeySpectrum(std::array<float, WTOscillator::kSpecSize * 2>& fftBuf,
+                                  float amt, float inc) noexcept
+    {
+        constexpr int N = WTOscillator::kSpecSize;
+        constexpr int maxHarm = WTOscillator::kSpecHarmonics;
+
+        const float safeInc = std::max(inc, 1.0e-4f);
+        const float nyquistMaxH = std::clamp(0.35f / safeInc, 4.0f, 16.0f);
+        const float hCenter = std::pow(nyquistMaxH, std::clamp(amt, 0.0f, 1.0f));
+
+        std::array<float, maxHarm + 1> peakWeights {};
+        float inEnergy = 0.0f;
+        float peakBandEnergy = 0.0f;
+
+        int activeMax = 1;
+        for (int k = 1; k <= maxHarm; ++k)
+        {
+            const float normFreq = static_cast<float>(k) * safeInc;
+            if (normFreq >= 0.45f)
+                break;
+
+            activeMax = k;
+            const float re = fftBuf[static_cast<size_t>(2 * k)];
+            const float im = fftBuf[static_cast<size_t>(2 * k + 1)];
+            const float mag2 = re * re + im * im;
+
+            const float fk = static_cast<float>(k);
+            const float oct = std::log2(fk / hCenter);
+            const float d = oct / 0.38f;
+            const float d2 = d * d;
+            const float pk = 1.0f / (1.0f + d2 * d2);
+
+            peakWeights[static_cast<size_t>(k)] = pk;
+            inEnergy += mag2;
+            peakBandEnergy += mag2 * pk * pk;
+        }
+
+        // Compensa caida natural 1/k en armonicos altos para mantener barrido presente y musical
+        const float adaptiveBoost = (inEnergy > 1.0e-12f)
+            ? std::clamp(std::sqrt(inEnergy / std::max(peakBandEnergy, inEnergy * 1.0e-5f)) * 0.85f,
+                         2.2f, 8.5f)
+            : 2.2f;
+
+        const float entry = std::clamp(amt * 12.5f, 0.0f, 1.0f);
+        float outEnergy = 0.0f;
+
+        fftBuf[0] = 0.0f;
+        fftBuf[1] = 0.0f;
+
+        for (int k = 1; k <= N / 2; ++k)
+        {
+            float& re = fftBuf[static_cast<size_t>(2 * k)];
+            float& im = fftBuf[static_cast<size_t>(2 * k + 1)];
+
+            if (k > activeMax || k > maxHarm)
+            {
+                re = 0.0f;
+                im = 0.0f;
+                continue;
+            }
+
+            const float fk = static_cast<float>(k);
+            const float normFreq = fk * safeInc;
+
+            float nyquistTaper = 1.0f;
+            if (normFreq > 0.38f)
+                nyquistTaper = std::clamp((0.45f - normFreq) / 0.07f, 0.0f, 1.0f);
+
+            const float lpRatio = fk / (hCenter * 1.25f);
+            const float lpBody = 1.0f / (1.0f + lpRatio * lpRatio);
+            const float fundAnchor = (k == 1) ? 0.32f : 0.0f;
+            const float shaped = 0.20f * lpBody + adaptiveBoost * peakWeights[static_cast<size_t>(k)] + fundAnchor;
+            const float g = (1.0f + (shaped - 1.0f) * entry) * nyquistTaper;
+
+            re *= g;
+            im *= g;
+            outEnergy += re * re + im * im;
+        }
+
+        if (inEnergy > 1.0e-12f && outEnergy > 1.0e-12f)
+        {
+            const float makeup = std::clamp(std::sqrt(inEnergy / outEnergy), 0.25f, 8.0f);
+            for (int k = 1; k <= activeMax; ++k)
+            {
+                fftBuf[static_cast<size_t>(2 * k)]     *= makeup;
+                fftBuf[static_cast<size_t>(2 * k + 1)] *= makeup;
+            }
+        }
     }
 }
 
@@ -93,53 +221,44 @@ float WTOscillator::computeFormantGain(float freqHz, float amt01) noexcept
     return total;
 }
 
-float WTOscillator::computeHarmonicKeyGain(int harmonicIndex, float fundHz, float amt01) noexcept
-{
-    const float safeFund = std::max(20.0f, fundHz);
-    const float octFromC4 = std::log2(safeFund / 261.6256f);
-    const float keyScale = std::clamp(std::exp2(octFromC4 * 0.35f), 0.45f, 2.25f);
-
-    const float a = std::clamp(amt01, 0.0f, 1.0f);
-    const float k = static_cast<float>(harmonicIndex);
-    const float centerK = 1.0f + a * 24.0f * keyScale;
-    const float widthK = 2.2f + a * 7.5f;
-    const float d = (k - centerK) / widthK;
-
-    const float bell = std::exp(-0.5f * d * d);
-    const float ripple = 0.65f + 0.35f * std::cos(juce::MathConstants<float>::pi * k * (0.15f + 0.85f * a));
-    const float fundKeep = std::exp(-0.35f * a * (k - 1.0f));
-    return 0.06f + 0.94f * std::clamp(bell * ripple + 0.35f * fundKeep, 0.0f, 1.35f);
-}
-
-float WTOscillator::computeComb3xGain(int harmonicIndex, float amt01) noexcept
-{
-    const float a = std::clamp(amt01, 0.0f, 1.0f);
-    const float g = 0.64f * std::pow(a, 0.65f);
-    if (g <= 1.0e-4f)
-        return 1.0f;
-
-    const float tau1 = 0.025f + 0.445f * a;
-    const float tau2 = tau1 * 1.498f;
-    const float tau3 = tau1 * 2.236f;
-    const float k = static_cast<float>(harmonicIndex);
-
-    auto stageMag = [g, k](float tau) noexcept
-    {
-        const float theta = juce::MathConstants<float>::twoPi * k * tau;
-        const float denomSq = std::max(1.0e-4f, 1.0f + g * g - 2.0f * g * std::cos(theta));
-        return (1.0f - g) / std::sqrt(denomSq);
-    };
-
-    const float m = stageMag(tau1) * stageMag(tau2) * stageMag(tau3);
-    return std::clamp(m, 0.02f, 1.5f);
-}
-
 void WTOscillator::renderModalPreview(const float* srcWave, int srcSamples,
                                       int mode, float amt,
                                       float* dstWave, int dstSamples) noexcept
 {
     if (srcWave == nullptr || dstWave == nullptr || srcSamples <= 0 || dstSamples <= 0)
         return;
+
+    if (mode == WarpHarmonicKey)
+    {
+        std::array<float, kSpecSize * 2> fftBuf {};
+        for (int i = 0; i < kSpecSize; ++i)
+        {
+            const float ph = static_cast<float>(i) / static_cast<float>(kSpecSize);
+            fftBuf[static_cast<size_t>(i)] = sampleWaveWrapped(srcWave, srcSamples, ph);
+        }
+
+        getSpecFft().performRealOnlyForwardTransform(fftBuf.data(), true);
+        shapeHarmonicKeySpectrum(fftBuf, amt, 110.0f / 44100.0f);
+        getSpecFft().performRealOnlyInverseTransform(fftBuf.data());
+
+        for (int i = 0; i < dstSamples; ++i)
+        {
+            const float ph = static_cast<float>(i) / static_cast<float>(dstSamples);
+            dstWave[i] = sampleWaveWrapped(fftBuf.data(), kSpecSize, ph);
+        }
+
+        if (amt < 0.03f)
+        {
+            const float blend = std::clamp(amt / 0.03f, 0.0f, 1.0f);
+            for (int i = 0; i < dstSamples; ++i)
+            {
+                const float ph = static_cast<float>(i) / static_cast<float>(dstSamples);
+                const float base = sampleWaveWrapped(srcWave, srcSamples, ph);
+                dstWave[i] = base + (dstWave[i] - base) * blend;
+            }
+        }
+        return;
+    }
 
     const int stride = std::max(1, srcSamples / kFftSize);
     std::array<float, kFftSize * 2> fftBuf {};
@@ -162,7 +281,6 @@ void WTOscillator::renderModalPreview(const float* srcWave, int srcSamples,
 
     float rawEnergy = 0.0f;
     float shapedEnergy = 0.0f;
-    const bool hasAmpShape = (mode == WarpVocal || mode == WarpHarmonicKey || mode == WarpComb3x);
 
     for (int k = 1; k <= kModalHarmonics; ++k)
     {
@@ -177,16 +295,9 @@ void WTOscillator::renderModalPreview(const float* srcWave, int srcSamples,
         else
             phOff[idx] = 0.0f;
 
-        if (hasAmpShape)
+        if (mode == WarpVocal)
         {
-            float gain = 1.0f;
-            if (mode == WarpVocal)
-                gain = computeFormantGain(static_cast<float>(k) * kPreviewRefHz, amt);
-            else if (mode == WarpHarmonicKey)
-                gain = computeHarmonicKeyGain(k, kPreviewRefHz, amt);
-            else if (mode == WarpComb3x)
-                gain = computeComb3xGain(k, amt);
-
+            const float gain = computeFormantGain(static_cast<float>(k) * kPreviewRefHz, amt);
             const float e = mag * gain;
             effAmps[idx] = e;
             rawEnergy += mag * mag;
@@ -198,9 +309,9 @@ void WTOscillator::renderModalPreview(const float* srcWave, int srcSamples,
         }
     }
 
-    if (hasAmpShape && shapedEnergy > 1.0e-9f)
+    if (mode == WarpVocal && shapedEnergy > 1.0e-9f)
     {
-        const float makeup = std::clamp(std::sqrt(rawEnergy / shapedEnergy), 0.75f, 2.25f);
+        const float makeup = std::clamp(std::sqrt(rawEnergy / shapedEnergy), 0.75f, 2.2f);
         for (float& e : effAmps)
             e *= makeup;
     }
@@ -241,6 +352,184 @@ void WTOscillator::renderModalPreview(const float* srcWave, int srcSamples,
     }
 }
 
+void WTOscillator::renderPreviewWave(const float* srcWave, int srcSamples,
+                                     int mode, float amt,
+                                     float* dstWave, int dstSamples) noexcept
+{
+    if (srcWave == nullptr || dstWave == nullptr || srcSamples <= 0 || dstSamples <= 0)
+        return;
+
+    if (mode == WarpOff || amt <= 0.001f)
+    {
+        for (int i = 0; i < dstSamples; ++i)
+        {
+            const float ph = static_cast<float>(i) / static_cast<float>(dstSamples);
+            dstWave[i] = sampleWaveWrapped(srcWave, srcSamples, ph);
+        }
+        return;
+    }
+
+    if (mode == WarpInharmonic || mode == WarpFreqShift || mode == WarpVocal || mode == WarpHarmonicKey)
+    {
+        renderModalPreview(srcWave, srcSamples, mode, amt, dstWave, dstSamples);
+        return;
+    }
+
+    if (mode == WarpStackOctavePlus)
+    {
+        const float baseGain = 1.0f - 0.28f * amt;
+        const float octGain  = 0.72f * amt;
+        const float norm = 1.0f / std::sqrt(baseGain * baseGain + octGain * octGain);
+        for (int i = 0; i < dstSamples; ++i)
+        {
+            const float ph = static_cast<float>(i) / static_cast<float>(dstSamples);
+            const float b = sampleWaveWrapped(srcWave, srcSamples, ph);
+            const float o = sampleWaveWrapped(srcWave, srcSamples, ph * 2.0f);
+            dstWave[i] = (b * baseGain + o * octGain) * norm;
+        }
+        return;
+    }
+
+    if (mode == WarpStackHarmonicPlus)
+    {
+        int h0 = 2, h1 = 3;
+        float w0 = 1.0f, w1 = 0.0f, fadeIn = 0.0f;
+        computeStackHarmonicParams(amt, h0, h1, w0, w1, fadeIn);
+
+        constexpr int kProbe = 64;
+        float sumBase2 = 0.0f;
+        float sumHarm2 = 0.0f;
+        for (int m = 0; m < kProbe; ++m)
+        {
+            const float ph = static_cast<float>(m) / static_cast<float>(kProbe);
+            const float b = sampleWaveWrapped(srcWave, srcSamples, ph);
+            const float h = w0 * sampleWaveWrapped(srcWave, srcSamples, ph * static_cast<float>(h0))
+                          + w1 * sampleWaveWrapped(srcWave, srcSamples, ph * static_cast<float>(h1));
+            sumBase2 += b * b;
+            sumHarm2 += h * h;
+        }
+
+        const float rmsB = std::sqrt(sumBase2 / static_cast<float>(kProbe));
+        const float rmsH = std::sqrt(sumHarm2 / static_cast<float>(kProbe));
+        const float hNorm = (rmsH > 0.03f * rmsB && rmsB > 1.0e-5f)
+                          ? std::clamp(rmsB / rmsH, 0.5f, 3.0f)
+                          : 1.0f;
+        const float mix = fadeIn * 0.85f * hNorm;
+
+        float sumComb2 = 0.0f;
+        for (int m = 0; m < kProbe; ++m)
+        {
+            const float ph = static_cast<float>(m) / static_cast<float>(kProbe);
+            const float b = sampleWaveWrapped(srcWave, srcSamples, ph);
+            const float h = w0 * sampleWaveWrapped(srcWave, srcSamples, ph * static_cast<float>(h0))
+                          + w1 * sampleWaveWrapped(srcWave, srcSamples, ph * static_cast<float>(h1));
+            const float c = b + mix * h;
+            sumComb2 += c * c;
+        }
+
+        const float rmsC = std::sqrt(sumComb2 / static_cast<float>(kProbe));
+        const float totalNorm = (rmsC > 1.0e-5f && rmsB > 1.0e-5f)
+                              ? std::clamp(rmsB / rmsC, 0.5f, 1.25f)
+                              : 1.0f;
+
+        for (int i = 0; i < dstSamples; ++i)
+        {
+            const float ph = static_cast<float>(i) / static_cast<float>(dstSamples);
+            const float b = sampleWaveWrapped(srcWave, srcSamples, ph);
+            const float h = w0 * sampleWaveWrapped(srcWave, srcSamples, ph * static_cast<float>(h0))
+                          + w1 * sampleWaveWrapped(srcWave, srcSamples, ph * static_cast<float>(h1));
+            dstWave[i] = (b + mix * h) * totalNorm;
+        }
+        return;
+    }
+
+    if (mode == WarpComb3x)
+    {
+        float t1 = 0.012f, t2 = 0.013f, t3 = 0.014f, g = 0.0f;
+        computeComb3xParams(amt, t1, t2, t3, g);
+        const float g2 = g * g;
+        const float g3 = g2 * g;
+
+        auto evalRaw = [&] (float ph) noexcept -> float
+        {
+            const float x0   = sampleWaveWrapped(srcWave, srcSamples, ph);
+            const float x1   = sampleWaveWrapped(srcWave, srcSamples, ph - t1);
+            const float x2   = sampleWaveWrapped(srcWave, srcSamples, ph - t2);
+            const float x3   = sampleWaveWrapped(srcWave, srcSamples, ph - t3);
+            const float x12  = sampleWaveWrapped(srcWave, srcSamples, ph - t1 - t2);
+            const float x13  = sampleWaveWrapped(srcWave, srcSamples, ph - t1 - t3);
+            const float x23  = sampleWaveWrapped(srcWave, srcSamples, ph - t2 - t3);
+            const float x123 = sampleWaveWrapped(srcWave, srcSamples, ph - t1 - t2 - t3);
+            return x0 + g * (x1 + x2 + x3) + g2 * (x12 + x13 + x23) + g3 * x123;
+        };
+
+        constexpr int kProbe = 64;
+        std::array<float, kProbe> wetVals {};
+        float sumDry2 = 0.0f;
+        float sumWet = 0.0f;
+        for (int m = 0; m < kProbe; ++m)
+        {
+            const float ph = static_cast<float>(m) / static_cast<float>(kProbe);
+            const float d = sampleWaveWrapped(srcWave, srcSamples, ph);
+            const float y = evalRaw(ph);
+            wetVals[static_cast<size_t>(m)] = y;
+            sumDry2 += d * d;
+            sumWet += y;
+        }
+
+        const float dc = sumWet / static_cast<float>(kProbe);
+        float sumWetAc2 = 0.0f;
+        for (int m = 0; m < kProbe; ++m)
+        {
+            const float ac = wetVals[static_cast<size_t>(m)] - dc;
+            sumWetAc2 += ac * ac;
+        }
+
+        const float rmsDry = std::sqrt(sumDry2 / static_cast<float>(kProbe));
+        const float rmsWet = std::sqrt(sumWetAc2 / static_cast<float>(kProbe));
+        const float gain = (rmsDry > 1.0e-5f && rmsWet > 1.0e-5f)
+                         ? std::clamp(rmsDry / rmsWet, 0.12f, 12.0f)
+                         : 1.0f;
+
+        for (int i = 0; i < dstSamples; ++i)
+        {
+            const float ph = static_cast<float>(i) / static_cast<float>(dstSamples);
+            dstWave[i] = (evalRaw(ph) - dc) * gain;
+        }
+        return;
+    }
+
+    if (mode == WarpNoise)
+    {
+        uint32_t rng = 0x51A79E23u;
+        float lp = 0.0f;
+        for (int i = 0; i < dstSamples; ++i)
+        {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            const float white = static_cast<float>(static_cast<int32_t>(rng)) * (1.0f / 2147483648.0f);
+            lp += 0.35f * (white - lp);
+            const float ph = static_cast<float>(i) / static_cast<float>(dstSamples);
+            dstWave[i] = sampleWaveWrapped(srcWave, srcSamples, ph + 0.28f * amt * lp);
+        }
+        return;
+    }
+
+    float pm0 = 0.0f;
+    float pm1 = 0.0f;
+    for (int i = 0; i < dstSamples; ++i)
+    {
+        const float p0 = static_cast<float>(i) / static_cast<float>(dstSamples);
+        const float p  = warpPhase(p0, mode, amt, 0.5f * (pm0 + pm1));
+        float s = sampleWaveWrapped(srcWave, srcSamples, p);
+        s = applySampleWarp(s, mode, amt);
+        pm1 = pm0;
+        pm0 = s;
+        dstWave[i] = s;
+    }
+}
+
 void WTOscillator::prepare(double sampleRate)
 {
     if (sampleRate > 0.0)
@@ -249,8 +538,6 @@ void WTOscillator::prepare(double sampleRate)
     phase = 0.0f;
     inc = 0.0f;
     currentMip = 0;
-    stackMip0 = 0;
-    stackMip1 = 0;
     oneShotFinished = false;
     pmPrev0 = 0.0f;
     pmPrev1 = 0.0f;
@@ -258,13 +545,17 @@ void WTOscillator::prepare(double sampleRate)
     lastFftWt = nullptr;
     modalIncsDirty = true;
 
-    spiritRng = nextSpiritSeed();
-    spiritSlow = 0.0f;
-    spiritFast = 0.0f;
-    spiritSlowCoef = static_cast<float>(1.0 - std::exp(-juce::MathConstants<double>::twoPi * 45.0 / sr));
-    spiritFastCoef = static_cast<float>(1.0 - std::exp(-juce::MathConstants<double>::twoPi * 2400.0 / sr));
-    spiritSlowGain = std::sqrt((2.0f - spiritSlowCoef) / std::max(1.0e-5f, spiritSlowCoef));
-    spiritFastGain = std::sqrt((2.0f - spiritFastCoef) / std::max(1.0e-5f, spiritFastCoef));
+    lastSpecWt = nullptr;
+    specDirty = true;
+
+    lastStackWt = nullptr;
+    stackDirty = true;
+
+    lastCombWt = nullptr;
+    combDirty = true;
+
+    noiseState = 0x13579BDFu;
+    noiseLp = 0.0f;
 
     // Coeficiente adaptado a tasa de control (~16 muestras por paso -> ~5 ms de suavizado)
     posSmoothCoef = static_cast<float>(1.0 - std::exp(-16.0 / (0.005 * sr)));
@@ -277,8 +568,13 @@ void WTOscillator::setWavetable(std::shared_ptr<const WavetableData> wt)
     {
         wavetable = std::move(wt);
         lastFftWt = nullptr;
+        lastSpecWt = nullptr;
+        lastStackWt = nullptr;
+        lastCombWt = nullptr;
+        specDirty = true;
+        stackDirty = true;
+        combDirty = true;
     }
-    updateMipLevels();
     refreshFramePointers();
 }
 
@@ -297,6 +593,9 @@ void WTOscillator::setSpectralMode(bool spectral)
     if (spectralMode != spectral)
     {
         spectralMode = spectral;
+        specDirty = true;
+        stackDirty = true;
+        combDirty = true;
         refreshFramePointers();
     }
 }
@@ -314,12 +613,17 @@ void WTOscillator::setWarpMode(int mode)
         const bool wasModal = isModalWarp();
         warpMode = clamped;
         modalIncsDirty = true;
+        specDirty = true;
+        stackDirty = true;
+        combDirty = true;
+
         if (!wasModal && isModalWarp())
         {
             syncModalPhasesFromMaster();
             updateModalSpectrum();
         }
-        updateMipLevels();
+        if (warpMode == WarpStackOctavePlus)
+            refreshOctavePointers();
     }
 }
 
@@ -330,7 +634,9 @@ void WTOscillator::setWarpAmount(float amt)
     {
         warpAmount = clamped;
         modalIncsDirty = true;
-        updateMipLevels();
+        specDirty = true;
+        stackDirty = true;
+        combDirty = true;
     }
 }
 
@@ -348,53 +654,6 @@ void WTOscillator::setFrequency(float hz)
     setIncrement(clamped / static_cast<float>(sr), sr);
 }
 
-void WTOscillator::updateMipLevels() noexcept
-{
-    if (!wavetable)
-        return;
-
-    float bwFactor = 1.0f;
-    switch (warpMode)
-    {
-        case WarpBendPlus:
-        case WarpBendMinus: bwFactor = 1.0f + 2.5f * warpAmount; break;
-        case WarpSync:      bwFactor = 1.0f + 7.0f * warpAmount; break;
-        case WarpSqueeze:   bwFactor = 1.0f + 5.0f * warpAmount; break;
-        case WarpFold:      bwFactor = 1.0f + 4.0f * warpAmount; break;
-        case WarpMirror:    bwFactor = 1.0f / std::max(0.5f, 1.0f - 0.5f * warpAmount); break;
-        case WarpPhasePM:   bwFactor = 1.0f + 4.0f * warpAmount; break;
-        case WarpSpirit:    bwFactor = 1.0f + 1.8f * warpAmount; break;
-        default: break;
-    }
-
-    const float baseHz = inc * static_cast<float>(sr);
-    const int newMip = WavetableData::mipForFrequency(baseHz * bwFactor, static_cast<float>(sr));
-
-    int newStack0 = newMip;
-    int newStack1 = newMip;
-    if (warpMode == WarpStackOctavePlus)
-    {
-        newStack0 = WavetableData::mipForFrequency(baseHz * 2.0f, static_cast<float>(sr));
-        newStack1 = newStack0;
-    }
-    else if (warpMode == WarpStackHarmonicPlus)
-    {
-        const float u = warpAmount * 6.0f;
-        const int h0 = std::min(2 + static_cast<int>(u), 8);
-        const int h1 = std::min(h0 + 1, 8);
-        newStack0 = WavetableData::mipForFrequency(baseHz * static_cast<float>(h0), static_cast<float>(sr));
-        newStack1 = WavetableData::mipForFrequency(baseHz * static_cast<float>(h1), static_cast<float>(sr));
-    }
-
-    if (newMip != currentMip || newStack0 != stackMip0 || newStack1 != stackMip1)
-    {
-        currentMip = newMip;
-        stackMip0 = newStack0;
-        stackMip1 = newStack1;
-        refreshFramePointers();
-    }
-}
-
 void WTOscillator::setIncrement(float dt01, double sampleRate)
 {
     if (sampleRate > 0.0)
@@ -405,19 +664,46 @@ void WTOscillator::setIncrement(float dt01, double sampleRate)
     {
         inc = clampedInc;
         modalIncsDirty = true;
+        specDirty = true;
+        stackDirty = true;
     }
 
-    updateMipLevels();
+    if (wavetable)
+    {
+        float bwFactor = 1.0f;
+        switch (warpMode)
+        {
+            case WarpBendPlus:
+            case WarpBendMinus: bwFactor = 1.0f + 2.5f * warpAmount; break;
+            case WarpSync:      bwFactor = 1.0f + 7.0f * warpAmount; break;
+            case WarpSqueeze:   bwFactor = 1.0f + 5.0f * warpAmount; break;
+            case WarpFold:      bwFactor = 1.0f + 4.0f * warpAmount; break;
+            case WarpMirror:    bwFactor = 1.0f / std::max(0.5f, 1.0f - 0.5f * warpAmount); break;
+            case WarpPhasePM:   bwFactor = 1.0f + 4.0f * warpAmount; break;
+            case WarpNoise:     bwFactor = 1.0f + 3.0f * warpAmount; break;
+            default: break;
+        }
+        const float hz = inc * static_cast<float>(sr) * bwFactor;
+        const int newMip = WavetableData::mipForFrequency(hz, static_cast<float>(sr));
+        if (newMip != currentMip)
+        {
+            currentMip = newMip;
+            combDirty = true;
+            refreshFramePointers();
+        }
+
+        if (warpMode == WarpStackOctavePlus)
+            refreshOctavePointers();
+    }
 }
 
 void WTOscillator::resetPhase(float phase01)
 {
-    phase = phase01 - std::floor(phase01);
+    phase = wrapPhase01(phase01);
     oneShotFinished = false;
     pmPrev0 = 0.0f;
     pmPrev1 = 0.0f;
-    spiritSlow = 0.0f;
-    spiritFast = 0.0f;
+    noiseLp = 0.0f;
     smoothedPosition = targetPosition;
     syncModalPhasesFromMaster();
     updateControl();
@@ -433,40 +719,18 @@ void WTOscillator::syncModalPhasesFromMaster() noexcept
     }
 }
 
-void WTOscillator::refreshStackPointers() noexcept
-{
-    if (!wavetable)
-    {
-        stackPtr0_A = nullptr;
-        stackPtr1_A = nullptr;
-        stackPtr0_B = nullptr;
-        stackPtr1_B = nullptr;
-        return;
-    }
-
-    if (spectralMode)
-    {
-        stackPtr0_A = wavetable->spectralFrame(cachedF0, stackMip0);
-        stackPtr1_A = wavetable->spectralFrame(cachedF1, stackMip0);
-        stackPtr0_B = wavetable->spectralFrame(cachedF0, stackMip1);
-        stackPtr1_B = wavetable->spectralFrame(cachedF1, stackMip1);
-    }
-    else
-    {
-        stackPtr0_A = wavetable->frame(cachedF0, stackMip0);
-        stackPtr1_A = wavetable->frame(cachedF1, stackMip0);
-        stackPtr0_B = wavetable->frame(cachedF0, stackMip1);
-        stackPtr1_B = wavetable->frame(cachedF1, stackMip1);
-    }
-}
-
 void WTOscillator::refreshFramePointers() noexcept
 {
     if (!wavetable)
     {
         ptr0 = nullptr;
         ptr1 = nullptr;
-        refreshStackPointers();
+        octPtr0 = nullptr;
+        octPtr1 = nullptr;
+        harmPtr0A = nullptr;
+        harmPtr1A = nullptr;
+        harmPtr0B = nullptr;
+        harmPtr1B = nullptr;
         return;
     }
 
@@ -481,7 +745,244 @@ void WTOscillator::refreshFramePointers() noexcept
         ptr1 = wavetable->frame(cachedF1, currentMip);
     }
 
-    refreshStackPointers();
+    if (warpMode == WarpStackOctavePlus)
+        refreshOctavePointers();
+}
+
+void WTOscillator::refreshOctavePointers() noexcept
+{
+    if (!wavetable)
+    {
+        octPtr0 = nullptr;
+        octPtr1 = nullptr;
+        return;
+    }
+
+    const float hz = inc * static_cast<float>(sr) * 2.0f;
+    octMip = WavetableData::mipForFrequency(hz, static_cast<float>(sr));
+    if (spectralMode)
+    {
+        octPtr0 = wavetable->spectralFrame(cachedF0, octMip);
+        octPtr1 = wavetable->spectralFrame(cachedF1, octMip);
+    }
+    else
+    {
+        octPtr0 = wavetable->frame(cachedF0, octMip);
+        octPtr1 = wavetable->frame(cachedF1, octMip);
+    }
+}
+
+void WTOscillator::refreshStackHarmonicState() noexcept
+{
+    stackDirty = false;
+    if (!wavetable || ptr0 == nullptr)
+        return;
+
+    computeStackHarmonicParams(warpAmount, harmH0, harmH1, harmW0, harmW1, stackFadeIn);
+
+    const float baseHz = inc * static_cast<float>(sr);
+    harmMipA = WavetableData::mipForFrequency(baseHz * static_cast<float>(harmH0), static_cast<float>(sr));
+    harmMipB = WavetableData::mipForFrequency(baseHz * static_cast<float>(harmH1), static_cast<float>(sr));
+
+    if (spectralMode)
+    {
+        harmPtr0A = wavetable->spectralFrame(cachedF0, harmMipA);
+        harmPtr1A = wavetable->spectralFrame(cachedF1, harmMipA);
+        harmPtr0B = wavetable->spectralFrame(cachedF0, harmMipB);
+        harmPtr1B = wavetable->spectralFrame(cachedF1, harmMipB);
+    }
+    else
+    {
+        harmPtr0A = wavetable->frame(cachedF0, harmMipA);
+        harmPtr1A = wavetable->frame(cachedF1, harmMipA);
+        harmPtr0B = wavetable->frame(cachedF0, harmMipB);
+        harmPtr1B = wavetable->frame(cachedF1, harmMipB);
+    }
+
+    if (lastStackWt == wavetable.get()
+        && lastStackF0 == cachedF0
+        && lastStackF1 == cachedF1
+        && lastStackSpectral == spectralMode
+        && std::abs(cachedFrac - lastStackFrac) < 0.004f
+        && std::abs(warpAmount - lastStackWarp) < 0.004f
+        && std::abs(inc - lastStackInc) < 0.0005f)
+    {
+        return;
+    }
+
+    lastStackWt = wavetable.get();
+    lastStackF0 = cachedF0;
+    lastStackF1 = cachedF1;
+    lastStackFrac = cachedFrac;
+    lastStackWarp = warpAmount;
+    lastStackInc = inc;
+    lastStackSpectral = spectralMode;
+
+    const float effW0 = (static_cast<float>(harmH0) * inc < 0.48f) ? harmW0 : 0.0f;
+    const float effW1 = (static_cast<float>(harmH1) * inc < 0.48f) ? harmW1 : 0.0f;
+
+    const bool doMix = (cachedFrac > 0.0005f);
+    auto readHarmA = [this, doMix] (float ph) noexcept -> float
+    {
+        const float s0 = readSampleLinear(harmPtr0A, ph);
+        return (doMix && harmPtr1A != nullptr && harmPtr1A != harmPtr0A)
+             ? (s0 + (readSampleLinear(harmPtr1A, ph) - s0) * cachedFrac)
+             : s0;
+    };
+    auto readHarmB = [this, doMix] (float ph) noexcept -> float
+    {
+        const float s0 = readSampleLinear(harmPtr0B, ph);
+        return (doMix && harmPtr1B != nullptr && harmPtr1B != harmPtr0B)
+             ? (s0 + (readSampleLinear(harmPtr1B, ph) - s0) * cachedFrac)
+             : s0;
+    };
+
+    constexpr int kProbe = 64;
+    std::array<float, kProbe> baseBuf {};
+    std::array<float, kProbe> harmBuf {};
+    float sumBase2 = 0.0f;
+    float sumHarm2 = 0.0f;
+
+    for (int m = 0; m < kProbe; ++m)
+    {
+        const float ph = static_cast<float>(m) / static_cast<float>(kProbe);
+        const float b = readDryMixLinear(ph);
+        const float h = (effW0 > 0.0f ? effW0 * readHarmA(wrapPhase01(ph * static_cast<float>(harmH0))) : 0.0f)
+                      + (effW1 > 0.0f ? effW1 * readHarmB(wrapPhase01(ph * static_cast<float>(harmH1))) : 0.0f);
+        baseBuf[static_cast<size_t>(m)] = b;
+        harmBuf[static_cast<size_t>(m)] = h;
+        sumBase2 += b * b;
+        sumHarm2 += h * h;
+    }
+
+    const float rmsBase = std::sqrt(sumBase2 / static_cast<float>(kProbe));
+    const float rmsHarm = std::sqrt(sumHarm2 / static_cast<float>(kProbe));
+    harmNorm = (rmsBase > 1.0e-5f && rmsHarm > 0.03f * rmsBase)
+             ? std::clamp(rmsBase / rmsHarm, 0.5f, 3.0f)
+             : 1.0f;
+
+    const float mix = stackFadeIn * 0.85f * harmNorm;
+    float sumComb2 = 0.0f;
+    for (int m = 0; m < kProbe; ++m)
+    {
+        const float c = baseBuf[static_cast<size_t>(m)] + mix * harmBuf[static_cast<size_t>(m)];
+        sumComb2 += c * c;
+    }
+
+    const float rmsComb = std::sqrt(sumComb2 / static_cast<float>(kProbe));
+    stackTotalNorm = (rmsBase > 1.0e-5f && rmsComb > 1.0e-5f)
+                   ? std::clamp(rmsBase / rmsComb, 0.5f, 1.25f)
+                   : 1.0f;
+}
+
+void WTOscillator::refreshComb3xCalibration() noexcept
+{
+    combDirty = false;
+    if (!wavetable || ptr0 == nullptr)
+    {
+        combDc = 0.0f;
+        combGain = 1.0f;
+        return;
+    }
+
+    computeComb3xParams(warpAmount, combT1, combT2, combT3, combG);
+
+    if (lastCombWt == wavetable.get()
+        && lastCombF0 == cachedF0
+        && lastCombF1 == cachedF1
+        && lastCombMip == currentMip
+        && lastCombSpectral == spectralMode
+        && std::abs(cachedFrac - lastCombFrac) < 0.002f
+        && std::abs(warpAmount - lastCombWarp) < 0.002f)
+    {
+        return;
+    }
+
+    lastCombWt = wavetable.get();
+    lastCombF0 = cachedF0;
+    lastCombF1 = cachedF1;
+    lastCombMip = currentMip;
+    lastCombFrac = cachedFrac;
+    lastCombWarp = warpAmount;
+    lastCombSpectral = spectralMode;
+
+    constexpr int kProbe = 64;
+    std::array<float, kProbe> wetVals {};
+    float sumDry2 = 0.0f;
+    float sumWet = 0.0f;
+
+    for (int m = 0; m < kProbe; ++m)
+    {
+        const float ph = static_cast<float>(m) / static_cast<float>(kProbe);
+        const float d = readDryMixLinear(ph);
+        const float y = evalComb3x(ph, false);
+        wetVals[static_cast<size_t>(m)] = y;
+        sumDry2 += d * d;
+        sumWet += y;
+    }
+
+    combDc = sumWet / static_cast<float>(kProbe);
+    float sumWetAc2 = 0.0f;
+    for (int m = 0; m < kProbe; ++m)
+    {
+        const float ac = wetVals[static_cast<size_t>(m)] - combDc;
+        sumWetAc2 += ac * ac;
+    }
+
+    const float rmsDry = std::sqrt(sumDry2 / static_cast<float>(kProbe));
+    const float rmsWet = std::sqrt(sumWetAc2 / static_cast<float>(kProbe));
+    combGain = (rmsDry > 1.0e-5f && rmsWet > 1.0e-5f)
+             ? std::clamp(rmsDry / rmsWet, 0.12f, 12.0f)
+             : 1.0f;
+}
+
+void WTOscillator::rebuildHarmonicKeyCycle() noexcept
+{
+    specDirty = false;
+    if (!wavetable)
+        return;
+
+    if (lastSpecWt == wavetable.get()
+        && lastSpecF0 == cachedF0
+        && lastSpecF1 == cachedF1
+        && lastSpecSpectral == spectralMode
+        && std::abs(cachedFrac - lastSpecFrac) < 0.002f
+        && std::abs(warpAmount - lastSpecWarpAmt) < 0.002f
+        && std::abs(inc - lastSpecInc) < 0.0003f)
+    {
+        return;
+    }
+
+    lastSpecWt = wavetable.get();
+    lastSpecF0 = cachedF0;
+    lastSpecF1 = cachedF1;
+    lastSpecFrac = cachedFrac;
+    lastSpecWarpAmt = warpAmount;
+    lastSpecInc = inc;
+    lastSpecSpectral = spectralMode;
+
+    constexpr int kSpecMip = 3; // mip 3 tiene max 128 armonicos -> 0 aliasing en FFT 256
+    constexpr int kStride = WavetableData::kSamples / kSpecSize;
+
+    const float* f0 = spectralMode ? wavetable->spectralFrame(cachedF0, kSpecMip)
+                                   : wavetable->frame(cachedF0, kSpecMip);
+    const float* f1 = spectralMode ? wavetable->spectralFrame(cachedF1, kSpecMip)
+                                   : wavetable->frame(cachedF1, kSpecMip);
+
+    std::array<float, kSpecSize * 2> fftBuf {};
+    const bool doMix = (cachedFrac > 0.0005f && f1 != nullptr && f1 != f0);
+    for (int i = 0; i < kSpecSize; ++i)
+    {
+        const int idx = i * kStride;
+        const float s0 = f0[idx];
+        fftBuf[static_cast<size_t>(i)] = doMix ? (s0 + (f1[idx] - s0) * cachedFrac) : s0;
+    }
+
+    getSpecFft().performRealOnlyForwardTransform(fftBuf.data(), true);
+    shapeHarmonicKeySpectrum(fftBuf, warpAmount, inc);
+    getSpecFft().performRealOnlyInverseTransform(fftBuf.data());
+
+    std::copy_n(fftBuf.data(), kSpecSize, specCycle.data());
 }
 
 void WTOscillator::updateModalSpectrum() noexcept
@@ -563,10 +1064,7 @@ void WTOscillator::updateModalIncrements() noexcept
     const float expPower = 1.0f + 0.75f * warpAmount;
     const float shiftHz = (warpAmount * warpAmount) * 1200.0f;
     const float shiftDt = (sr > 0.0) ? (shiftHz / static_cast<float>(sr)) : 0.0f;
-    const float fundHz = std::max(20.0f, inc * static_cast<float>(sr));
-    const bool hasAmpShape = (warpMode == WarpVocal
-                              || warpMode == WarpHarmonicKey
-                              || warpMode == WarpComb3x);
+    const bool isVocal = (warpMode == WarpVocal);
 
     float rawEnergy = 0.0f;
     float shapedEnergy = 0.0f;
@@ -587,17 +1085,10 @@ void WTOscillator::updateModalIncrements() noexcept
         if (dtK > 0.0f && dtK < 0.45f)
         {
             modalInc[idx] = static_cast<uint32_t>(static_cast<double>(dtK) * 4294967296.0);
-            if (hasAmpShape)
+            if (isVocal)
             {
-                float gain = 1.0f;
-                if (warpMode == WarpVocal)
-                    gain = computeFormantGain(dtK * static_cast<float>(sr), warpAmount);
-                else if (warpMode == WarpHarmonicKey)
-                    gain = computeHarmonicKeyGain(k, fundHz, warpAmount);
-                else if (warpMode == WarpComb3x)
-                    gain = computeComb3xGain(k, warpAmount);
-
-                const float eff = amp * gain;
+                const float freqHz = dtK * static_cast<float>(sr);
+                const float eff = amp * computeFormantGain(freqHz, warpAmount);
                 modalEffAmp[idx] = eff;
                 rawEnergy += amp * amp;
                 shapedEnergy += eff * eff;
@@ -614,9 +1105,9 @@ void WTOscillator::updateModalIncrements() noexcept
         }
     }
 
-    if (hasAmpShape && shapedEnergy > 1.0e-9f)
+    if (isVocal && shapedEnergy > 1.0e-9f)
     {
-        const float makeup = std::clamp(std::sqrt(rawEnergy / shapedEnergy), 0.75f, 2.25f);
+        const float makeup = std::clamp(std::sqrt(rawEnergy / shapedEnergy), 0.75f, 2.2f);
         for (int k = 0; k < modalMaxHarmonic; ++k)
             modalEffAmp[static_cast<size_t>(k)] *= makeup;
     }
@@ -630,9 +1121,9 @@ void WTOscillator::updateControl()
         smoothedPosition += (targetPosition - smoothedPosition) * posSmoothCoef;
 
     const float fpos = smoothedPosition * static_cast<float>(WavetableData::kFrames - 1);
-    cachedF0 = std::min(static_cast<int>(fpos), WavetableData::kFrames - 1);
-    cachedF1 = std::min(cachedF0 + 1, WavetableData::kFrames - 1);
-    const float rawFrac = fpos - static_cast<float>(cachedF0);
+    const int newF0 = std::min(static_cast<int>(fpos), WavetableData::kFrames - 1);
+    const int newF1 = std::min(newF0 + 1, WavetableData::kFrames - 1);
+    const float rawFrac = fpos - static_cast<float>(newF0);
 
     float frac = 0.0f;
     if (interpAmount > 0.001f)
@@ -650,6 +1141,15 @@ void WTOscillator::updateControl()
         }
     }
 
+    if (newF0 != cachedF0 || newF1 != cachedF1 || std::abs(frac - cachedFrac) > 1.0e-5f)
+    {
+        specDirty = true;
+        stackDirty = true;
+        combDirty = true;
+    }
+
+    cachedF0 = newF0;
+    cachedF1 = newF1;
     cachedFrac = frac;
     refreshFramePointers();
 
@@ -676,6 +1176,79 @@ inline float WTOscillator::readSampleFast(const float* data, float phase01) cons
     const int i0 = (i1 - 1 + N) & (N - 1);
     const int i3 = (i1 + 2) & (N - 1);
     return hermite4(data[i0], data[i1m], data[i2], data[i3], t);
+}
+
+inline float WTOscillator::readSampleLinear(const float* data, float phase01) const noexcept
+{
+    constexpr int N = WavetableData::kSamples;
+    const float x = phase01 * static_cast<float>(N);
+    const int i1 = static_cast<int>(x);
+    const float t = x - static_cast<float>(i1);
+    const int i1m = i1 & (N - 1);
+    const int i2 = (i1 + 1) & (N - 1);
+    return data[i1m] + (data[i2] - data[i1m]) * t;
+}
+
+inline float WTOscillator::readDryMixFast(float phase01) const noexcept
+{
+    float s = readSampleFast(ptr0, phase01);
+    if (cachedFrac > 0.0005f && ptr1 != nullptr && ptr1 != ptr0)
+        s += (readSampleFast(ptr1, phase01) - s) * cachedFrac;
+    return s;
+}
+
+inline float WTOscillator::readDryMixLinear(float phase01) const noexcept
+{
+    float s = readSampleLinear(ptr0, phase01);
+    if (cachedFrac > 0.0005f && ptr1 != nullptr && ptr1 != ptr0)
+        s += (readSampleLinear(ptr1, phase01) - s) * cachedFrac;
+    return s;
+}
+
+inline float WTOscillator::readSpecCycleFast(float phase01) const noexcept
+{
+    constexpr int N = kSpecSize;
+    const float x = phase01 * static_cast<float>(N);
+    const int i1 = static_cast<int>(x);
+    const float t = x - static_cast<float>(i1);
+    const int i1m = i1 & (N - 1);
+    const int i2 = (i1 + 1) & (N - 1);
+
+    if (!highQuality)
+        return specCycle[static_cast<size_t>(i1m)]
+             + (specCycle[static_cast<size_t>(i2)] - specCycle[static_cast<size_t>(i1m)]) * t;
+
+    const int i0 = (i1 - 1 + N) & (N - 1);
+    const int i3 = (i1 + 2) & (N - 1);
+    return hermite4(specCycle[static_cast<size_t>(i0)],
+                    specCycle[static_cast<size_t>(i1m)],
+                    specCycle[static_cast<size_t>(i2)],
+                    specCycle[static_cast<size_t>(i3)],
+                    t);
+}
+
+inline float WTOscillator::evalComb3x(float phase01, bool hq) const noexcept
+{
+    auto sampleAt = [this, hq] (float ph) noexcept -> float
+    {
+        const float w = wrapPhase01(ph);
+        return hq ? readDryMixFast(w) : readDryMixLinear(w);
+    };
+
+    const float g  = combG;
+    const float g2 = g * g;
+    const float g3 = g2 * g;
+
+    const float x0   = sampleAt(phase01);
+    const float x1   = sampleAt(phase01 - combT1);
+    const float x2   = sampleAt(phase01 - combT2);
+    const float x3   = sampleAt(phase01 - combT3);
+    const float x12  = sampleAt(phase01 - combT1 - combT2);
+    const float x13  = sampleAt(phase01 - combT1 - combT3);
+    const float x23  = sampleAt(phase01 - combT2 - combT3);
+    const float x123 = sampleAt(phase01 - combT1 - combT2 - combT3);
+
+    return x0 + g * (x1 + x2 + x3) + g2 * (x12 + x13 + x23) + g3 * x123;
 }
 
 float WTOscillator::processModalSample() noexcept
@@ -707,16 +1280,13 @@ float WTOscillator::processSample()
         return 0.0f;
 
     float s = 0.0f;
-    float phaseStep = inc;
 
     if (isModalWarp() && warpAmount > 0.001f)
     {
         const float modal = processModalSample();
         if (warpAmount < 0.05f)
         {
-            float base = readSampleFast(ptr0, phase);
-            if (cachedFrac > 0.0005f && ptr1 != nullptr && ptr1 != ptr0)
-                base += (readSampleFast(ptr1, phase) - base) * cachedFrac;
+            const float base = readDryMixFast(phase);
             const float blend = warpAmount * 20.0f;
             s = base + (modal - base) * blend;
         }
@@ -725,83 +1295,86 @@ float WTOscillator::processSample()
             s = modal;
         }
     }
+    else if (warpMode == WarpHarmonicKey && warpAmount > 0.001f)
+    {
+        if (specDirty)
+            rebuildHarmonicKeyCycle();
+
+        const float shaped = readSpecCycleFast(phase);
+        if (warpAmount < 0.03f)
+        {
+            const float base = readDryMixFast(phase);
+            const float blend = warpAmount / 0.03f;
+            s = base + (shaped - base) * blend;
+        }
+        else
+        {
+            s = shaped;
+        }
+    }
     else if (warpMode == WarpStackOctavePlus && warpAmount > 0.001f)
     {
-        float base = readSampleFast(ptr0, phase);
-        if (cachedFrac > 0.0005f && ptr1 != nullptr && ptr1 != ptr0)
-            base += (readSampleFast(ptr1, phase) - base) * cachedFrac;
+        if (octPtr0 == nullptr)
+            refreshOctavePointers();
 
-        const float* sPtr0 = (stackPtr0_A != nullptr) ? stackPtr0_A : ptr0;
-        const float* sPtr1 = (stackPtr1_A != nullptr) ? stackPtr1_A : ptr1;
+        const float base = readDryMixFast(phase);
+        float oct = 0.0f;
+        if (octPtr0 != nullptr && inc * 2.0f < 0.48f)
+        {
+            const float octPh = wrapPhase01(phase * 2.0f);
+            oct = readSampleFast(octPtr0, octPh);
+            if (cachedFrac > 0.0005f && octPtr1 != nullptr && octPtr1 != octPtr0)
+                oct += (readSampleFast(octPtr1, octPh) - oct) * cachedFrac;
+        }
 
-        const float pOctRaw = phase * 2.0f + 0.25f * warpAmount;
-        const float pOct = pOctRaw - std::floor(pOctRaw);
-        float oct = readSampleFast(sPtr0, pOct);
-        if (cachedFrac > 0.0005f && sPtr1 != nullptr && sPtr1 != sPtr0)
-            oct += (readSampleFast(sPtr1, pOct) - oct) * cachedFrac;
-
-        const float theta = warpAmount * (0.36f * juce::MathConstants<float>::pi);
-        const float c = std::cos(theta);
-        const float sn = std::sin(theta);
-        const float norm = 1.0f / std::sqrt(c * c + sn * sn + 0.35f * c * sn);
-        s = (base * c + oct * sn) * norm;
+        const float baseGain = 1.0f - 0.28f * warpAmount;
+        const float octGain  = 0.72f * warpAmount;
+        const float norm = 1.0f / std::sqrt(baseGain * baseGain + octGain * octGain);
+        s = (base * baseGain + oct * octGain) * norm;
     }
     else if (warpMode == WarpStackHarmonicPlus && warpAmount > 0.001f)
     {
-        float base = readSampleFast(ptr0, phase);
-        if (cachedFrac > 0.0005f && ptr1 != nullptr && ptr1 != ptr0)
-            base += (readSampleFast(ptr1, phase) - base) * cachedFrac;
+        if (stackDirty || harmPtr0A == nullptr || harmPtr0B == nullptr)
+            refreshStackHarmonicState();
 
-        const float u = warpAmount * 6.0f; // 2x..8x
-        const int h0 = std::min(2 + static_cast<int>(u), 8);
-        const int h1 = std::min(h0 + 1, 8);
-        const float t = u - std::floor(u);
-        const float smoothT = t * t * (3.0f - 2.0f * t);
+        const float base = readDryMixFast(phase);
 
-        const float* sPtr0A = (stackPtr0_A != nullptr) ? stackPtr0_A : ptr0;
-        const float* sPtr1A = (stackPtr1_A != nullptr) ? stackPtr1_A : ptr1;
-        const float p0Raw = phase * static_cast<float>(h0);
-        const float p0 = p0Raw - std::floor(p0Raw);
-        float sh = readSampleFast(sPtr0A, p0);
-        if (cachedFrac > 0.0005f && sPtr1A != nullptr && sPtr1A != sPtr0A)
-            sh += (readSampleFast(sPtr1A, p0) - sh) * cachedFrac;
-
-        if (h1 != h0 && smoothT > 0.001f)
+        float harm = 0.0f;
+        if (harmW0 > 0.0005f && harmPtr0A != nullptr && static_cast<float>(harmH0) * inc < 0.48f)
         {
-            const float* sPtr0B = (stackPtr0_B != nullptr) ? stackPtr0_B : ptr0;
-            const float* sPtr1B = (stackPtr1_B != nullptr) ? stackPtr1_B : ptr1;
-            const float p1Raw = phase * static_cast<float>(h1);
-            const float p1 = p1Raw - std::floor(p1Raw);
-            float sh1 = readSampleFast(sPtr0B, p1);
-            if (cachedFrac > 0.0005f && sPtr1B != nullptr && sPtr1B != sPtr0B)
-                sh1 += (readSampleFast(sPtr1B, p1) - sh1) * cachedFrac;
-            sh += (sh1 - sh) * smoothT;
+            const float phA = wrapPhase01(phase * static_cast<float>(harmH0));
+            float hA = readSampleFast(harmPtr0A, phA);
+            if (cachedFrac > 0.0005f && harmPtr1A != nullptr && harmPtr1A != harmPtr0A)
+                hA += (readSampleFast(harmPtr1A, phA) - hA) * cachedFrac;
+            harm += harmW0 * hA;
+        }
+        if (harmW1 > 0.0005f && harmPtr0B != nullptr && static_cast<float>(harmH1) * inc < 0.48f)
+        {
+            const float phB = wrapPhase01(phase * static_cast<float>(harmH1));
+            float hB = readSampleFast(harmPtr0B, phB);
+            if (cachedFrac > 0.0005f && harmPtr1B != nullptr && harmPtr1B != harmPtr0B)
+                hB += (readSampleFast(harmPtr1B, phB) - hB) * cachedFrac;
+            harm += harmW1 * hB;
         }
 
-        const float mixIn = std::clamp(warpAmount * 8.0f, 0.0f, 1.0f);
-        s = base * (1.0f - 0.30f * mixIn) + sh * (0.62f * mixIn);
+        s = (base + (stackFadeIn * 0.85f * harmNorm) * harm) * stackTotalNorm;
     }
-    else if (warpMode == WarpSpirit && warpAmount > 0.001f)
+    else if (warpMode == WarpComb3x && warpAmount > 0.001f)
     {
-        uint32_t x = spiritRng;
-        x ^= x << 13;
-        x ^= x >> 17;
-        x ^= x << 5;
-        spiritRng = (x != 0u) ? x : 0x9E3779B9u;
-        const float rnd = (static_cast<float>(spiritRng & 0x00FFFFFFu) * (1.0f / 8388608.0f)) - 1.0f;
+        if (combDirty)
+            refreshComb3xCalibration();
 
-        spiritSlow += spiritSlowCoef * (rnd - spiritSlow);
-        spiritFast += spiritFastCoef * (rnd - spiritFast);
-        const float normSlow = spiritSlow * spiritSlowGain;
-        const float normFast = spiritFast * spiritFastGain;
-
-        const float fmMod = 1.0f + 0.035f * warpAmount * normSlow
-                                 + 0.36f * (warpAmount * warpAmount) * normFast;
-        phaseStep = inc * std::clamp(fmMod, 0.1f, 2.8f);
-
-        s = readSampleFast(ptr0, phase);
-        if (cachedFrac > 0.0005f && ptr1 != nullptr && ptr1 != ptr0)
-            s += (readSampleFast(ptr1, phase) - s) * cachedFrac;
+        s = (evalComb3x(phase, true) - combDc) * combGain;
+    }
+    else if (warpMode == WarpNoise && warpAmount > 0.001f)
+    {
+        noiseState ^= noiseState << 13;
+        noiseState ^= noiseState >> 17;
+        noiseState ^= noiseState << 5;
+        const float white = static_cast<float>(static_cast<int32_t>(noiseState)) * (1.0f / 2147483648.0f);
+        noiseLp += 0.35f * (white - noiseLp);
+        const float p = wrapPhase01(phase + 0.28f * warpAmount * noiseLp);
+        s = readDryMixFast(p);
     }
     else
     {
@@ -816,20 +1389,14 @@ float WTOscillator::processSample()
             p = warpPhase(phase, warpMode, warpAmount);
         }
 
-        s = readSampleFast(ptr0, p);
-        if (cachedFrac > 0.0005f && ptr1 != nullptr && ptr1 != ptr0)
-        {
-            const float s1 = readSampleFast(ptr1, p);
-            s += (s1 - s) * cachedFrac;
-        }
-
+        s = readDryMixFast(p);
         s = applySampleWarp(s, warpMode, warpAmount);
 
         pmPrev1 = pmPrev0;
         pmPrev0 = s;
     }
 
-    phase += phaseStep;
+    phase += inc;
     if (oneShot)
     {
         if (phase >= 1.0f)
