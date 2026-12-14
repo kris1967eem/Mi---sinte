@@ -34,7 +34,7 @@ namespace detail
         { WTOscillator::WarpStackOctavePlus,   "Stack Octave+",   "STACK OCTAVE+",   "ST.O+" },
         { WTOscillator::WarpStackHarmonicPlus, "Stack Harmonic+", "STACK HARMONIC+", "ST.H+" },
         { WTOscillator::WarpComb3x,            "Comb 3x",         "COMB 3X",         "COMB3" },
-        { WTOscillator::WarpSpirit,            "Spirit",          "SPIRIT",          "SPIRT" }
+        { WTOscillator::WarpNoise,             "Noise",           "NOISE",           "NOISE" }
     };
 
     static_assert (std::size (kWarpModeTable) == static_cast<size_t> (WTOscillator::kNumWarpModes),
