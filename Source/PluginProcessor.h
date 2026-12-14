@@ -12,6 +12,7 @@
 #include "GranularParams.h"
 #include "SpectralCore.h"
 #include "SpectralEdit.h"
+#include "FrakmentsCore.h"
 #include "SynthVoice.h"
 
 class MiSinteProcessor : public juce::AudioProcessor
@@ -110,6 +111,13 @@ public:
         return spectra[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
     }
 
+    // --- Oscilador FRAKMENTS (nube espectral y linea de tiempo por capa) ---
+    frakments::FrakmentsStore& getFrakmentsStore (int layer)
+    {
+        return frakmentsStores[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
+    }
+    bool loadFrakmentsFile (int layer, const juce::File& file, bool enableUnit = true);
+
     // --- Sampler ---
     std::shared_ptr<const SamplerData> getSamplerData() const
     {
@@ -164,6 +172,8 @@ private:
     std::array<std::vector<resynth::EditOp>, diffrakt::kNumLayers> spectralOps;
     std::array<size_t, diffrakt::kNumLayers> spectralOpsApplied {};
     void publishSpectral (int layer, std::shared_ptr<const resynth::Analysis> data);
+
+    std::array<frakments::FrakmentsStore, diffrakt::kNumLayers> frakmentsStores;
 
     NoiseEngine noiseEngine;
     NoiseParams noiseParams;
