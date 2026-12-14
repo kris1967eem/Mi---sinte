@@ -32,7 +32,8 @@ public:
         WarpStackOctavePlus   = 12,
         WarpStackHarmonicPlus = 13,
         WarpComb3x            = 14,
-        WarpSpirit            = 15,
+        WarpNoise             = 15,
+        WarpSpirit            = WarpNoise, // Alias de compatibilidad
         kNumWarpModes         = 16
     };
 
@@ -66,6 +67,15 @@ public:
     static float computeFormantGain(float freqHz, float amt01) noexcept;
     static float computeHarmonicKeyGain(int harmonicIndex, float fundHz, float amt01) noexcept;
     static float computeComb3xGain(int harmonicIndex, float amt01) noexcept;
+
+    static inline int stackHarmonicForAmount(float amt01) noexcept
+    {
+        const float a = std::clamp(amt01, 0.0f, 1.0f);
+        if (a <= 0.08f)
+            return 2;
+        const float norm = (a - 0.08f) / 0.92f;
+        return std::clamp(2 + static_cast<int>(norm * 6.999f), 2, 8);
+    }
 
     static void renderModalPreview(const float* srcWave, int srcSamples,
                                    int mode, float amt,
@@ -176,6 +186,12 @@ private:
     int stackMip0 = 0;
     int stackMip1 = 0;
 
+    // Estado para transicion limpia en Stack Harmonic+
+    int stackActiveHarm = 2;
+    int stackPrevHarm = 2;
+    float stackHarmXf = 1.0f;
+    float stackHarmXfStep = 0.004f;
+
     // Estado cacheado a tasa de control para maxima velocidad en processSample()
     int cachedF0 = 0;
     int cachedF1 = 0;
@@ -191,7 +207,7 @@ private:
     float pmPrev0 = 0.0f;
     float pmPrev1 = 0.0f;
 
-    // Estado por voz para Spirit (FM con ruido suavizado)
+    // Estado por voz para Noise / Spirit (FM con ruido suavizado)
     uint32_t spiritRng = 0x9E3779B9u;
     float spiritSlow = 0.0f;
     float spiritFast = 0.0f;
