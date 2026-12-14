@@ -1055,7 +1055,7 @@ private:
             const float wtInterp  = up.wtInterp->load();
             const bool wtSpec     = up.wtMorphMode->load() > 0.5f;
             const bool wtOneShot  = up.wtOneShot->load() > 0.5f;
-            const int wtWMode     = static_cast<int> (std::lround (up.wtWarpMode->load()));
+            const int wtWMode     = (int) up.wtWarpMode->load();
             const bool wtHq       = up.wtHighQuality->load() > 0.5f;
 
             for (int u = 0; u < n; ++u)
