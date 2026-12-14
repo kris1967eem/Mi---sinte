@@ -38,9 +38,6 @@ public:
     };
 
     static constexpr int kModalHarmonics = 48;
-    static constexpr int kSpecOrder      = 8;
-    static constexpr int kSpecSize       = 1 << kSpecOrder; // 256 muestras / 127 armonicos (mip 3)
-    static constexpr int kSpecHarmonics  = (kSpecSize / 2) - 1;
 
     WTOscillator() = default;
     ~WTOscillator() = default;
@@ -165,9 +162,9 @@ private:
     inline float readSampleLinear(const float* data, float phase01) const noexcept;
     inline float readDryMixFast(float phase01) const noexcept;
     inline float readDryMixLinear(float phase01) const noexcept;
-    inline float readSpecCycleFast(float phase01) const noexcept;
 
     void refreshFramePointers() noexcept;
+    void refreshHarmonicKeyState() noexcept;
     void refreshOctavePointers() noexcept;
     void refreshStackHarmonicState() noexcept;
     void refreshComb3xCalibration() noexcept;
@@ -176,8 +173,6 @@ private:
     void updateModalSpectrum() noexcept;
     void updateModalIncrements() noexcept;
     float processModalSample() noexcept;
-
-    void rebuildHarmonicKeyCycle() noexcept;
 
     inline float evalComb3x(float phase01, bool hq) const noexcept;
 
@@ -222,16 +217,26 @@ private:
     float lastFftFrac = -1.0f;
     bool lastFftSpectral = false;
 
-    // Ciclo espectral de fase bloqueada (Harmonic Key)
-    std::array<float, kSpecSize> specCycle {};
-    bool specDirty = true;
-    const WavetableData* lastSpecWt = nullptr;
-    int lastSpecF0 = -1;
-    int lastSpecF1 = -1;
-    float lastSpecFrac = -1.0f;
-    float lastSpecWarpAmt = -1.0f;
-    float lastSpecInc = -1.0f;
-    bool lastSpecSpectral = false;
+    // Harmonic Key (escala armonica con la onda real y key tracking)
+    int hKeyH0 = 1;
+    int hKeyH1 = 2;
+    float hKeyW0 = 1.0f;
+    float hKeyW1 = 0.0f;
+    int hKeyMipA = 0;
+    int hKeyMipB = 0;
+    const float* hKeyPtr0A = nullptr;
+    const float* hKeyPtr1A = nullptr;
+    const float* hKeyPtr0B = nullptr;
+    const float* hKeyPtr1B = nullptr;
+    float hKeyNorm = 1.0f;
+    bool hKeyDirty = true;
+    const WavetableData* lastHKeyWt = nullptr;
+    int lastHKeyF0 = -1;
+    int lastHKeyF1 = -1;
+    float lastHKeyFrac = -1.0f;
+    float lastHKeyWarp = -1.0f;
+    float lastHKeyInc = -1.0f;
+    bool lastHKeySpectral = false;
 
     // Stack Octave+
     int octMip = 0;
