@@ -38,6 +38,9 @@ public:
     };
 
     static constexpr int kModalHarmonics = 48;
+    static constexpr int kHarmOrder      = 8;
+    static constexpr int kHarmSize       = 1 << kHarmOrder; // 256 muestras / 127 armonicos (mip 3)
+    static constexpr int kHarmMaxBins    = (kHarmSize / 2) - 1;
 
     WTOscillator() = default;
     ~WTOscillator() = default;
@@ -162,10 +165,13 @@ private:
     inline float readSampleLinear(const float* data, float phase01) const noexcept;
     inline float readDryMixFast(float phase01) const noexcept;
     inline float readDryMixLinear(float phase01) const noexcept;
+    inline float readHarmCycleFast(const std::array<float, kHarmSize>& cycle, float phase01) const noexcept;
 
     void refreshFramePointers() noexcept;
-    void refreshHarmonicKeyState() noexcept;
     void refreshOctavePointers() noexcept;
+    void refreshHarmonicCycles(int multA, int multB) noexcept;
+    void buildSingleHarmonicCycle(int harmMult, std::array<float, kHarmSize>& dstCycle) noexcept;
+    void refreshHarmonicKeyState() noexcept;
     void refreshStackHarmonicState() noexcept;
     void refreshComb3xCalibration() noexcept;
 
@@ -217,54 +223,39 @@ private:
     float lastFftFrac = -1.0f;
     bool lastFftSpectral = false;
 
-    // Harmonic Key (escala armonica con la onda real y key tracking)
+    // Ciclos armonicos band-limited exactos sub-Nyquist (compartidos por Harmonic Key y Stack Harmonic+)
+    std::array<float, kHarmSize> harmCycleA {};
+    std::array<float, kHarmSize> harmCycleB {};
+    bool harmCycleDirty = true;
+    const WavetableData* lastHarmCycleWt = nullptr;
+    int lastHarmCycleF0 = -1;
+    int lastHarmCycleF1 = -1;
+    float lastHarmCycleFrac = -1.0f;
+    float lastHarmCycleInc = -1.0f;
+    bool lastHarmCycleSpectral = false;
+    int cachedMultA = -1;
+    int cachedMultB = -1;
+
+    // Parametros activos de Harmonic Key
     int hKeyH0 = 1;
     int hKeyH1 = 2;
     float hKeyW0 = 1.0f;
     float hKeyW1 = 0.0f;
-    int hKeyMipA = 0;
-    int hKeyMipB = 0;
-    const float* hKeyPtr0A = nullptr;
-    const float* hKeyPtr1A = nullptr;
-    const float* hKeyPtr0B = nullptr;
-    const float* hKeyPtr1B = nullptr;
-    float hKeyNorm = 1.0f;
     bool hKeyDirty = true;
-    const WavetableData* lastHKeyWt = nullptr;
-    int lastHKeyF0 = -1;
-    int lastHKeyF1 = -1;
-    float lastHKeyFrac = -1.0f;
-    float lastHKeyWarp = -1.0f;
-    float lastHKeyInc = -1.0f;
-    bool lastHKeySpectral = false;
 
     // Stack Octave+
     int octMip = 0;
     const float* octPtr0 = nullptr;
     const float* octPtr1 = nullptr;
 
-    // Stack Harmonic+
+    // Parametros activos de Stack Harmonic+
     int harmH0 = 2;
     int harmH1 = 3;
     float harmW0 = 1.0f;
     float harmW1 = 0.0f;
-    int harmMipA = 0;
-    int harmMipB = 0;
-    const float* harmPtr0A = nullptr;
-    const float* harmPtr1A = nullptr;
-    const float* harmPtr0B = nullptr;
-    const float* harmPtr1B = nullptr;
-    float harmNorm = 1.0f;
-    float stackTotalNorm = 1.0f;
     float stackFadeIn = 0.0f;
+    float stackMixScale = 1.0f;
     bool stackDirty = true;
-    const WavetableData* lastStackWt = nullptr;
-    int lastStackF0 = -1;
-    int lastStackF1 = -1;
-    float lastStackFrac = -1.0f;
-    float lastStackWarp = -1.0f;
-    float lastStackInc = -1.0f;
-    bool lastStackSpectral = false;
 
     // Comb 3x
     float combT1 = 0.012f;
