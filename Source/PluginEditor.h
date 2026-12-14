@@ -10,6 +10,7 @@
 #include "FM/FMDisplayComponents.h"
 #include "EffectsPage.h"
 #include "SpectralDisplay.h"
+#include "SpectralBigEditor.h"
 
 class MiSinteEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
@@ -48,7 +49,6 @@ private:
         juce::ToggleButton retrig, poly;
         juce::TextButton loadBtn;
         Knob rate, amt, fade, phase;
-        // Selector de modo del knob AMOUNT: bipolar (-100..+100) o unipolar (0..100)
         FlatPillButton amtModeBtn { "±", juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> destA;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> syncA, retrigA, polyA, amtModeA;
@@ -63,6 +63,9 @@ private:
 
     void setupLfo (LfoUI& u, int index);
     void applyLfoAmtMode (LfoUI& u, int index);
+    void openSpectralEditor();
+    void closeSpectralEditor();
+    void chooseSpectralFile();
     void chooseLfoWave (int index);
     void loadLfoWaveFile (int index, const juce::File& file);
     void loadWavetableFile (int layer, const juce::File& file);
@@ -189,12 +192,20 @@ private:
 
     // --- Controles del oscilador ESPECTRAL ---
     SpectralDisplay spDisplay;
+    SpectralBigEditor spBig;
     FlatPillButton spABtn   { "A",   juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
     FlatPillButton spBBtn   { "B",   juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
     FlatPillButton spRndBtn { "RND", juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
-    juce::ComboBox spPresetBox;
+    FlatPillButton spAudioBtn { "AUDIO", juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
+    FlatPillButton spLoopBtn  { "LOOP",  juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
+    FlatPillButton spExpandBtn { "EXPAND", juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
+    juce::TextButton spLoadBtn;
+    juce::ComboBox spPresetBox, spModeBox, spFTypeBox;
     Knob spMorph, spTilt, spFormPos, spFormAmt, spComb, spBlur, spShift, spPhase;
+    Knob spRPos, spRSpeed, spRCoh, spRTilt, spRBlur, spRShift, spFCut, spFWid, spGain, spStereo, spScan;
     int spEditSlot = 0;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> spAudioA, spLoopA;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> spModeA, spFTypeA;
 
     // --- Pagina OSC comun ---
     WaveformDisplay waveDisplay;
