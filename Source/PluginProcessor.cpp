@@ -95,6 +95,12 @@ MiSinteProcessor::MiSinteProcessor()
                 u.sp.bind (apvts, p);
                 u.spStore = &spectra[(size_t) layer];
             }
+            else if (osc == diffrakt::OscFRK)
+            {
+                u.frk.bind (apvts, p);
+                u.frkSnapshot = frakmentsStores[(size_t) layer].getSnapshot();
+                u.dispFrk     = &frakmentsStores[(size_t) layer].display;
+            }
 
             u.dispFilter = &filterDisplays[(size_t) layer][(size_t) osc];
         }
@@ -185,6 +191,19 @@ MiSinteProcessor::MiSinteProcessor()
 
     for (int i = 0; i < kNumVoices; ++i)
         synth.addVoice (new SynthVoice (vp));
+
+    for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+    {
+        frakmentsStores[(size_t) layer].onSnapshotReady = [this, layer] (std::shared_ptr<const frakments::Snapshot> snap)
+        {
+            const juce::ScopedLock sl (getCallbackLock());
+            for (int i = 0; i < synth.getNumVoices(); ++i)
+            {
+                if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
+                    voice->setFrakmentsSnapshot (layer, snap);
+            }
+        };
+    }
 
     synth.addSound (new SynthSound());
     undoManager.clearUndoHistory();
@@ -298,6 +317,12 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             ++activeAfter;
     for (auto& d : wtDisplays)
         d.activeVoices.store (activeAfter, std::memory_order_relaxed);
+    for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+    {
+        frakmentsStores[(size_t) layer].display.activeVoices.store (activeAfter, std::memory_order_relaxed);
+        if (activeAfter == 0)
+            frakmentsStores[(size_t) layer].display.playhead01.store (-1.0f, std::memory_order_relaxed);
+    }
 
     effectChain.process (buffer, static_cast<double> (currentBpm));
 
@@ -347,6 +372,13 @@ void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData) {
             const std::vector<resynth::EditOp> applied (ops.begin(), ops.begin() + (long) std::min (ops.size(), spectralOpsApplied[(size_t) layer]));
             state.setProperty ("spectralEdits" + juce::String (layer), juce::String (resynth::serialise (applied)), nullptr);
         }
+    }
+
+    // Estado de FRAKMENTS (sample y nodos en la linea temporal por capa)
+    for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+    {
+        state.setProperty ("frakmentsPath" + juce::String (layer),  frakmentsStores[(size_t) layer].getSamplePath(), nullptr);
+        state.setProperty ("frakmentsNodes" + juce::String (layer), frakmentsStores[(size_t) layer].serialiseNodes(), nullptr);
     }
 
     std::unique_ptr<juce::XmlElement> xml (state.createXml());
@@ -432,6 +464,22 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
                     loadGranularFile (layer, f, false);
             }
         }
+
+        // Restaura el oscilador FRAKMENTS (sample + nodos en linea temporal)
+        for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+        {
+            frakmentsStores[(size_t) layer].resetToDefault();
+            const auto frkPath = restored.getProperty ("frakmentsPath" + juce::String (layer)).toString();
+            if (frkPath.isNotEmpty())
+            {
+                const juce::File f (frkPath);
+                if (f.existsAsFile())
+                    loadFrakmentsFile (layer, f, false);
+            }
+            const auto frkNodes = restored.getProperty ("frakmentsNodes" + juce::String (layer)).toString();
+            if (frkNodes.isNotEmpty())
+                frakmentsStores[(size_t) layer].deserialiseNodes (frkNodes);
+        }
     }
 }
 
@@ -443,6 +491,9 @@ void MiSinteProcessor::initPatch()
         if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
             rp->setValueNotifyingHost (rp->getDefaultValue());
     }
+
+    for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+        frakmentsStores[(size_t) layer].resetToDefault();
 
     const juce::ScopedLock sl (getCallbackLock());
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
@@ -461,6 +512,7 @@ void MiSinteProcessor::initPatch()
             {
                 voice->setWavetable (layer, nullptr);
                 voice->setGranularData (layer, nullptr);
+                voice->setFrakmentsSnapshot (layer, frakmentsStores[(size_t) layer].getSnapshot());
             }
         }
     }
@@ -532,6 +584,32 @@ bool MiSinteProcessor::loadGranularFile (int layer, const juce::File& file, bool
     if (enableUnit)
     {
         const auto pId = diffrakt::unitPrefix (layer, diffrakt::OscGRA) + "on";
+        if (auto* p = apvts.getParameter (pId))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (1.0f);
+            p->endChangeGesture();
+        }
+    }
+    return true;
+}
+
+bool MiSinteProcessor::loadFrakmentsFile (int layer, const juce::File& file, bool enableUnit)
+{
+    if (layer < 0 || layer >= diffrakt::kNumLayers)
+        return false;
+
+    SamplerLoader loader;
+    auto loaded = loader.loadFromFile (file);
+    if (loaded == nullptr)
+        return false;
+
+    if (! frakmentsStores[(size_t) layer].loadFromSamplerData (*loaded, file.getFullPathName()))
+        return false;
+
+    if (enableUnit)
+    {
+        const auto pId = diffrakt::unitPrefix (layer, diffrakt::OscFRK) + "on";
         if (auto* p = apvts.getParameter (pId))
         {
             p->beginChangeGesture();
