@@ -1,5 +1,4 @@
 #include "PluginEditor.h"
-#include "Wavetable/WTParams.h"
 
 namespace
 {
@@ -96,7 +95,6 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
       fmAlgoPanel (p.apvts, [this] (int opIdx) { selectFmOperator (opIdx); }),
       fmOperatorsPanel (p.apvts, [this] (int opIdx) { selectFmOperator (opIdx); }),
       spDisplay (p.apvts),
-      spBig (p, [this] { return activeLayer; }, [this] { closeSpectralEditor(); }),
       waveDisplay (p.apvts,
                    [this] (int layer) -> const WtDisplayState& { return proc.getWtDisplay (layer); },
                    [this] (int layer) { return proc.getWavetable (layer); },
@@ -304,27 +302,13 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
 
     // --- Oscilador ESPECTRAL ---
     addToPage (0, spDisplay);
-    spDisplay.onAudioFile = [this] (const juce::File& f)
-    {
-        if (proc.loadSpectralFile (activeLayer, f))
-            spDisplay.setAnalysis (proc.getSpectralData (activeLayer));
-    };
     addToPage (0, spABtn);
     addToPage (0, spBBtn);
     addToPage (0, spRndBtn);
-    spAudioBtn.setClickingTogglesState (true);
-    // Si se activa AUDIO sin tener nada cargado, se abre directamente el selector de archivos
-    spAudioBtn.onClick = [this]
-    {
-        if (spAudioBtn.getToggleState() && ! proc.getSpectrumStore (activeLayer).hasAudio())
-            chooseSpectralFile();
-    };
-    addToPage (0, spAudioBtn);
     addToPage (0, spPresetBox);
 
     for (int i = 0; i < spectral::kNumPresets; ++i)
         spPresetBox.addItem (spectral::presetNames()[i], i + 1);
-    spPresetBox.addItem ("Load audio file...", 100);
     spPresetBox.setTextWhenNothingSelected ("PRESET");
 
     auto selectSpSlot = [this] (int slot)
@@ -341,12 +325,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     spPresetBox.onChange = [this]
     {
         const int id = spPresetBox.getSelectedId();
-        if (id == 100)
-        {
-            spPresetBox.setSelectedId (0, juce::dontSendNotification);
-            chooseSpectralFile();
-        }
-        else if (id > 0)
+        if (id > 0)
         {
             proc.getSpectrumStore (activeLayer).setPreset (spEditSlot, id - 1);
             spPresetBox.setSelectedId (0, juce::dontSendNotification);
@@ -359,31 +338,6 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
 
     const auto defSp = diffrakt::unitPrefix (0, diffrakt::OscSP);
     const juce::Colour kSp = diffrakt::oscAccent (diffrakt::OscSP);
-    addToPage (0, spModeBox);
-    addToPage (0, spFTypeBox);
-    addToPage (0, spLoadBtn);
-    spLoadBtn.setButtonText ("LOAD");
-    addToPage (0, spLoopBtn);
-    addToPage (0, spExpandBtn);
-    spLoopBtn.setClickingTogglesState (true);
-    spExpandBtn.onClick = [this] { openSpectralEditor(); };
-    spDisplay.onExpand  = [this] { openSpectralEditor(); };
-    addChildComponent (spBig);
-    fillCombo (proc.apvts, spModeBox,  defSp + "sp_mode");
-    fillCombo (proc.apvts, spFTypeBox, defSp + "sp_ftype");
-    spModeBox.onChange = [this] { updateOscVisibility(); };
-    spLoadBtn.onClick  = [this] { chooseSpectralFile(); };
-    setupKnob (spRPos,   "POSITION",  defSp + "sp_rpos",   KnobFormat::Percent, kSp);
-    setupKnob (spRSpeed, "SPEED",     defSp + "sp_rspeed", KnobFormat::Bipolar, kSp);
-    setupKnob (spRCoh,   "COHERENCE", defSp + "sp_rcoh",   KnobFormat::Percent, kSp);
-    setupKnob (spRTilt,  "TILT",      defSp + "sp_rtilt",  KnobFormat::Bipolar, kSp);
-    setupKnob (spRBlur,  "BLUR",      defSp + "sp_rblur",  KnobFormat::Percent, kSp);
-    setupKnob (spRShift, "SHIFT",     defSp + "sp_rshift", KnobFormat::Bipolar, kSp);
-    setupKnob (spFCut,   "CUTOFF",    defSp + "sp_fcut",   KnobFormat::Percent, kSp);
-    setupKnob (spFWid,   "F.WIDTH",   defSp + "sp_fwid",   KnobFormat::Percent, kSp);
-    setupKnob (spGain,   "GAIN",      defSp + "sp_rgain",  KnobFormat::Decibels, kSp);
-    setupKnob (spStereo, "STEREO",    defSp + "sp_width",  KnobFormat::Percent, kSp);
-    setupKnob (spScan,    "SCAN",    defSp + "sp_scan",  KnobFormat::Percent, kSp);
     setupKnob (spMorph,   "MORPH",   defSp + "sp_morph", KnobFormat::Percent, kSp);
     setupKnob (spTilt,    "TILT",    defSp + "sp_tilt",  KnobFormat::Bipolar, kSp);
     setupKnob (spFormPos, "FORMANT", defSp + "sp_fpos",  KnobFormat::Percent, kSp);
@@ -406,6 +360,53 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     oscVolSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     oscVolSlider.setColour (juce::Slider::trackColourId, kOrange);
     addToPage (0, oscVolSlider);
+
+    oscPanLabel.setText ("PAN", juce::dontSendNotification);
+    oscPanLabel.setJustificationType (juce::Justification::centredLeft);
+    oscPanLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.75f));
+    oscPanLabel.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+    addToPage (0, oscPanLabel);
+
+    oscPanSlider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
+    oscPanSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 30, 16);
+    oscPanSlider.setColour (juce::Slider::rotarySliderFillColourId, kOrange);
+    oscPanSlider.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff23293a));
+    oscPanSlider.setColour (juce::Slider::thumbColourId, kOrange.brighter (0.5f));
+    oscPanSlider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+    oscPanSlider.setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
+    oscPanSlider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white.withAlpha (0.85f));
+    oscPanSlider.setDoubleClickReturnValue (true, 0.0);
+    oscPanSlider.getProperties().set ("bipolarArc", true);
+    oscPanSlider.textFromValueFunction = [] (double val)
+    {
+        const int pct = juce::roundToInt (val * 100.0);
+        if (pct == 0)
+            return juce::String ("C");
+        return (pct < 0) ? (juce::String (-pct) + "L") : (juce::String (pct) + "R");
+    };
+    oscPanSlider.valueFromTextFunction = [] (const juce::String& str)
+    {
+        auto t = str.trim().toUpperCase();
+        if (t == "C" || t == "CENTER" || t == "0")
+            return 0.0;
+
+        double sign = 1.0;
+        if (t.endsWithChar ('L') || t.startsWithChar ('L'))
+        {
+            sign = -1.0;
+            t = t.removeCharacters ("L");
+        }
+        else if (t.endsWithChar ('R') || t.startsWithChar ('R'))
+        {
+            sign = 1.0;
+            t = t.removeCharacters ("R");
+        }
+
+        const double v = t.getDoubleValue();
+        const double signedVal = (v < 0.0) ? v : sign * v;
+        return juce::jlimit (-1.0, 1.0, signedVal / 100.0);
+    };
+    addToPage (0, oscPanSlider);
 
     syncBtn.setClickingTogglesState (true);
     resetBtn.setClickingTogglesState (true);
@@ -639,10 +640,14 @@ void MiSinteEditor::rebindActiveUnit()
             proc.apvts, diffrakt::unitPrefix (activeLayer, k) + "on", oscLedBtn[k]);
     }
 
-    // Volumen independiente (oscilador activo, Noise o Sampler)
+    // Volumen y Panorama independientes (oscilador activo, Noise o Sampler)
     oscVolAttach.reset();
     oscVolAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
         proc.apvts, p + "vol", oscVolSlider);
+
+    oscPanAttach.reset();
+    oscPanAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+        proc.apvts, p + "pan", oscPanSlider);
 
     // Filtro, Amp Env y Filter Env propios del motor activo (incluidos Noise y Sampler)
     filterAttach.reset();
@@ -691,7 +696,7 @@ void MiSinteEditor::rebindActiveUnit()
         rebindKnob (fine,   p + "fine");
     }
 
-    // Controles exclusivos de los 8 osciladores (VA/WT/FM/GRA)
+    // Controles exclusivos de los 8 osciladores (VA/WT/FM/GRA/SP)
     syncA.reset();
     resetA.reset();
     wtOneShotAttach.reset();
@@ -704,10 +709,6 @@ void MiSinteEditor::rebindActiveUnit()
     granKeyA.reset();
     granModeA.reset();
     granLinkA.reset();
-    spAudioA.reset();
-    spModeA.reset();
-    spFTypeA.reset();
-    spLoopA.reset();
 
     if (! isNs)
     {
@@ -739,9 +740,7 @@ void MiSinteEditor::rebindActiveUnit()
         }
         else if (unitOsc == diffrakt::OscSP)
         {
-            rebindKnob (spScan,    p + "sp_scan");
             rebindKnob (spMorph,   p + "sp_morph");
-            spAudioA = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, p + "sp_audio", spAudioBtn);
             rebindKnob (spTilt,    p + "sp_tilt");
             rebindKnob (spFormPos, p + "sp_fpos");
             rebindKnob (spFormAmt, p + "sp_famt");
@@ -751,21 +750,6 @@ void MiSinteEditor::rebindActiveUnit()
             rebindKnob (spPhase,   p + "sp_phase");
             spDisplay.setUnit (&proc.getSpectrumStore (activeLayer), p);
             spDisplay.setEditSlot (spEditSlot);
-
-            rebindKnob (spRPos,   p + "sp_rpos");
-            rebindKnob (spRSpeed, p + "sp_rspeed");
-            rebindKnob (spRCoh,   p + "sp_rcoh");
-            rebindKnob (spRTilt,  p + "sp_rtilt");
-            rebindKnob (spRBlur,  p + "sp_rblur");
-            rebindKnob (spRShift, p + "sp_rshift");
-            rebindKnob (spFCut,   p + "sp_fcut");
-            rebindKnob (spFWid,   p + "sp_fwid");
-            rebindKnob (spGain,   p + "sp_rgain");
-            rebindKnob (spStereo, p + "sp_width");
-            spLoopA = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, p + "sp_loop", spLoopBtn);
-            spModeA  = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, p + "sp_mode",  spModeBox);
-            spFTypeA = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, p + "sp_ftype", spFTypeBox);
-            spDisplay.setAnalysis (proc.getSpectralData (activeLayer));
         }
         else if (unitOsc == diffrakt::OscFM)
         {
@@ -825,9 +809,10 @@ void MiSinteEditor::rebindActiveUnit()
 
 void MiSinteEditor::showWarpMenu()
 {
+    static const char* labels[] = { "OFF", "BEND+", "BEND-", "SYNC", "SQUZ" };
     juce::PopupMenu menu;
-    for (const auto& spec : wavetable::getWarpModeSpecs())
-        menu.addItem (spec.mode + 1, spec.menuLabel, true, cachedWtWarp == spec.mode);
+    for (int i = 0; i < 5; ++i)
+        menu.addItem (i + 1, labels[i], true, cachedWtWarp == i);
 
     juce::Component::SafePointer<MiSinteEditor> safe (this);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&wtWarpModeBtn),
@@ -986,43 +971,6 @@ void MiSinteEditor::chooseGranularFile()
     });
 }
 
-void MiSinteEditor::openSpectralEditor()
-{
-    spBig.setBounds (getLocalBounds());
-    spBig.refresh();
-    spBig.setVisible (true);
-    spBig.toFront (true);
-    spBig.grabKeyboardFocus();
-}
-
-void MiSinteEditor::closeSpectralEditor()
-{
-    spBig.setVisible (false);
-    spDisplay.setAnalysis (proc.getSpectralData (activeLayer));
-}
-
-void MiSinteEditor::chooseSpectralFile()
-{
-    chooser = std::make_unique<juce::FileChooser> (
-        "Choose an audio file to analyse for the spectral oscillator",
-        juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.mp3");
-
-    juce::Component::SafePointer<MiSinteEditor> safe (this);
-    const int layer = activeLayer;
-
-    chooser->launchAsync (juce::FileBrowserComponent::openMode
-                              | juce::FileBrowserComponent::canSelectFiles,
-                          [safe, layer] (const juce::FileChooser& fc)
-    {
-        if (safe == nullptr)
-            return;
-
-        const auto file = fc.getResult();
-        if (file.existsAsFile() && safe->proc.loadSpectralFile (layer, file))
-            safe->spDisplay.setAnalysis (safe->proc.getSpectralData (layer));
-    });
-}
-
 void MiSinteEditor::timerCallback()
 {
     const int w    = (waveRaw != nullptr)        ? (int) waveRaw->load() : 0;
@@ -1030,7 +978,7 @@ void MiSinteEditor::timerCallback()
     const int m    = (modeRaw != nullptr)        ? (int) modeRaw->load() : 0;
     const bool uo  = (unitOnRaw != nullptr)      && (unitOnRaw->load (std::memory_order_relaxed) > 0.5f);
     const int mm   = (wtMorphRaw != nullptr)     ? (int) wtMorphRaw->load() : 0;
-    const int wm   = (wtWarpRaw != nullptr)      ? juce::roundToInt (wtWarpRaw->load()) : 0;
+    const int wm   = (wtWarpRaw != nullptr)      ? (int) wtWarpRaw->load() : 0;
     const int nt   = (noiseTypeRaw != nullptr)   ? (int) noiseTypeRaw->load() : 0;
     const bool no  = (noiseOnRaw != nullptr)     && (noiseOnRaw->load (std::memory_order_relaxed) > 0.5f);
     const bool so  = (smpOnRaw != nullptr)       && (smpOnRaw->load (std::memory_order_relaxed) > 0.5f);
@@ -1148,7 +1096,8 @@ void MiSinteEditor::applyEnabledStates()
     setKnobEnabled (smpFormants, cachedSmpWarp && cachedSmpWarpMode == 2);
     updateSamplerWarpInfo();
 
-    wtWarpModeBtn.setButtonText (wavetable::getWarpModeSpec (cachedWtWarp).shortLabel);
+    static const char* warpShort[] = { "OFF", "BEND+", "BEND-", "SYNC", "SQUZ" };
+    wtWarpModeBtn.setButtonText (warpShort[juce::jlimit (0, 4, cachedWtWarp)]);
     wtWarpModeBtn.setToggleState (cachedWtWarp != 0, juce::dontSendNotification);
     wtMorphBtn.setToggleState (cachedWtMorph == 1, juce::dontSendNotification);
 
@@ -1181,50 +1130,44 @@ void MiSinteEditor::updateOscVisibility()
     oscVolSlider.setColour (juce::Slider::trackColourId, accent);
     oscVolSlider.setAlpha (cachedUnitOn ? 1.0f : 0.45f);
     oscVolLabel.setAlpha (cachedUnitOn ? 0.85f : 0.45f);
+    oscVolLabel.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
+
+    oscPanSlider.setColour (juce::Slider::rotarySliderFillColourId, accent);
+    oscPanSlider.setColour (juce::Slider::thumbColourId, accent.brighter (0.5f));
+    oscPanSlider.setAlpha (cachedUnitOn ? 1.0f : 0.45f);
+    oscPanLabel.setAlpha (cachedUnitOn ? 0.85f : 0.45f);
+    oscPanLabel.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
+    oscPanSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, S (30), S (16));
+
     const bool isSp = (activeOscTab == diffrakt::OscSP);
     const bool showVol = onOsc && (isVa || isWt || isFm || isGra || isSp || isNoise || isSampler);
     oscVolLabel.setVisible (showVol);
     oscVolSlider.setVisible (showVol);
+    oscPanLabel.setVisible (showVol);
+    oscPanSlider.setVisible (showVol);
 
+    int volLabelY = 221;
     if (isNoise)
-    {
-        oscVolLabel.setBounds  (S (22), S (198), S (30),  S (16));
-        oscVolSlider.setBounds (S (54), S (197), S (262), S (18));
-    }
+        volLabelY = 198;
     else if (isSampler || isFm || isGra || isSp)
-    {
-        oscVolLabel.setBounds  (S (22), S (344), S (30),  S (16));
-        oscVolSlider.setBounds (S (54), S (343), S (262), S (18));
-    }
-    else
-    {
-        oscVolLabel.setBounds  (S (22), S (221), S (30),  S (16));
-        oscVolSlider.setBounds (S (54), S (220), S (262), S (18));
-    }
+        volLabelY = 345;
+
+    oscVolLabel.setBounds  (S (22),  S (volLabelY),     S (28),  S (16));
+    oscVolSlider.setBounds (S (52),  S (volLabelY - 1), S (172), S (18));
+    oscPanLabel.setBounds  (S (230), S (volLabelY),     S (26),  S (16));
+    oscPanSlider.setBounds (S (256), S (volLabelY - 5), S (60),  S (26));
 
     // Visores
     waveDisplay.setVisible (onOsc && ! isNs && ! isFm && ! isGra && ! isSp);
 
     // Controles del oscilador espectral
-    const bool spRes = isSp && spModeBox.getSelectedItemIndex() == 1;
-    const bool spHar = isSp && ! spRes;
     spDisplay.setVisible   (onOsc && isSp);
-    spModeBox.setVisible   (onOsc && isSp);
-    spABtn.setVisible      (onOsc && spHar);
-    spBBtn.setVisible      (onOsc && spHar);
-    spRndBtn.setVisible    (onOsc && spHar);
-    spAudioBtn.setVisible  (onOsc && spHar);
-    spPresetBox.setVisible (onOsc && spHar);
-    spFTypeBox.setVisible  (onOsc && spRes);
-    spLoadBtn.setVisible   (onOsc && spRes);
-    spLoopBtn.setVisible   (onOsc && spRes);
-    spExpandBtn.setVisible (onOsc && spRes);
-    setKnobVisible (spStereo, onOsc && isSp);
-    setKnobVisible (spGain,   onOsc && spRes);
-    for (auto* k : { &spScan, &spMorph, &spTilt, &spFormPos, &spFormAmt, &spComb, &spBlur, &spShift, &spPhase })
-        setKnobVisible (*k, onOsc && spHar);
-    for (auto* k : { &spRPos, &spRSpeed, &spRCoh, &spRTilt, &spRBlur, &spRShift, &spFCut, &spFWid })
-        setKnobVisible (*k, onOsc && spRes);
+    spABtn.setVisible      (onOsc && isSp);
+    spBBtn.setVisible      (onOsc && isSp);
+    spRndBtn.setVisible    (onOsc && isSp);
+    spPresetBox.setVisible (onOsc && isSp);
+    for (auto* k : { &spMorph, &spTilt, &spFormPos, &spFormAmt, &spComb, &spBlur, &spShift, &spPhase })
+        setKnobVisible (*k, onOsc && isSp);
 
     // Controles Granular
     granDisplay.setVisible (onOsc && isGra);
@@ -1520,7 +1463,6 @@ void MiSinteEditor::applyLfoAmtMode (LfoUI& u, int index)
 
     if (uni)
     {
-        // Unipolar: 0..100, solo valores >= 0 del parametro (-1..1)
         s.getProperties().set ("bipolarArc", false);
         s.setDoubleClickReturnValue (true, 0.0);
         s.textFromValueFunction = [] (double val)
@@ -1539,7 +1481,6 @@ void MiSinteEditor::applyLfoAmtMode (LfoUI& u, int index)
     }
     else
     {
-        // Bipolar: -100..+100 (comportamiento original)
         s.getProperties().set ("bipolarArc", true);
         s.setDoubleClickReturnValue (true, 0.0);
         s.textFromValueFunction = [&sl = s] (double val)
@@ -1673,7 +1614,6 @@ void MiSinteEditor::setupLfo (LfoUI& u, int index)
         applyLfoAmtMode (lfoUI[index], index);
     };
 
-    // Si el usuario arrastra a negativo en modo unipolar, forzar >= 0
     u.amt.slider.onValueChange = [this, index] ()
     {
         auto& ui = lfoUI[index];
@@ -2112,36 +2052,18 @@ void MiSinteEditor::resized()
 
     // Oscilador espectral: editor de espectro a la izquierda, controles en el panel derecho
     spDisplay.setBounds    (S (20),  S (114), S (298), S (120));
-    spModeBox.setBounds    (S (24),  S (116), S (92),  S (17));
-    spFTypeBox.setBounds   (S (458), S (202), S (92),  S (20));
-    spLoadBtn.setBounds    (S (552), S (202), S (50),  S (20));
-    spLoopBtn.setBounds    (S (606), S (202), S (42),  S (20));
-    spExpandBtn.setBounds  (S (650), S (202), S (56),  S (20));
-    placeKnob (spGain,   546, 298, 66, 54, s);
-    placeKnob (spStereo, 614, 298, 66, 54, s);
-    spBig.setBounds (getLocalBounds());
-    placeKnob (spRPos,   342, 224, 66, 54, s);
-    placeKnob (spRSpeed, 410, 224, 66, 54, s);
-    placeKnob (spRCoh,   478, 224, 66, 54, s);
-    placeKnob (spRTilt,  546, 224, 66, 54, s);
-    placeKnob (spRBlur,  614, 224, 66, 54, s);
-    placeKnob (spRShift, 342, 298, 66, 54, s);
-    placeKnob (spFCut,   410, 298, 66, 54, s);
-    placeKnob (spFWid,   478, 298, 66, 54, s);
-    spABtn.setBounds       (S (458), S (202), S (26),  S (20));
-    spBBtn.setBounds       (S (488), S (202), S (26),  S (20));
-    spPresetBox.setBounds  (S (518), S (202), S (92),  S (20));
-    spRndBtn.setBounds     (S (614), S (202), S (36),  S (20));
-    spAudioBtn.setBounds   (S (654), S (202), S (50),  S (20));
-    placeKnob (spMorph,   342, 224, 66, 54, s);
-    placeKnob (spScan,    410, 224, 66, 54, s);
-    placeKnob (spTilt,    478, 224, 66, 54, s);
-    placeKnob (spFormPos, 546, 224, 66, 54, s);
-    placeKnob (spFormAmt, 614, 224, 66, 54, s);
-    placeKnob (spComb,    342, 298, 66, 54, s);
-    placeKnob (spBlur,    410, 298, 66, 54, s);
-    placeKnob (spShift,   478, 298, 66, 54, s);
-    placeKnob (spPhase,   546, 298, 66, 54, s);
+    spABtn.setBounds       (S (478), S (202), S (28),  S (20));
+    spBBtn.setBounds       (S (510), S (202), S (28),  S (20));
+    spPresetBox.setBounds  (S (544), S (202), S (106), S (20));
+    spRndBtn.setBounds     (S (654), S (202), S (46),  S (20));
+    placeKnob (spMorph,   346, 224, 82, 54, s);
+    placeKnob (spTilt,    434, 224, 82, 54, s);
+    placeKnob (spFormPos, 522, 224, 82, 54, s);
+    placeKnob (spFormAmt, 610, 224, 82, 54, s);
+    placeKnob (spComb,    346, 298, 82, 54, s);
+    placeKnob (spBlur,    434, 298, 82, 54, s);
+    placeKnob (spShift,   522, 298, 82, 54, s);
+    placeKnob (spPhase,   610, 298, 82, 54, s);
 
     waveDisplay.setBounds (S (22), S (116), S (294), S (86));
     oscVolLabel.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
@@ -2178,8 +2100,8 @@ void MiSinteEditor::resized()
 
     filterBox.setBounds     (S (784), S (88),  S (126), S (22));
     filterDisplay.setBounds (S (728), S (116), S (248), S (86));
-    // FILTER: disposición y proporciones tomadas de FILTER Definitivo.
-    // Los valores numéricos se muestran debajo de cada knob, como en la referencia.
+    // FILTER: disposicion y proporciones tomadas de FILTER Definitivo.
+    // Los valores numericos se muestran debajo de cada knob, como en la referencia.
     auto placeFilterKnob = [&] (Knob& k, int x, int labelY, int w, int dialH)
     {
         scaleLabel (k.label, s);
@@ -2189,11 +2111,11 @@ void MiSinteEditor::resized()
         k.slider.setBounds (S (x), S (labelY + 18), S (w), S (dialH));
     };
 
-    // Fila superior: KEY TRACK y DRIVE, simétricos y centrados.
+    // Fila superior: KEY TRACK y DRIVE, simetricos y centrados.
     placeFilterKnob (keyTrack,    776, 204, 76, 62);
     placeFilterKnob (filterDrive, 852, 204, 76, 62);
 
-    // Fila inferior: CUTOFF, RESO y ENV AMT, con knobs de mayor tamaño.
+    // Fila inferior: CUTOFF, RESO y ENV AMT, con knobs de mayor tamano.
     // Se baja ligeramente para dejar espacio a los valores de la fila superior.
     placeFilterKnob (cutoff, 716, 286, 88, 76);
     placeFilterKnob (reso,   808, 286, 88, 76);
