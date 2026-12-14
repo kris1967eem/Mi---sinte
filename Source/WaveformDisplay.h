@@ -461,22 +461,14 @@ private:
                 {
                     const float phase0 = (float) column / (float) kColumns;
                     const float base = sampleFrameAt (phase0);
-                    const float u = warpAmount * 6.0f;
-                    const int h0 = std::min (2 + static_cast<int> (u), 8);
-                    const int h1 = std::min (h0 + 1, 8);
-                    const float t = u - std::floor (u);
-                    const float smoothT = t * t * (3.0f - 2.0f * t);
-
-                    float sh = sampleFrameAt (phase0 * static_cast<float> (h0));
-                    if (h1 != h0 && smoothT > 0.001f)
-                    {
-                        const float sh1 = sampleFrameAt (phase0 * static_cast<float> (h1));
-                        sh += (sh1 - sh) * smoothT;
-                    }
-                    const float mixIn = std::clamp (warpAmount * 8.0f, 0.0f, 1.0f);
-                    sample = base * (1.0f - 0.30f * mixIn) + sh * (0.62f * mixIn);
+                    const int harm = wavetable::WTOscillator::stackHarmonicForAmount (warpAmount);
+                    const float sh = sampleFrameAt (phase0 * static_cast<float> (harm));
+                    const float mixIn = std::clamp (warpAmount / 0.08f, 0.0f, 1.0f);
+                    const float baseGain = 1.0f - (1.0f - 0.76f) * mixIn;
+                    const float harmGain = 0.76f * mixIn;
+                    sample = base * baseGain + sh * harmGain;
                 }
-                else if (warpMode == wavetable::WTOscillator::WarpSpirit && warpAmount > 0.001f)
+                else if (warpMode == wavetable::WTOscillator::WarpNoise && warpAmount > 0.001f)
                 {
                     const float phase0 = (float) column / (float) kColumns;
                     uint32_t h = static_cast<uint32_t> (row * 73856093 ^ column * 19349663 ^ 0x9E3779B9u);
