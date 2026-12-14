@@ -11,6 +11,8 @@
 #include "EffectsPage.h"
 #include "SpectralDisplay.h"
 #include "SpectralBigView.h"
+#include "FrakmentsDisplay.h"
+#include "FrakmentsBigView.h"
 
 class MiSinteEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
@@ -57,6 +59,10 @@ private:
     void addToPage (int page, juce::Component& c);
     void setupKnob (Knob& k, const juce::String& text, const juce::String& paramID,
                     KnobFormat format, juce::Colour accent = juce::Colour (0xffe9b44c), int page = 0);
+    void setupFrkNodeKnob (Knob& k, const juce::String& text, double minV, double maxV, double defV,
+                           bool bipolar, bool isPitch, juce::Colour accent);
+    void syncFrkNodeKnobs();
+    void pushFrkNodeKnobs();
     void rebindKnob (Knob& k, const juce::String& paramID);
     void applyKnobFormat (Knob& k);
 
@@ -70,6 +76,9 @@ private:
     void chooseSpectralFile();
     void openSpectralEditor();
     void closeSpectralEditor();
+    void chooseFrakmentsFile();
+    void openFrakmentsEditor();
+    void closeFrakmentsEditor();
     void setGranularParam (const juce::String& idSuffix, float value);
     void applyGranularNatural();
     void updateGranularInfo();
@@ -130,6 +139,7 @@ private:
         RoundLedButton ("", juce::Colour (0xfff5842a)),
         RoundLedButton ("", juce::Colour (0xfff5842a)),
         RoundLedButton ("", juce::Colour (0xfff5842a)),
+        RoundLedButton ("", juce::Colour (0xfff5842a)),
         RoundLedButton ("", juce::Colour (0xfff5842a))
     };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> oscOnAttach[diffrakt::kNumOscKinds];
@@ -139,6 +149,7 @@ private:
     FlatPillButton oscFmBtn  { "FM",  juce::Colour (0xff8be04e), juce::Colour (0xff0d1808) };
     FlatPillButton oscGraBtn { "GRA", juce::Colour (0xffe85ca8), juce::Colour (0xff1c0c14) };
     FlatPillButton oscSpBtn  { "SP",  juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
+    FlatPillButton oscFrkBtn { "FRK", juce::Colour (0xff2ee6a6), juce::Colour (0xff081814) };
     FlatPillButton oscNsBtn  { "N/S", juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
 
     // --- Sub-conmutador NOISE / SAMPLER dentro de N/S ---
@@ -207,6 +218,18 @@ private:
     Knob spRPos, spRSpeed, spRCoh, spRTilt, spRBlur, spRShift, spFCut, spFWid;
     Knob spScan, spMorph, spTilt, spFormPos, spFormAmt, spComb, spBlur, spShift, spPhase;
     int spEditSlot = 0;
+
+    // --- Controles del oscilador FRAKMENTS ---
+    FrakmentsDisplay frkDisplay;
+    FrakmentsBigView frkBig;
+    FlatPillButton frkLoadBtn   { "LOAD",   juce::Colour (0xff2ee6a6), juce::Colour (0xff081814) };
+    FlatPillButton frkAutoBtn   { "AUTO 4", juce::Colour (0xff2ee6a6), juce::Colour (0xff081814) };
+    FlatPillButton frkRndBtn    { "RND",    juce::Colour (0xff2ee6a6), juce::Colour (0xff081814) };
+    FlatPillButton frkExpandBtn { "EXPAND", juce::Colour (0xff2ee6a6), juce::Colour (0xff081814) };
+    juce::Label frkGrainLabel;
+    Knob frkPos, frkEnvScan, frkEnvTime, frkStereo;
+    Knob frkNodeLevel, frkNodePitch, frkNodeStraight, frkNodeDetail, frkNodeNoise, frkNodeOrganic;
+    bool frkSyncingKnobs = false;
 
     // --- Pagina OSC comun ---
     WaveformDisplay waveDisplay;
