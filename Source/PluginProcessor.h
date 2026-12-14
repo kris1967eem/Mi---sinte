@@ -174,6 +174,7 @@ private:
     void publishSpectral (int layer, std::shared_ptr<const resynth::Analysis> data);
 
     std::array<frakments::FrakmentsStore, diffrakt::kNumLayers> frakmentsStores;
+    frakments::FrakmentsPreviewPlayer frkPreview;
 
     NoiseEngine noiseEngine;
     NoiseParams noiseParams;
