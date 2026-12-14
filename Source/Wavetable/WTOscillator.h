@@ -16,25 +16,25 @@ class WTOscillator
 public:
     enum WarpMode
     {
-        WarpOff             = 0,
-        WarpBendPlus        = 1,
-        WarpBendMinus       = 2,
-        WarpSync            = 3,
-        WarpSqueeze         = 4,
-        WarpInharmonic      = 5,
-        WarpFreqShift       = 6,
-        WarpFold            = 7,
-        WarpMirror          = 8,
-        WarpPhasePM         = 9,
-        WarpVocal           = 10,
-        WarpFormant         = WarpVocal, // Alias de compatibilidad
-        WarpHarmonicKey     = 11,
-        WarpStackOctavePlus = 12,
+        WarpOff               = 0,
+        WarpBendPlus          = 1,
+        WarpBendMinus         = 2,
+        WarpSync              = 3,
+        WarpSqueeze           = 4,
+        WarpInharmonic        = 5,
+        WarpFreqShift         = 6,
+        WarpFold              = 7,
+        WarpMirror            = 8,
+        WarpPhasePM           = 9,
+        WarpVocal             = 10,
+        WarpFormant           = WarpVocal, // Alias de compatibilidad
+        WarpHarmonicKey       = 11,
+        WarpStackOctavePlus   = 12,
         WarpStackHarmonicPlus = 13,
-        WarpComb3x          = 14,
-        WarpNoise           = 15,
-        WarpSpirit          = WarpNoise, // Alias de compatibilidad
-        kNumWarpModes       = 16
+        WarpComb3x            = 14,
+        WarpNoise             = 15,
+        WarpSpirit            = WarpNoise, // Alias de compatibilidad
+        kNumWarpModes         = 16
     };
 
     static constexpr int kModalHarmonics = 48;
@@ -183,8 +183,7 @@ private:
     float processModalSample() noexcept;
 
     void updateHarmonicCycles() noexcept;
-    float processHarmonicKeySample() noexcept;
-    float processStackHarmonicSample() noexcept;
+    float processHarmonicSample() noexcept;
 
     void updateCombStats() noexcept;
     float processComb3xSample() noexcept;
@@ -233,7 +232,6 @@ private:
     bool lastFftSpectral = false;
 
     // Cache band-limited para Harmonic Key (11) y Stack Harmonic+ (13)
-    std::array<float, kHarmSize> stackBaseCycle {};
     std::array<float, kHarmSize> harmCycle0 {};
     std::array<float, kHarmSize> harmCycle1 {};
     int harmH0 = 1;
@@ -241,8 +239,6 @@ private:
     float harmCos = 1.0f;
     float harmSin = 0.0f;
     float harmBlend = 0.0f;
-    float harmEffWeight = 0.0f;
-    float harmInvNorm = 1.0f;
     bool harmCacheDirty = true;
     const WavetableData* lastHarmWt = nullptr;
     int lastHarmMode = -1;
@@ -253,7 +249,6 @@ private:
     float lastHarmInc = -1.0f;
     int lastBuiltH0 = -1;
     int lastBuiltH1 = -1;
-    bool lastBuiltBase = false;
 
     // Cache de compensacion RMS para Comb 3x (14)
     float combG = 0.0f;
