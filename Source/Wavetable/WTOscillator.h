@@ -38,6 +38,9 @@ public:
     };
 
     static constexpr int kModalHarmonics = 48;
+    static constexpr int kSpecOrder      = 8;
+    static constexpr int kSpecSize       = 1 << kSpecOrder; // 256 muestras / 127 armonicos (mip 3)
+    static constexpr int kSpecHarmonics  = (kSpecSize / 2) - 1;
 
     WTOscillator() = default;
     ~WTOscillator() = default;
@@ -65,21 +68,14 @@ public:
     void resetPhase(float phase01 = 0.0f);
 
     static float computeFormantGain(float freqHz, float amt01) noexcept;
-    static float computeHarmonicKeyGain(int harmonicIndex, float fundHz, float amt01) noexcept;
-    static float computeComb3xGain(int harmonicIndex, float amt01) noexcept;
-
-    static inline int stackHarmonicForAmount(float amt01) noexcept
-    {
-        const float a = std::clamp(amt01, 0.0f, 1.0f);
-        if (a <= 0.08f)
-            return 2;
-        const float norm = (a - 0.08f) / 0.92f;
-        return std::clamp(2 + static_cast<int>(norm * 6.999f), 2, 8);
-    }
 
     static void renderModalPreview(const float* srcWave, int srcSamples,
                                    int mode, float amt,
                                    float* dstWave, int dstSamples) noexcept;
+
+    static void renderPreviewWave(const float* srcWave, int srcSamples,
+                                  int mode, float amt,
+                                  float* dstWave, int dstSamples) noexcept;
 
     static inline float warpPhase(float p, int mode, float amt, float pmFeedback = 0.0f) noexcept
     {
@@ -150,23 +146,40 @@ private:
         return ((c3 * t + c2) * t + c1) * t + c0;
     }
 
+    static inline float wrapPhase01(float p) noexcept
+    {
+        p -= std::floor(p);
+        if (p >= 1.0f) p -= 1.0f;
+        if (p < 0.0f)  p += 1.0f;
+        return p;
+    }
+
     inline bool isModalWarp() const noexcept
     {
         return warpMode == WarpInharmonic
             || warpMode == WarpFreqShift
-            || warpMode == WarpVocal
-            || warpMode == WarpHarmonicKey
-            || warpMode == WarpComb3x;
+            || warpMode == WarpVocal;
     }
 
     inline float readSampleFast(const float* data, float phase01) const noexcept;
+    inline float readSampleLinear(const float* data, float phase01) const noexcept;
+    inline float readDryMixFast(float phase01) const noexcept;
+    inline float readDryMixLinear(float phase01) const noexcept;
+    inline float readSpecCycleFast(float phase01) const noexcept;
+
     void refreshFramePointers() noexcept;
-    void refreshStackPointers() noexcept;
-    void updateMipLevels() noexcept;
+    void refreshOctavePointers() noexcept;
+    void refreshStackHarmonicState() noexcept;
+    void refreshComb3xCalibration() noexcept;
+
     void syncModalPhasesFromMaster() noexcept;
     void updateModalSpectrum() noexcept;
     void updateModalIncrements() noexcept;
     float processModalSample() noexcept;
+
+    void rebuildHarmonicKeyCycle() noexcept;
+
+    inline float evalComb3x(float phase01, bool hq) const noexcept;
 
     std::shared_ptr<const WavetableData> wavetable;
     double sr = 44100.0;
@@ -183,14 +196,6 @@ private:
     float warpAmount = 0.0f;
     bool highQuality = true;
     int currentMip = 0;
-    int stackMip0 = 0;
-    int stackMip1 = 0;
-
-    // Estado para transicion limpia en Stack Harmonic+
-    int stackActiveHarm = 2;
-    int stackPrevHarm = 2;
-    float stackHarmXf = 1.0f;
-    float stackHarmXfStep = 0.004f;
 
     // Estado cacheado a tasa de control para maxima velocidad en processSample()
     int cachedF0 = 0;
@@ -198,25 +203,12 @@ private:
     float cachedFrac = 0.0f;
     const float* ptr0 = nullptr;
     const float* ptr1 = nullptr;
-    const float* stackPtr0_A = nullptr;
-    const float* stackPtr1_A = nullptr;
-    const float* stackPtr0_B = nullptr;
-    const float* stackPtr1_B = nullptr;
 
     // Feedback para Phase PM
     float pmPrev0 = 0.0f;
     float pmPrev1 = 0.0f;
 
-    // Estado por voz para Noise / Spirit (FM con ruido suavizado)
-    uint32_t spiritRng = 0x9E3779B9u;
-    float spiritSlow = 0.0f;
-    float spiritFast = 0.0f;
-    float spiritSlowCoef = 0.006f;
-    float spiritFastCoef = 0.28f;
-    float spiritSlowGain = 1.0f;
-    float spiritFastGain = 1.0f;
-
-    // Estado del banco aditivo modal
+    // Banco aditivo modal (exclusivo para Inharmonic / Freq Shift / Vocal)
     std::array<float, kModalHarmonics> modalAmp {};
     std::array<float, kModalHarmonics> modalEffAmp {};
     std::array<uint32_t, kModalHarmonics> modalPhase {};
@@ -229,6 +221,65 @@ private:
     int lastFftF1 = -1;
     float lastFftFrac = -1.0f;
     bool lastFftSpectral = false;
+
+    // Ciclo espectral de fase bloqueada (Harmonic Key)
+    std::array<float, kSpecSize> specCycle {};
+    bool specDirty = true;
+    const WavetableData* lastSpecWt = nullptr;
+    int lastSpecF0 = -1;
+    int lastSpecF1 = -1;
+    float lastSpecFrac = -1.0f;
+    float lastSpecWarpAmt = -1.0f;
+    float lastSpecInc = -1.0f;
+    bool lastSpecSpectral = false;
+
+    // Stack Octave+
+    int octMip = 0;
+    const float* octPtr0 = nullptr;
+    const float* octPtr1 = nullptr;
+
+    // Stack Harmonic+
+    int harmH0 = 2;
+    int harmH1 = 3;
+    float harmW0 = 1.0f;
+    float harmW1 = 0.0f;
+    int harmMipA = 0;
+    int harmMipB = 0;
+    const float* harmPtr0A = nullptr;
+    const float* harmPtr1A = nullptr;
+    const float* harmPtr0B = nullptr;
+    const float* harmPtr1B = nullptr;
+    float harmNorm = 1.0f;
+    float stackTotalNorm = 1.0f;
+    float stackFadeIn = 0.0f;
+    bool stackDirty = true;
+    const WavetableData* lastStackWt = nullptr;
+    int lastStackF0 = -1;
+    int lastStackF1 = -1;
+    float lastStackFrac = -1.0f;
+    float lastStackWarp = -1.0f;
+    float lastStackInc = -1.0f;
+    bool lastStackSpectral = false;
+
+    // Comb 3x
+    float combT1 = 0.012f;
+    float combT2 = 0.013f;
+    float combT3 = 0.014f;
+    float combG = 0.0f;
+    float combDc = 0.0f;
+    float combGain = 1.0f;
+    bool combDirty = true;
+    const WavetableData* lastCombWt = nullptr;
+    int lastCombF0 = -1;
+    int lastCombF1 = -1;
+    int lastCombMip = -1;
+    float lastCombFrac = -1.0f;
+    float lastCombWarp = -1.0f;
+    bool lastCombSpectral = false;
+
+    // Noise (ex-Spirit)
+    uint32_t noiseState = 0x13579BDFu;
+    float noiseLp = 0.0f;
 };
 
 } // namespace wavetable
