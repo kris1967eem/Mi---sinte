@@ -86,8 +86,9 @@ public:
             const float cx = cloudArea.getX() + cloudArea.getWidth() * f.cloudX;
             const float cy = cloudArea.getY() + cloudArea.getHeight() * f.cloudY;
 
-            const bool hover = (i == hoveredCloudIdx);
-            g.setColour (f.colour.withAlpha (hover ? 0.45f : 0.20f));
+            const bool activePreview = (i == previewingCloudIdx);
+            const bool hover = (i == hoveredCloudIdx) || activePreview;
+            g.setColour (f.colour.withAlpha (activePreview ? 0.65f : (hover ? 0.45f : 0.20f)));
             g.fillEllipse (cx - orbR * 1.9f, cy - orbR * 1.9f, orbR * 3.8f, orbR * 3.8f);
             g.setColour (f.colour);
             g.fillEllipse (cx - orbR, cy - orbR, orbR * 2.0f, orbR * 2.0f);
@@ -95,7 +96,7 @@ public:
             if (hover)
             {
                 g.setColour (juce::Colours::white);
-                g.drawEllipse (cx - orbR - 2.0f, cy - orbR - 2.0f, (orbR + 2.0f) * 2.0f, (orbR + 2.0f) * 2.0f, 1.3f);
+                g.drawEllipse (cx - orbR - 2.0f, cy - orbR - 2.0f, (orbR + 2.0f) * 2.0f, (orbR + 2.0f) * 2.0f, activePreview ? 2.0f : 1.3f);
             }
         }
 
@@ -142,7 +143,7 @@ public:
         float livePos = store->display.playhead01.load (std::memory_order_relaxed);
         const bool playing = livePos >= 0.0f;
         if (! playing)
-            livePos = (posRaw != nullptr) ? posRaw->load (std::memory_order_relaxed) : 0.0f;
+            livePos = (posRaw != nullptr) ? posRaw->load (std::memory_order_relaxed) : 0.5f;
         const float curX = lineX0 + juce::jlimit (0.0f, 1.0f, livePos) * lineW;
         g.setColour (juce::Colours::white.withAlpha (playing ? 0.92f : 0.45f));
         g.drawLine (curX, timelineArea.getY() + 3.0f, curX, timelineArea.getBottom() - 3.0f, playing ? 2.0f : 1.2f);
@@ -222,10 +223,12 @@ public:
             return;
         }
 
-        // 2. Comprobar si pincho un fragmento de la nube para arrastrarlo a la linea
+        // 2. Comprobar si pincho un fragmento de la nube: preescucha instantanea + arrastrar
         const int cloudIdx = findCloudOrbAt (e.position);
         if (cloudIdx >= 0)
         {
+            previewingCloudIdx = cloudIdx;
+            store->startOrbPreview (cloudIdx);
             draggingFromCloud = cloudIdx;
             dragPos = e.position;
             repaint();
@@ -272,6 +275,12 @@ public:
     void mouseUp (const juce::MouseEvent& e) override
     {
         if (store == nullptr) return;
+
+        if (previewingCloudIdx >= 0)
+        {
+            previewingCloudIdx = -1;
+            store->stopOrbPreview();
+        }
 
         if (draggingFromCloud >= 0)
         {
@@ -359,7 +368,7 @@ private:
 
         const uint32_t rev = store->getUiRevision();
         const float ph = store->display.playhead01.load (std::memory_order_relaxed);
-        const float basePos = (posRaw != nullptr) ? posRaw->load (std::memory_order_relaxed) : 0.0f;
+        const float basePos = (posRaw != nullptr) ? posRaw->load (std::memory_order_relaxed) : 0.5f;
         if (rev != lastRev || std::abs (ph - lastPlayhead) > 0.002f || std::abs (basePos - lastBasePos) > 0.002f)
         {
             lastRev = rev;
@@ -378,6 +387,7 @@ private:
     bool bigMode = false;
     bool fileDragOver = false;
     int hoveredCloudIdx = -1;
+    int previewingCloudIdx = -1;
     int draggingFromCloud = -1;
     int draggingTimelineNode = -1;
     juce::Point<float> dragPos;
