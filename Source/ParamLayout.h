@@ -13,6 +13,7 @@
 #include "FM/FMAlgorithm.h"
 #include "GranularParams.h"
 #include "SpectralParams.h"
+#include "FrakmentsParams.h"
 #include "Wavetable/WTParams.h"
 #include "SynthVoice.h"
 
@@ -33,7 +34,7 @@ namespace diffrakt_layout
         layout.add (std::make_unique<AudioParameterInt>    (ParameterID { "pbRange", 1 },   "PB Range", 1, 24, 2));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "bpm", 1 },       "BPM", NormalisableRange<float> (20.0f, 300.0f, 1.0f), 120.0f));
 
-        // 2. 8 motores independientes (Capas A/B x VA/WT/FM/GRA)
+        // 2. Motores independientes (Capas A/B x VA/WT/FM/GRA/SP/FRK)
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
         {
             for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
@@ -125,6 +126,10 @@ namespace diffrakt_layout
                 {
                     spectral::addParameters (layout, p, label);
                 }
+                else if (osc == diffrakt::OscFRK)
+                {
+                    frakments::addParameters (layout, p, label);
+                }
             }
         }
 
@@ -201,7 +206,8 @@ namespace diffrakt_layout
             "Off", "Pitch", "Cutoff", "Reso", "Volume", "Detune", "PW", "Sync",
             "Rate 1", "Rate 2", "Rate 3", "Rate 4",
             "WT Pos", "WT Warp", "GRA Pos",
-            "SP Morph", "SP Formant", "SP Shift", "SP Scan"
+            "SP Morph", "SP Formant", "SP Shift", "SP Scan",
+            "FRK Pos"
         };
 
         for (int i = 1; i <= kNumLfos; ++i) {
