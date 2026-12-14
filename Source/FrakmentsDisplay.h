@@ -77,26 +77,26 @@ public:
                     cloudArea.toNearestInt().reduced (6, 3), juce::Justification::topRight);
 
         const auto& cloud = store->getCloud();
-        const float orbR = bigMode ? 9.5f : 5.2f;
+        const float orbR = bigMode ? 8.5f : 4.4f;
 
-        // Dibujar la nube de fragmentos coloreados
+        // Dibujar la nube de fragmentos coloreados y bien diferenciados
         for (int i = 0; i < (int) cloud.size(); ++i)
         {
             const auto& f = cloud[(size_t) i];
             const float cx = cloudArea.getX() + cloudArea.getWidth() * f.cloudX;
             const float cy = cloudArea.getY() + cloudArea.getHeight() * f.cloudY;
 
+            const bool hover = (i == hoveredCloudIdx);
             const bool activePreview = (i == previewingCloudIdx);
-            const bool hover = (i == hoveredCloudIdx) || activePreview;
-            g.setColour (f.colour.withAlpha (activePreview ? 0.65f : (hover ? 0.45f : 0.20f)));
+            g.setColour (f.colour.withAlpha (activePreview ? 0.60f : (hover ? 0.45f : 0.22f)));
             g.fillEllipse (cx - orbR * 1.9f, cy - orbR * 1.9f, orbR * 3.8f, orbR * 3.8f);
             g.setColour (f.colour);
             g.fillEllipse (cx - orbR, cy - orbR, orbR * 2.0f, orbR * 2.0f);
 
-            if (hover)
+            if (hover || activePreview)
             {
                 g.setColour (juce::Colours::white);
-                g.drawEllipse (cx - orbR - 2.0f, cy - orbR - 2.0f, (orbR + 2.0f) * 2.0f, (orbR + 2.0f) * 2.0f, activePreview ? 2.0f : 1.3f);
+                g.drawEllipse (cx - orbR - 2.0f, cy - orbR - 2.0f, (orbR + 2.0f) * 2.0f, (orbR + 2.0f) * 2.0f, activePreview ? 1.8f : 1.2f);
             }
         }
 
@@ -223,7 +223,7 @@ public:
             return;
         }
 
-        // 2. Comprobar si pincho un fragmento de la nube: preescucha instantanea + arrastrar
+        // 2. Comprobar si pincho un fragmento de la nube: preescuchar + preparar arrastre
         const int cloudIdx = findCloudOrbAt (e.position);
         if (cloudIdx >= 0)
         {
@@ -278,8 +278,8 @@ public:
 
         if (previewingCloudIdx >= 0)
         {
-            previewingCloudIdx = -1;
             store->stopOrbPreview();
+            previewingCloudIdx = -1;
         }
 
         if (draggingFromCloud >= 0)
@@ -326,7 +326,7 @@ private:
         if (! area.contains (pos)) return -1;
 
         const auto& cloud = store->getCloud();
-        float bestDist = bigMode ? 18.0f : 11.0f;
+        float bestDist = bigMode ? 17.0f : 10.0f;
         int best = -1;
         for (int i = 0; i < (int) cloud.size(); ++i)
         {
