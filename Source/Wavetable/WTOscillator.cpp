@@ -13,6 +13,8 @@ namespace
 
     constexpr int kHarmMaxBins = WTOscillator::kHarmSize / 2 - 1; // 127 bins
     constexpr int kHarmMip = 3; // mip 3 soporta hasta 128 armonicos sin aliasing en kHarmSize=256
+    constexpr float kHarmNyqLimit = 0.44f;
+    constexpr float kHarmTaperStart = 0.36f;
 
     const juce::dsp::FFT& getSharedFft()
     {
@@ -60,6 +62,14 @@ namespace
         return static_cast<float>(static_cast<int32_t>(state)) * (1.0f / 2147483648.0f);
     }
 
+    inline float nyquistTaper(float normFreq) noexcept
+    {
+        if (normFreq <= kHarmTaperStart)
+            return 1.0f;
+        const float u = (normFreq - kHarmTaperStart) / (kHarmNyqLimit - kHarmTaperStart);
+        return 0.5f * (1.0f + std::cos(juce::MathConstants<float>::pi * u));
+    }
+
     void buildBandLimitedCycleFromSpectrum(const std::array<float, WTOscillator::kHarmSize * 2>& fwdSpec,
                                            float rawEnergy,
                                            int mult,
@@ -74,21 +84,11 @@ namespace
         work[1] = 0.0f;
 
         const float fMult = static_cast<float>(std::max(1, mult));
-        constexpr float nyqLimit = 0.44f;
-        constexpr float taperStart = 0.36f;
-
-        auto nyquistTaper = [](float normFreq) noexcept -> float
-        {
-            if (normFreq <= taperStart)
-                return 1.0f;
-            const float u = (normFreq - taperStart) / (nyqLimit - taperStart);
-            return 0.5f * (1.0f + std::cos(juce::MathConstants<float>::pi * u));
-        };
 
         for (int k = 1; k <= kHarmMaxBins; ++k)
         {
             const float normFreq = static_cast<float>(k) * fMult * inc;
-            if (normFreq >= nyqLimit)
+            if (normFreq >= kHarmNyqLimit)
                 break;
 
             const float gain = nyquistTaper(normFreq);
@@ -108,7 +108,7 @@ namespace
                 for (int k = 1; 2 * k <= kHarmMaxBins; ++k)
                 {
                     const float normFreq2 = static_cast<float>(2 * k) * fMult * inc;
-                    if (normFreq2 >= nyqLimit)
+                    if (normFreq2 >= kHarmNyqLimit)
                         break;
 
                     float gain2 = octWeight * nyquistTaper(normFreq2);
