@@ -1,0 +1,267 @@
+#pragma once
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_gui_basics/juce_gui_basics.h>
+#include "DiffraktParams.h"
+#include "FrakmentsCore.h"
+#include "FrakmentsDisplay.h"
+#include <functional>
+#include <memory>
+
+class FrakmentsBigView final : public juce::Component
+{
+public:
+    FrakmentsBigView (juce::AudioProcessorValueTreeState& state,
+                      std::function<int()> layerFn,
+                      std::function<frakments::FrakmentsStore* (int)> storeFn,
+                      std::function<void()> loadFileFn,
+                      std::function<void()> closeFn)
+        : apvts (state),
+          getLayer (std::move (layerFn)),
+          getStore (std::move (storeFn)),
+          onLoadFile (std::move (loadFileFn)),
+          onClose (std::move (closeFn)),
+          display (state)
+    {
+        setWantsKeyboardFocus (true);
+        display.onSelectionChanged = [this] { syncNodeKnobsFromStore(); };
+        addAndMakeVisible (display);
+
+        const juce::Colour accent = diffrakt::oscAccent (diffrakt::OscFRK);
+        const juce::Colour dark (0xff081814);
+
+        auto setupBtn = [&] (FlatPillButton& b, const juce::String& text, std::function<void()> fn)
+        {
+            b.setButtonText (text);
+            b.setOnColour (accent, dark);
+            b.onClick = std::move (fn);
+            addAndMakeVisible (b);
+        };
+
+        setupBtn (loadBtn,   "LOAD SAMPLE", [this] { if (onLoadFile) onLoadFile(); });
+        setupBtn (autoBtn,   "AUTO 4",      [this] { if (auto* s = activeStore()) { s->autoPopulateFour(); syncNodeKnobsFromStore(); } });
+        setupBtn (randomBtn, "RANDOM",      [this] { if (auto* s = activeStore()) { s->randomizeTimeline ((uint32_t) juce::Time::getMillisecondCounter()); syncNodeKnobsFromStore(); } });
+        setupBtn (delBtn,    "DEL GRAIN",   [this] { if (auto* s = activeStore()) { s->removeNode (s->getSelectedNodeIndex()); syncNodeKnobsFromStore(); } });
+        setupBtn (closeBtn,  "CLOSE",       [this] { if (onClose) onClose(); });
+
+        auto setupNodeKnob = [&] (NodeKnob& k, const juce::String& name, double minV, double maxV, double defV, bool bipolar, juce::Colour col)
+        {
+            k.label.setText (name, juce::dontSendNotification);
+            k.label.setJustificationType (juce::Justification::centred);
+            k.label.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.78f));
+            k.label.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+            addAndMakeVisible (k.label);
+
+            k.slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
+            k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 68, 16);
+            k.slider.setRange (minV, maxV, bipolar ? 0.5 : 0.01);
+            k.slider.setValue (defV, juce::dontSendNotification);
+            k.slider.setDoubleClickReturnValue (true, defV);
+            k.slider.setColour (juce::Slider::rotarySliderFillColourId, col);
+            k.slider.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff23293a));
+            k.slider.setColour (juce::Slider::thumbColourId, col.brighter (0.5f));
+            k.slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+            k.slider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white.withAlpha (0.88f));
+            if (bipolar)
+                k.slider.getProperties().set ("bipolarArc", true);
+            k.slider.onValueChange = [this] { pushNodeKnobsToStore(); };
+            addAndMakeVisible (k.slider);
+        };
+
+        setupNodeKnob (kLevel,    "LEVEL",      0.0,   1.5,  1.0,  false, accent);
+        setupNodeKnob (kPitch,    "PITCH",     -24.0, 24.0,  0.0,  true,  juce::Colour (0xfff2ba49));
+        setupNodeKnob (kStraight, "STRAIGHTEN", 0.0,   1.0,  0.35, false, juce::Colour (0xff36d8e6));
+        setupNodeKnob (kDetail,   "DETAIL",     0.0,   1.0,  0.65, false, juce::Colour (0xff8be04e));
+        setupNodeKnob (kNoise,    "NOISE",      0.0,   1.0,  0.15, false, juce::Colour (0xffe85ca8));
+        setupNodeKnob (kOrganic,  "ORGANIC",    0.0,   1.0,  0.25, false, juce::Colour (0xffb48cff));
+
+        kPitch.slider.textFromValueFunction = [] (double v)
+        {
+            const int st = juce::roundToInt (v);
+            return (st > 0 ? "+" : "") + juce::String (st) + " st";
+        };
+        for (auto* k : { &kLevel, &kStraight, &kDetail, &kNoise, &kOrganic })
+        {
+            k->slider.textFromValueFunction = [&s = k->slider] (double v)
+            {
+                return juce::String (juce::roundToInt (s.valueToProportionOfLength (v) * 100.0)) + "%";
+            };
+        }
+
+        auto setupParamKnob = [&] (NodeKnob& k, const juce::String& name, juce::Colour col)
+        {
+            k.label.setText (name, juce::dontSendNotification);
+            k.label.setJustificationType (juce::Justification::centred);
+            k.label.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.78f));
+            k.label.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+            addAndMakeVisible (k.label);
+
+            k.slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
+            k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 68, 16);
+            k.slider.setColour (juce::Slider::rotarySliderFillColourId, col);
+            k.slider.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff23293a));
+            k.slider.setColour (juce::Slider::thumbColourId, col.brighter (0.5f));
+            k.slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+            k.slider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white.withAlpha (0.88f));
+            addAndMakeVisible (k.slider);
+        };
+
+        setupParamKnob (kPos,     "POS",      accent);
+        setupParamKnob (kEnvScan, "ENV SCAN", accent);
+        setupParamKnob (kEnvTime, "ENV TIME", accent);
+
+        grainInfoLabel.setJustificationType (juce::Justification::centredLeft);
+        grainInfoLabel.setColour (juce::Label::textColourId, accent);
+        grainInfoLabel.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
+        addAndMakeVisible (grainInfoLabel);
+    }
+
+    std::function<void()> onNodeEditedFromBig;
+
+    void setAudioDropCallback (std::function<void (const juce::File&)> fn)
+    {
+        display.onAudioFile = std::move (fn);
+    }
+
+    void refresh()
+    {
+        const int layer = getLayer();
+        const auto p = diffrakt::unitPrefix (layer, diffrakt::OscFRK);
+        display.setStore (activeStore(), p, true);
+
+        if (boundPrefix != p)
+        {
+            boundPrefix = p;
+            posA     = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, p + "frk_pos",   kPos.slider);
+            envScanA = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, p + "frk_escan", kEnvScan.slider);
+            envTimeA = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, p + "frk_etime", kEnvTime.slider);
+        }
+
+        syncNodeKnobsFromStore();
+        repaint();
+    }
+
+    void syncNodeKnobsFromStore()
+    {
+        auto* s = activeStore();
+        if (s == nullptr) return;
+        if (const auto* n = s->getSelectedNode())
+        {
+            updatingFromStore = true;
+            kLevel.slider.setValue    (n->level,      juce::dontSendNotification);
+            kPitch.slider.setValue    (n->pitchSemis, juce::dontSendNotification);
+            kStraight.slider.setValue (n->straighten, juce::dontSendNotification);
+            kDetail.slider.setValue   (n->detail,     juce::dontSendNotification);
+            kNoise.slider.setValue    (n->noise,      juce::dontSendNotification);
+            kOrganic.slider.setValue  (n->organic,    juce::dontSendNotification);
+            updatingFromStore = false;
+
+            grainInfoLabel.setText ("SELECTED GRAIN #" + juce::String (s->getSelectedNodeIndex() + 1)
+                                    + "  @  " + juce::String (juce::roundToInt (n->timelinePos * 100.0f)) + "%",
+                                    juce::dontSendNotification);
+            grainInfoLabel.setColour (juce::Label::textColourId, n->colour);
+        }
+        else
+        {
+            grainInfoLabel.setText ("NO GRAIN SELECTED", juce::dontSendNotification);
+        }
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colour (0xf4070a11));
+        g.setColour (diffrakt::oscAccent (diffrakt::OscFRK));
+        g.setFont (juce::Font (juce::FontOptions (15.0f, juce::Font::bold)));
+        g.drawText ("FRAKMENTS TIMBRE CLOUD  -  LAYER " + juce::String (getLayer() == 0 ? "A" : "B"),
+                    16, 10, 360, 22, juce::Justification::left);
+
+        g.setColour (juce::Colours::white.withAlpha (0.45f));
+        g.setFont (juce::Font (juce::FontOptions (10.5f)));
+        g.drawText ("Drop audio file anywhere  |  Drag colored orbs onto timeline  |  Drag timeline nodes to position  |  Right-click node to delete  |  Esc = close",
+                    16, getHeight() - 22, getWidth() - 32, 16, juce::Justification::left);
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (14, 10);
+        auto top = r.removeFromTop (24);
+        top.removeFromLeft (360);
+        closeBtn.setBounds  (top.removeFromRight (70));  top.removeFromRight (8);
+        delBtn.setBounds    (top.removeFromRight (88));  top.removeFromRight (6);
+        randomBtn.setBounds (top.removeFromRight (76));  top.removeFromRight (6);
+        autoBtn.setBounds   (top.removeFromRight (72));  top.removeFromRight (6);
+        loadBtn.setBounds   (top.removeFromRight (106));
+
+        r.removeFromBottom (18); // hint footer
+        auto knobsRow = r.removeFromBottom (104);
+        auto infoRow  = r.removeFromBottom (22);
+        grainInfoLabel.setBounds (infoRow);
+
+        r.removeFromTop (6);
+        r.removeFromBottom (6);
+        display.setBounds (r);
+
+        NodeKnob* allKnobs[9] = { &kLevel, &kPitch, &kStraight, &kDetail, &kNoise, &kOrganic, &kPos, &kEnvScan, &kEnvTime };
+        const int colW = knobsRow.getWidth() / 9;
+        for (int i = 0; i < 9; ++i)
+        {
+            auto cell = knobsRow.removeFromLeft (colW);
+            allKnobs[i]->label.setBounds  (cell.removeFromTop (18));
+            allKnobs[i]->slider.setBounds (cell);
+        }
+    }
+
+    bool keyPressed (const juce::KeyPress& key) override
+    {
+        if (key == juce::KeyPress::escapeKey)
+        {
+            if (onClose) onClose();
+            return true;
+        }
+        return false;
+    }
+
+private:
+    struct NodeKnob
+    {
+        juce::Slider slider;
+        juce::Label label;
+    };
+
+    frakments::FrakmentsStore* activeStore() const
+    {
+        return getStore ? getStore (getLayer()) : nullptr;
+    }
+
+    void pushNodeKnobsToStore()
+    {
+        if (updatingFromStore)
+            return;
+        if (auto* s = activeStore())
+        {
+            s->updateSelectedNode ((float) kLevel.slider.getValue(),
+                                   (float) kPitch.slider.getValue(),
+                                   (float) kStraight.slider.getValue(),
+                                   (float) kDetail.slider.getValue(),
+                                   (float) kNoise.slider.getValue(),
+                                   (float) kOrganic.slider.getValue());
+            if (onNodeEditedFromBig)
+                onNodeEditedFromBig();
+        }
+    }
+
+    juce::AudioProcessorValueTreeState& apvts;
+    std::function<int()> getLayer;
+    std::function<frakments::FrakmentsStore* (int)> getStore;
+    std::function<void()> onLoadFile;
+    std::function<void()> onClose;
+
+    FrakmentsDisplay display;
+    FlatPillButton loadBtn, autoBtn, randomBtn, delBtn, closeBtn;
+    NodeKnob kLevel, kPitch, kStraight, kDetail, kNoise, kOrganic;
+    NodeKnob kPos, kEnvScan, kEnvTime;
+    juce::Label grainInfoLabel;
+
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> posA, envScanA, envTimeA;
+    juce::String boundPrefix;
+    bool updatingFromStore = false;
+};
