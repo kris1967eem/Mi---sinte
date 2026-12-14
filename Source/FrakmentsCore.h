@@ -806,8 +806,7 @@ namespace frakments
         return audio;
     }
 
-    inline BakedNode bakeNode (const Fragment& frag, const TimelineNode& node,
-                               const BakedAudio* cachedAudio = nullptr)
+    inline BakedNode bakeNode (const Fragment& frag, const TimelineNode& node)
     {
         BakedNode out;
         out.timelinePos = node.timelinePos;
@@ -816,18 +815,7 @@ namespace frakments
         out.pitchRatio  = std::exp2 (node.pitchSemis / 12.0f);
         out.noiseAmt    = node.noise;
         out.organicAmt  = node.organic;
-
-        if (cachedAudio != nullptr
-            && cachedAudio->cloudIndex == node.cloudIndex
-            && std::abs (cachedAudio->straighten - node.straighten) < 1.0e-4f
-            && std::abs (cachedAudio->detail - node.detail) < 1.0e-4f)
-        {
-            // Se reutiliza al instante sin recalcular FFT
-        }
-        else
-        {
-            out.audio = bakeAudio (frag, node.cloudIndex, node.straighten, node.detail);
-        }
+        out.audio       = bakeAudio (frag, node.cloudIndex, node.straighten, node.detail);
         return out;
     }
 
@@ -883,8 +871,7 @@ namespace frakments
             temp.colour      = cloud[(size_t) ci].colour;
 
             auto prevSnap = std::make_shared<Snapshot>();
-            BakedNode bn = bakeNode (cloud[(size_t) ci], temp);
-            prevSnap->nodes.push_back (std::move (bn));
+            prevSnap->nodes.push_back (bakeNode (cloud[(size_t) ci], temp));
             onPreviewStart (prevSnap);
         }
 
@@ -1367,6 +1354,9 @@ namespace frakments
             gain = 0.0f;
             wantActive = false;
         }
+
+        void trigger (std::shared_ptr<const Snapshot> snap) { start (std::move (snap)); }
+        void release() { stop(); }
 
         void start (std::shared_ptr<const Snapshot> snap)
         {
