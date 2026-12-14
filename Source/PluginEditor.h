@@ -227,7 +227,7 @@ private:
     FlatPillButton frkRndBtn    { "RND",    juce::Colour (0xff2ee6a6), juce::Colour (0xff081814) };
     FlatPillButton frkExpandBtn { "EXPAND", juce::Colour (0xff2ee6a6), juce::Colour (0xff081814) };
     juce::Label frkGrainLabel;
-    Knob frkPos, frkEnvScan, frkEnvTime, frkStereo;
+    Knob frkPos, frkEnvScan, frkEnvTime, frkDecay, frkStereo;
     Knob frkNodeLevel, frkNodePitch, frkNodeStraight, frkNodeDetail, frkNodeNoise, frkNodeOrganic;
     bool frkSyncingKnobs = false;
 
