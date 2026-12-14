@@ -609,6 +609,7 @@ public:
         lfoWtPos = lfoWtWarp = lfoGraPos = 0.0;
         lfoSpMorph = lfoSpForm = lfoSpShift = lfoSpScan = 0.0;
         lfoFrkPos = 0.0;
+        lfoHasFrkPos = false;
         lfoVol = 1.0f;
     }
 
@@ -895,6 +896,7 @@ private:
         double reso = 0.0, syncSt = 0.0, wtPosMod = 0.0, wtWarpMod = 0.0, graPosMod = 0.0;
         double spMorphMod = 0.0, spFormMod = 0.0, spShiftMod = 0.0, spScanMod = 0.0;
         double frkPosMod = 0.0;
+        bool hasFrkPos = false;
         double rateNew[kNumLfos] = {};
 
         for (int l = 0; l < kNumLfos; ++l)
@@ -942,7 +944,11 @@ private:
                 case kDestSpForm:   spFormMod  += v * c.amt; break;
                 case kDestSpShift:  spShiftMod += v * c.amt; break;
                 case kDestSpScan:   spScanMod  += v * c.amt; break;
-                case kDestFrkPos:   frkPosMod  += v * c.amt; break;
+                case kDestFrkPos:
+                    frkPosMod += v * c.amt;
+                    if (std::abs (c.amt) > 1.0e-4)
+                        hasFrkPos = true;
+                    break;
                 default:
                     if (c.dest >= kDestLfoRate && c.dest < kDestLfoRate + kNumLfos)
                         rateNew[c.dest - kLfoDestFirstRate] += v * c.amt * 3.0;
@@ -964,6 +970,7 @@ private:
         lfoSpShift = spShiftMod;
         lfoSpScan = spScanMod;
         lfoFrkPos = frkPosMod;
+        lfoHasFrkPos = hasFrkPos;
         for (int l = 0; l < kNumLfos; ++l)
             lfoRateOct[l] = rateNew[l];
         lfoVol = (float) juce::jlimit (0.0, 2.0, 1.0 + vol);
@@ -1081,8 +1088,9 @@ private:
         const bool syncOn  = (osc == diffrakt::OscVA && up.sync != nullptr) && (up.sync->load() > 0.5f);
         fm_synth::FMEngineParams fmParams;
 
-        float frkPosEff = 0.0f;
-        float frkWidth  = 0.65f;
+        float frkPosEff = 0.5f;
+        float frkWidth  = 0.50f;
+        float frkDecay  = 0.45f;
         const frakments::Snapshot* frkSnap = nullptr;
 
         if (osc == diffrakt::OscVA)
@@ -1220,14 +1228,28 @@ private:
         }
         else if (isFrk)
         {
-            const float basePos = (up.frk.pos != nullptr) ? up.frk.pos->load (std::memory_order_relaxed) : 0.0f;
+            const float basePos = (up.frk.pos != nullptr) ? up.frk.pos->load (std::memory_order_relaxed) : 0.5f;
             const float envScan = (up.frk.envScan != nullptr) ? up.frk.envScan->load (std::memory_order_relaxed) : 0.0f;
             const float envTime = (up.frk.envTime != nullptr) ? std::max (0.05f, up.frk.envTime->load (std::memory_order_relaxed)) : 4.0f;
-            frkWidth = (up.frk.width != nullptr) ? up.frk.width->load (std::memory_order_relaxed) : 0.65f;
+            frkWidth = (up.frk.width != nullptr) ? up.frk.width->load (std::memory_order_relaxed) : 0.50f;
+            frkDecay = (up.frk.decay != nullptr) ? up.frk.decay->load (std::memory_order_relaxed) : 0.45f;
 
             frkEnvAge[(size_t) layer] += (double) chunk / sr;
             const double envProg = std::min (1.0, frkEnvAge[(size_t) layer] / (double) envTime);
-            frkPosEff = std::clamp ((float) ((double) basePos + (double) envScan * envProg + lfoFrkPos), 0.0f, 1.0f);
+            const double rawPos = (double) basePos + (double) envScan * envProg + lfoFrkPos;
+
+            if (lfoHasFrkPos || std::abs (lfoFrkPos) > 1.0e-5)
+            {
+                double foldedPos = std::fmod (std::abs (rawPos), 2.0);
+                if (foldedPos > 1.0)
+                    foldedPos = 2.0 - foldedPos;
+                frkPosEff = (float) std::clamp (foldedPos, 0.0, 1.0);
+            }
+            else
+            {
+                frkPosEff = std::clamp ((float) rawPos, 0.0f, 1.0f);
+            }
+
             frkSnap = up.frkSnapshot.get();
         }
 
@@ -1291,7 +1313,7 @@ private:
                         continue;
 
                     const double seed = (n > 1) ? ((double) u / (double) (n - 1)) : 0.35;
-                    const double o = (double) fOscs[(size_t) u].processSample (frkSnap, frkPosEff, rt.dt[u], seed);
+                    const double o = (double) fOscs[(size_t) u].processSample (frkSnap, frkPosEff, rt.dt[u], seed, frkDecay);
                     sumL += o * (double) rt.gainL[u];
                     sumR += o * (double) rt.gainR[u];
                 }
@@ -1494,6 +1516,7 @@ private:
     double lfoWtPos = 0.0, lfoWtWarp = 0.0, lfoGraPos = 0.0;
     double lfoSpMorph = 0.0, lfoSpForm = 0.0, lfoSpShift = 0.0, lfoSpScan = 0.0;
     double lfoFrkPos = 0.0;
+    bool lfoHasFrkPos = false;
     float lfoVol = 1.0f;
     double bpm = 120.0;
 
