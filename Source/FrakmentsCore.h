@@ -824,7 +824,7 @@ namespace frakments
     {
     public:
         std::function<void (std::shared_ptr<const Snapshot>)> onSnapshotReady;
-        std::function<void (std::shared_ptr<const Snapshot>)> onPreviewStart;
+        std::function<void (const Fragment&)> onPreviewStart;
         std::function<void()> onPreviewStop;
 
         FrakmentsStore()
@@ -859,20 +859,7 @@ namespace frakments
                 return;
 
             const int ci = juce::jlimit (0, (int) cloud.size() - 1, cloudIdx);
-            TimelineNode temp;
-            temp.cloudIndex  = ci;
-            temp.timelinePos = 0.5f;
-            temp.level       = 1.0f;
-            temp.pitchSemis  = 0.0f;
-            temp.straighten  = 0.0f;
-            temp.detail      = 0.85f;
-            temp.noise       = 0.0f;
-            temp.organic     = 0.20f;
-            temp.colour      = cloud[(size_t) ci].colour;
-
-            auto prevSnap = std::make_shared<Snapshot>();
-            prevSnap->nodes.push_back (bakeNode (cloud[(size_t) ci], temp));
-            onPreviewStart (prevSnap);
+            onPreviewStart (cloud[(size_t) ci]);
         }
 
         void stopOrbPreview()
@@ -1355,8 +1342,33 @@ namespace frakments
             wantActive = false;
         }
 
-        void trigger (std::shared_ptr<const Snapshot> snap) { start (std::move (snap)); }
-        void release() { stop(); }
+        void trigger (const Fragment& frag)
+        {
+            TimelineNode temp;
+            temp.cloudIndex  = frag.id;
+            temp.timelinePos = 0.5f;
+            temp.level       = 1.0f;
+            temp.pitchSemis  = 0.0f;
+            temp.straighten  = 0.0f;
+            temp.detail      = 0.85f;
+            temp.noise       = 0.0f;
+            temp.organic     = 0.20f;
+            temp.colour      = frag.colour;
+
+            auto prevSnap = std::make_shared<Snapshot>();
+            prevSnap->nodes.push_back (bakeNode (frag, temp));
+            start (std::move (prevSnap));
+        }
+
+        void trigger (std::shared_ptr<const Snapshot> snap)
+        {
+            start (std::move (snap));
+        }
+
+        void release()
+        {
+            stop();
+        }
 
         void start (std::shared_ptr<const Snapshot> snap)
         {
