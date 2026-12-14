@@ -203,6 +203,16 @@ MiSinteProcessor::MiSinteProcessor()
                     voice->setFrakmentsSnapshot (layer, snap);
             }
         };
+
+        frakmentsStores[(size_t) layer].onPreviewStart = [this] (const frakments::Fragment& frag)
+        {
+            frkPreview.trigger (frag);
+        };
+
+        frakmentsStores[(size_t) layer].onPreviewStop = [this]
+        {
+            frkPreview.release();
+        };
     }
 
     synth.addSound (new SynthSound());
@@ -218,6 +228,7 @@ void MiSinteProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     synth.setCurrentPlaybackSampleRate (sampleRate);
     noiseEngine.prepare (sampleRate);
+    frkPreview.prepare (sampleRate);
 
     for (auto& row : filterDisplays)
         for (auto& d : row)
@@ -325,6 +336,7 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     }
 
     effectChain.process (buffer, static_cast<double> (currentBpm));
+    frkPreview.process (buffer);
 
     const float gain = apvts.getRawParameterValue ("volume")->load();
     buffer.applyGainRamp (0, buffer.getNumSamples(), lastGain, gain);
