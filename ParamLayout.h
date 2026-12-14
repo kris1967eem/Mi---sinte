@@ -197,6 +197,7 @@ namespace diffrakt_layout
             layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "lfo" + n + "rate", 1 }, "LFO" + n + " Rate", NormalisableRange<float> (0.01f, 20.0f, 0.0f, 0.3f), 2.0f));
             layout.add (std::make_unique<AudioParameterBool>   (ParameterID { "lfo" + n + "sync", 1 }, "LFO" + n + " Sync", false));
             layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "lfo" + n + "amt", 1 },  "LFO" + n + " Amt", NormalisableRange<float> (-1.0f, 1.0f), 0.0f));
+            layout.add (std::make_unique<AudioParameterBool>   (ParameterID { "lfo" + n + "amtuni", 1 }, "LFO" + n + " Amt Uni", false));
             layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "lfo" + n + "dest", 1 }, "LFO" + n + " Dest", lfoDestChoices, 0));
             layout.add (std::make_unique<AudioParameterBool>   (ParameterID { "lfo" + n + "retrig", 1 }, "LFO" + n + " Retrig", false));
             layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "lfo" + n + "fade", 1 },   "LFO" + n + " Fade", NormalisableRange<float> (0.0f, 5.0f, 0.0f, 0.5f), 0.0f));
