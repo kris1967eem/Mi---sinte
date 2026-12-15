@@ -1558,7 +1558,8 @@ namespace frakments
         std::atomic<uint32_t> uiRev { 1 };
     };
 
-    // Oscilador en tiempo real de ultra-baja CPU con acumulador de fase de 32 bits, resintesis estereo limpia y chorus/ruido afinado
+    // Oscilador en tiempo real con acumulador de fase de 32 bits, resintesis estereo y ruido afinado.
+    // ORGANIC controla exclusivamente la anchura M/S; nunca modula la fase ni la afinacion.
     class FrakmentsOscillator
     {
     public:
@@ -1653,13 +1654,9 @@ namespace frakments
             const float* const sLut = sinLut;
             const float noiseAmt = effNoise;
             const bool hasNoise = (noiseAmt > 0.002f);
-            const bool hasDrift = driftActive;
-
-            if (hasDrift)
-            {
-                for (int g = 0; g < kChorusGroups; ++g)
-                    grpDrift32[(size_t) g] += grpDriftInc32[(size_t) g];
-            }
+            // No introducir modulacion de fase lenta: era la causa del vibrato global
+            // al mantener una nota con ORGANIC por encima de cero.
+            const bool hasDrift = false;
 
             float accL = 0.0f;
             float accR = 0.0f;
@@ -1778,8 +1775,13 @@ namespace frakments
                 }
             }
 
-            outL = accL;
-            outR = accR;
+            // ORGANIC = anchura estereo Mid/Side. Mantiene intactas las frecuencias
+            // y las fases de los parciales, evitando cualquier efecto de vibrato.
+            const float width = 1.0f + 0.40f * std::clamp (effOrganic, 0.0f, 1.0f);
+            const float mid  = 0.5f * (accL + accR);
+            const float side = 0.5f * (accL - accR) * width;
+            outL = mid + side;
+            outR = mid - side;
         }
 
         void processStereoSample (const Snapshot* snap, float pos01, double baseDt, double voiceSeed,
@@ -1925,59 +1927,14 @@ namespace frakments
             effNoise   = std::clamp (nA.noiseAmt + (nB.noiseAmt - nA.noiseAmt) * t, 0.0f, 1.0f);
             effOrganic = std::clamp (nA.organicAmt + (nB.organicAmt - nA.organicAmt) * t, 0.0f, 1.0f);
 
-            const double dtSec = (double) kCtrlInterval / sampleRate;
-            if (effOrganic > 0.004f)
-            {
-                static constexpr double kGrpRates[kChorusGroups] = { 0.17, 0.23, 0.31, 0.43, 0.53, 0.67, 0.79, 0.91 };
-                static constexpr float  kBaseDisp[kChorusGroups] = { 0.38f, -0.44f, 0.32f, -0.40f, 0.46f, -0.34f, 0.42f, -0.36f };
-                const float modAmp = (0.14f + 0.26f * effOrganic) * effOrganic;
-                const float dispAmp = 0.38f * effOrganic;
-
-                for (int g = 0; g < kChorusGroups; ++g)
-                {
-                    const double rate = kGrpRates[g] * (0.85 + 0.35 * voiceSeed) * (0.65 + 0.55 * (double) effOrganic);
-                    chorusPhase[(size_t) g] += rate * dtSec;
-                    if (chorusPhase[(size_t) g] >= 1.0)
-                        chorusPhase[(size_t) g] -= std::floor (chorusPhase[(size_t) g]);
-                    const uint32_t ph32 = phase01To32 (chorusPhase[(size_t) g]);
-                    const uint32_t idx = ph32 >> 20;
-                    const float fr = (float) (ph32 & 0xFFFFFu) * (1.0f / 1048576.0f);
-                    const float sLfo = sinLut[idx] + (sinLut[idx + 1u] - sinLut[idx]) * fr;
-
-                    const double targetCyc = (double) (kBaseDisp[g] * dispAmp + modAmp * sLfo);
-                    const uint32_t target32 = (uint32_t) (int32_t) std::llround (targetCyc * kPhaseScale32);
-                    if (! hasInitControl)
-                    {
-                        grpDrift32[(size_t) g] = target32;
-                        grpDriftInc32[(size_t) g] = 0u;
-                    }
-                    else
-                    {
-                        const int32_t err = (int32_t) (target32 - grpDrift32[(size_t) g]);
-                        grpDriftInc32[(size_t) g] = (uint32_t) (err / kCtrlInterval);
-                    }
-                }
-                driftActive = true;
-            }
-            else if (driftActive)
-            {
-                bool anyLeft = false;
-                for (int g = 0; g < kChorusGroups; ++g)
-                {
-                    const int32_t err = (int32_t) (0u - grpDrift32[(size_t) g]);
-                    if (std::abs (err) < kCtrlInterval * 4)
-                    {
-                        grpDrift32[(size_t) g] = 0u;
-                        grpDriftInc32[(size_t) g] = 0u;
-                    }
-                    else
-                    {
-                        grpDriftInc32[(size_t) g] = (uint32_t) (err / kCtrlInterval);
-                        anyLeft = true;
-                    }
-                }
-                driftActive = anyLeft;
-            }
+            // ORGANIC no debe desplazar la fase de los parciales. La modulacion
+            // anterior generaba una desviacion periodica de pitch audible como vibrato.
+            // La sensacion organica se conserva mediante anchura Mid/Side al final
+            // del render, sin recalcular LFOs ni añadir coste por parcial.
+            juce::ignoreUnused (voiceSeed);
+            driftActive = false;
+            grpDrift32.fill (0u);
+            grpDriftInc32.fill (0u);
 
             std::array<float, kMaxPartials> targetGL {};
             std::array<float, kMaxPartials> targetGR {};
