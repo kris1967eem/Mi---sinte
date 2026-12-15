@@ -1419,6 +1419,36 @@ namespace frakments
             outR = sumR;
         }
 
+        void processStereoSample (const Snapshot* snap, float pos01, double baseDt, double voiceSeed,
+                                  float decaySec, float& outL, float& outR) noexcept
+        {
+            processStereo (snap, pos01, baseDt, voiceSeed, decaySec, outL, outR);
+        }
+
+        void processStereoSample (const Snapshot* snap, float pos01, double baseDt, double voiceSeed,
+                                  float decaySec, double& outL, double& outR) noexcept
+        {
+            float l = 0.0f, r = 0.0f;
+            processStereo (snap, pos01, baseDt, voiceSeed, decaySec, l, r);
+            outL = static_cast<double> (l);
+            outR = static_cast<double> (r);
+        }
+
+        void processStereoSample (const Snapshot* snap, float pos01, double baseDt, double voiceSeed,
+                                  float& outL, float& outR) noexcept
+        {
+            processStereo (snap, pos01, baseDt, voiceSeed, 0.45f, outL, outR);
+        }
+
+        void processStereoSample (const Snapshot* snap, float pos01, double baseDt, double voiceSeed,
+                                  double& outL, double& outR) noexcept
+        {
+            float l = 0.0f, r = 0.0f;
+            processStereo (snap, pos01, baseDt, voiceSeed, 0.45f, l, r);
+            outL = static_cast<double> (l);
+            outR = static_cast<double> (r);
+        }
+
         void processSample (const Snapshot* snap, float pos01, double baseDt, double voiceSeed,
                             float decaySec, float& outL, float& outR) noexcept
         {
