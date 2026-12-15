@@ -104,7 +104,7 @@ struct OscUnitParams
 
     spectral::UnitParamPtrs sp;
     spectral::SpectrumStore* spStore = nullptr;
-    std::shared_ptr<const resynth::Analysis> spData;     // analisis de la muestra (modo RESYNTH)
+    std::shared_ptr<const resynth::Analysis> spData;
 
     frakments::FrakmentsUnitParamPtrs frk;
     std::shared_ptr<const frakments::Snapshot> frkSnapshot;
@@ -488,7 +488,6 @@ public:
 
                 granEngines[(size_t) layer].prepare (newRate);
                 spStereo[(size_t) layer].prepare (newRate);
-                frkStereo[(size_t) layer].prepare (newRate);
             }
         }
     }
@@ -578,10 +577,7 @@ public:
                     if (osc == diffrakt::OscSP)
                         startSpectral (layer);
                     if (osc == diffrakt::OscFRK)
-                    {
                         frkEnvAge[(size_t) layer] = 0.0;
-                        frkStereo[(size_t) layer].reset();
-                    }
 
                     updateUnitEnvelopes (up, rt);
                     rt.adsr.noteOn();
@@ -753,10 +749,8 @@ public:
                             if (osc == diffrakt::OscSP)
                                 startSpectral (layer);
                             if (osc == diffrakt::OscFRK)
-                            {
                                 frkEnvAge[(size_t) layer] = 0.0;
-                                frkStereo[(size_t) layer].reset();
-                            }
+
                             updateUnitEnvelopes (up, rt);
                             rt.adsr.noteOn();
                             rt.filterAdsr.noteOn();
@@ -1089,7 +1083,6 @@ private:
         fm_synth::FMEngineParams fmParams;
 
         float frkPosEff = 0.5f;
-        float frkWidth  = 0.50f;
         float frkDecay  = 0.45f;
         const frakments::Snapshot* frkSnap = nullptr;
 
@@ -1163,12 +1156,11 @@ private:
                                            && held->sampleRate == data->sampleRate;
                     if (sameShape)
                     {
-                        // edicion espectral de la misma muestra: se cambia el analisis sin reiniciar la nota
                         rsHeld[(size_t) layer] = data;
                         for (auto& lane : lanes) lane.rebind (data.get());
                     }
                     else
-                        rsNeedStart[(size_t) layer] = true;   // se ha cargado otro audio
+                        rsNeedStart[(size_t) layer] = true;
                 }
 
                 auto ctl = up.sp.readControls();
@@ -1176,7 +1168,6 @@ private:
                 ctl.shift     = juce::jlimit (-1.0f, 1.0f, ctl.shift + (float) lfoSpShift);
                 ctl.cutoff    = juce::jlimit (0.0f, 1.0f, ctl.cutoff + (float) lfoSpForm);
 
-                // POSITION marca el punto de lectura; SPEED lo hace avanzar (1 = tiempo real, 0 = congelado)
                 const double pos = juce::jlimit (0.0, 1.0, up.sp.readPos() + lfoSpScan);
                 const double speed = up.sp.readSpeed() * 2.0;
 
@@ -1189,7 +1180,7 @@ private:
                     const double ratio = rt.dt[u] * sr / resynth::kRootHz;
                     if (start)
                         lanes[(size_t) u].start (data.get(), sr, ratio, pos, speed, ctl, (uint32_t) random.nextInt(),
-                                                 (u * resynth::kHop) / n);       // carriles escalonados
+                                                 (u * resynth::kHop) / n);
                     else
                     {
                         lanes[(size_t) u].setRatio (ratio);
@@ -1219,7 +1210,6 @@ private:
         }
         else if (isGra)
         {
-            // Pitch: C4 (MIDI 60) = tono original si Key Track esta activo
             const auto gp = up.gra.read();
             const double semis = (double) bendSemitones + rt.tuneOffset + lfoPitch
                                + (gp.keyTrack ? (rt.glideNote - 60.0) : 0.0);
@@ -1231,7 +1221,6 @@ private:
             const float basePos = (up.frk.pos != nullptr) ? up.frk.pos->load (std::memory_order_relaxed) : 0.5f;
             const float envScan = (up.frk.envScan != nullptr) ? up.frk.envScan->load (std::memory_order_relaxed) : 0.0f;
             const float envTime = (up.frk.envTime != nullptr) ? std::max (0.05f, up.frk.envTime->load (std::memory_order_relaxed)) : 4.0f;
-            frkWidth = (up.frk.width != nullptr) ? up.frk.width->load (std::memory_order_relaxed) : 0.50f;
             frkDecay = (up.frk.decay != nullptr) ? up.frk.decay->load (std::memory_order_relaxed) : 0.45f;
 
             frkEnvAge[(size_t) layer] += (double) chunk / sr;
@@ -1269,8 +1258,6 @@ private:
             if (i == 0)
             {
                 const double mod = std::pow (2.0, envAmt * 7.0 * (double) fenv + lfoCut);
-                // 100% Key Track = one octave of cutoff movement per octave played.
-                // Glide note is used so the filter follows portamento smoothly.
                 const double keyOctaves = ((rt.glideNote - 60.0) / 12.0) * keyTrack;
                 const double fc = juce::jlimit (20.0, 0.45 * sr, cutoffBase * mod * std::exp2 (keyOctaves));
                 rt.filter.setParams (filterType, fc, resoEff);
@@ -1313,11 +1300,11 @@ private:
                         continue;
 
                     const double seed = (n > 1) ? ((double) u / (double) (n - 1)) : 0.35;
-                    const double o = (double) fOscs[(size_t) u].processSample (frkSnap, frkPosEff, rt.dt[u], seed, frkDecay);
-                    sumL += o * (double) rt.gainL[u];
-                    sumR += o * (double) rt.gainR[u];
+                    float oL = 0.0f, oR = 0.0f;
+                    fOscs[(size_t) u].processStereoSample (frkSnap, frkPosEff, rt.dt[u], seed, frkDecay, oL, oR);
+                    sumL += (double) oL * (double) rt.gainL[u];
+                    sumR += (double) oR * (double) rt.gainR[u];
                 }
-                frkStereo[(size_t) layer].process (sumL, sumR, frkWidth);
             }
             else if (osc == diffrakt::OscSP && spRes)
             {
@@ -1498,7 +1485,6 @@ private:
     std::array<granular::GranularEngine, diffrakt::kNumLayers> granEngines;
     std::array<spectral::Table, diffrakt::kNumLayers> spTables;
     std::array<spectral::FakeStereo, diffrakt::kNumLayers> spStereo;
-    std::array<spectral::FakeStereo, diffrakt::kNumLayers> frkStereo;
     std::array<double, diffrakt::kNumLayers> frkEnvAge {};
     std::array<std::array<resynth::Lane, resynth::kMaxLanes>, diffrakt::kNumLayers> rsLanes;
     std::array<std::shared_ptr<const resynth::Analysis>, diffrakt::kNumLayers> rsHeld;
