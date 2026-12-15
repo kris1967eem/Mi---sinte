@@ -1,4 +1,4 @@
- #pragma once
+#pragma once
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_dsp/juce_dsp.h>
 #include <juce_graphics/juce_graphics.h>
@@ -15,55 +15,60 @@
 namespace frakments
 {
     inline constexpr int kAnalysisFftOrder = 12;
-    inline constexpr int kAnalysisFftSize  = 1 << kAnalysisFftOrder; // 4096 para color/brillo/ruido de nube
+    inline constexpr int kAnalysisFftSize  = 1 << kAnalysisFftOrder; // 4096 para analisis espectral/color
     inline constexpr int kPartFftOrder     = 13;
-    inline constexpr int kPartFftSize      = 1 << kPartFftOrder;     // 8192 (~186 ms) para parciales de alta precision
+    inline constexpr int kPartFftSize      = 1 << kPartFftOrder;     // 8192 (~186 ms) para resolucion de parciales
     inline constexpr int kFragRawLen       = 16384;                  // ~371 ms de audio capturado por grano
-    inline constexpr int kMaxPartials      = 64;                     // Hasta 64 parciales estereo por grano
-    inline constexpr int kNumPartialFrames = 8;                      // 8 tramas temporales por fragmento
+    inline constexpr int kMaxPartials      = 48;                     // hasta 48 parciales estereo por grano
+    inline constexpr int kCtrlBlock        = 16;                     // control-rate cada 16 muestras
+    inline constexpr int kMaxActiveSlots   = 72;                     // pool de parciales activos tras fusion anti-batido
     inline constexpr int kSineLutOrder     = 12;
-    inline constexpr int kSineLutSize      = 1 << kSineLutOrder;     // 4096 muestras para LUT senoidal rapida
-    inline constexpr int kSineLutMask      = kSineLutSize - 1;
-    inline constexpr int kChorusBufSize    = 1024;                   // Buffer para chorus dimensional estereo (ORGANIC)
+    inline constexpr int kSineLutSize      = 1 << kSineLutOrder;     // 4096 muestras + 1 guardia
+    inline constexpr uint32_t kSineShift   = 32u - static_cast<uint32_t> (kSineLutOrder);
+    inline constexpr uint32_t kSineFracMask = (1u << kSineShift) - 1u;
+    inline constexpr float kSineInvFrac    = 1.0f / static_cast<float> (1u << kSineShift);
+    inline constexpr int kChorusBufSize    = 1024;
     inline constexpr int kChorusMask       = kChorusBufSize - 1;
     inline constexpr int kMaxCloudFrags    = 36;
     inline constexpr int kMaxTimelineNodes = 24;
     inline constexpr int kNumNoiseBands    = 16;
     inline constexpr float kC4Hz           = 261.625565f;
+    inline constexpr float kTwoPiF         = 6.28318530718f;
+    inline constexpr float kHalfPiF        = 1.57079632679f;
+    inline constexpr float kPiF            = 3.14159265359f;
 
-    inline const float* getSineLut() noexcept
+    inline const std::array<float, kSineLutSize + 1>& getSineLut() noexcept
     {
-        struct SineLut
+        static const auto lut = [] ()
         {
-            std::array<float, kSineLutSize + 1> table {};
-            SineLut()
-            {
-                for (int i = 0; i <= kSineLutSize; ++i)
-                    table[static_cast<size_t> (i)] = static_cast<float> (
-                        std::sin (6.2831853071795864769 * static_cast<double> (i) / static_cast<double> (kSineLutSize)));
-            }
-        };
-        static const SineLut lut;
-        return lut.table.data();
+            std::array<float, kSineLutSize + 1> t {};
+            for (int i = 0; i < kSineLutSize; ++i)
+                t[static_cast<size_t> (i)] = std::sin (kTwoPiF * static_cast<float> (i) / static_cast<float> (kSineLutSize));
+            t[static_cast<size_t> (kSineLutSize)] = t[0];
+            return t;
+        }();
+        return lut;
     }
 
-    inline float lookupSine32 (const float* lut, uint32_t ph32) noexcept
+    inline float lookupSine32 (uint32_t phase, const float* lut) noexcept
     {
-        const uint32_t idx = ph32 >> (32 - kSineLutOrder);
-        const uint32_t fracBits = ph32 & ((1u << (32 - kSineLutOrder)) - 1u);
-        constexpr float kInvFrac = 1.0f / static_cast<float> (1u << (32 - kSineLutOrder));
-        const float frac = static_cast<float> (fracBits) * kInvFrac;
+        const uint32_t idx = phase >> kSineShift;
+        const float frac = static_cast<float> (phase & kSineFracMask) * kSineInvFrac;
         const float y0 = lut[idx];
-        const float y1 = lut[idx + 1u];
-        return y0 + (y1 - y0) * frac;
+        return y0 + (lut[idx + 1u] - y0) * frac;
     }
 
     inline void computeConstantPowerStereoPan (float pan, float& gLL, float& gLR, float& gRL, float& gRR) noexcept
     {
         const float p = std::clamp (pan, -1.0f, 1.0f);
-        const float angle = (p + 1.0f) * 0.7853981634f; // (p + 1) * pi / 4
-        constexpr float kSqrt2 = 1.4142135624f;
-        constexpr float kInvSqrt2 = 0.7071067812f;
+        if (std::abs (p) < 1.0e-5f)
+        {
+            gLL = 1.0f; gLR = 0.0f; gRL = 0.0f; gRR = 1.0f;
+            return;
+        }
+        const float angle = (p + 1.0f) * 0.7853981633974483f;
+        constexpr float kSqrt2 = 1.4142135623730951f;
+        constexpr float kInvSqrt2 = 0.7071067811865475f;
         const float cL = std::cos (angle) * kSqrt2;
         const float cR = std::sin (angle) * kSqrt2;
 
@@ -108,23 +113,20 @@ namespace frakments
         float timelinePos = 0.0f;  // 0..1
         float level = 1.0f;        // 0..1.5
         float pitchSemis = 0.0f;   // -24..+24
-        float straighten = 0.0f;   // 0..1 (0 = evolucion original, 1 = wavetable estable conservando acordes)
+        float straighten = 0.0f;   // 0..1 (0 = timbre fiel real del sample, 1 = aplanado tipo wavetable)
         float detail = 1.0f;       // 0..1 (1 = todos los parciales, 0 = senoidal pura)
-        float noise = 0.0f;        // 0..1 (convierte cada parcial en ruido afinado)
-        float organic = 0.0f;      // 0..1 (amplitud estereo y chorus dimensional)
-        float pan = 0.0f;          // -1..+1 (-1 = L100, 0 = C, +1 = R100)
+        float noise = 0.0f;        // 0..1 (convierte progresivamente los parciales en ruido afinado)
+        float organic = 0.0f;      // 0..1 (movimiento + amplitud estereo + chorus dimensional)
+        float pan = 0.0f;          // -1..+1 panoramizacion estereo individual del grano
         juce::Colour colour { 0xff2ee6a6 };
     };
 
-    struct PartialData
+    struct Partial
     {
-        float baseRatio = 1.0f;    // Frecuencia relativa a refFreqHz
-        float phase0 = 0.0f;       // Fase inicial normalizada 0..1
-        std::array<float, kNumPartialFrames> ampL {};
-        std::array<float, kNumPartialFrames> ampR {};
-        std::array<float, kNumPartialFrames> freqScale {};
-        float meanAmpL = 0.0f;
-        float meanAmpR = 0.0f;
+        float baseRatio = 1.0f;
+        float straightRatio = 1.0f;
+        float ampL = 0.0f;
+        float ampR = 0.0f;
         float flatAmpL = 0.0f;
         float flatAmpR = 0.0f;
         float power = 0.0f;
@@ -132,16 +134,14 @@ namespace frakments
 
     struct BakedAudio
     {
-        int cloudIndex = -1;
         uint64_t sampleRevision = 0;
+        int cloudIndex = -1;
         float refFreqHz = kC4Hz;
         float bakedSampleRate = 44100.0f;
         float noiseBright = 0.5f;
         float noiseWarmth = 0.5f;
         int numPartials = 0;
-        int numFrames = 1;
-        float normGain = 1.0f;
-        std::array<PartialData, kMaxPartials> partials {};
+        std::array<Partial, kMaxPartials> partials {};
     };
 
     struct BakedNode
@@ -183,7 +183,6 @@ namespace frakments
         if (maxLag <= minLag + 2)
             return;
 
-        std::vector<double> diff (static_cast<size_t> (maxLag + 1), 0.0);
         std::vector<double> cmndf (static_cast<size_t> (maxLag + 1), 1.0);
         const int nCmp = winN - maxLag;
 
@@ -196,7 +195,6 @@ namespace frakments
                 const double dv = static_cast<double> (samples[n]) - static_cast<double> (samples[n + tau]);
                 dSum += dv * dv;
             }
-            diff[static_cast<size_t> (tau)] = dSum;
             runningSum += dSum;
             cmndf[static_cast<size_t> (tau)] = (runningSum > 1.0e-12) ? (dSum * static_cast<double> (tau) / runningSum) : 1.0;
         }
@@ -293,30 +291,31 @@ namespace frakments
         }
     }
 
+    // Nube de fabrica estereo real sin batidos artificiales internos en la fundamental
     inline std::vector<Fragment> createDefaultCloud()
     {
         std::vector<Fragment> cloud;
         cloud.reserve (16);
 
-        struct PresetSpec { float bright; float noise; float oddMix; float inharm; float hue; };
+        struct PresetSpec { float bright; float noise; float oddMix; float inharm; float hue; float width; };
         static constexpr PresetSpec kSpecs[16] =
         {
-            { 0.12f, 0.04f, 0.20f, 0.00f, 0.02f },
-            { 0.22f, 0.08f, 0.55f, 0.02f, 0.08f },
-            { 0.30f, 0.14f, 0.70f, 0.06f, 0.14f },
-            { 0.38f, 0.06f, 0.35f, 0.01f, 0.20f },
-            { 0.45f, 0.18f, 0.60f, 0.08f, 0.28f },
-            { 0.52f, 0.10f, 0.85f, 0.03f, 0.36f },
-            { 0.58f, 0.22f, 0.50f, 0.12f, 0.43f },
-            { 0.65f, 0.10f, 0.40f, 0.05f, 0.49f },
-            { 0.72f, 0.16f, 0.75f, 0.14f, 0.55f },
-            { 0.78f, 0.25f, 0.65f, 0.10f, 0.61f },
-            { 0.84f, 0.10f, 0.45f, 0.18f, 0.67f },
-            { 0.88f, 0.18f, 0.80f, 0.12f, 0.73f },
-            { 0.92f, 0.08f, 0.30f, 0.20f, 0.79f },
-            { 0.95f, 0.30f, 0.90f, 0.16f, 0.85f },
-            { 0.60f, 0.35f, 0.50f, 0.07f, 0.91f },
-            { 0.42f, 0.12f, 0.95f, 0.22f, 0.97f }
+            { 0.12f, 0.04f, 0.20f, 0.00f, 0.02f, 0.18f },
+            { 0.22f, 0.08f, 0.55f, 0.01f, 0.08f, 0.28f },
+            { 0.30f, 0.14f, 0.70f, 0.03f, 0.14f, 0.35f },
+            { 0.38f, 0.06f, 0.35f, 0.00f, 0.20f, 0.42f },
+            { 0.45f, 0.18f, 0.60f, 0.04f, 0.28f, 0.50f },
+            { 0.52f, 0.10f, 0.85f, 0.01f, 0.36f, 0.32f },
+            { 0.58f, 0.22f, 0.50f, 0.07f, 0.43f, 0.58f },
+            { 0.65f, 0.10f, 0.40f, 0.02f, 0.49f, 0.48f },
+            { 0.72f, 0.16f, 0.75f, 0.09f, 0.55f, 0.62f },
+            { 0.78f, 0.25f, 0.65f, 0.05f, 0.61f, 0.52f },
+            { 0.84f, 0.10f, 0.45f, 0.11f, 0.67f, 0.68f },
+            { 0.88f, 0.18f, 0.80f, 0.07f, 0.73f, 0.55f },
+            { 0.92f, 0.08f, 0.30f, 0.12f, 0.79f, 0.72f },
+            { 0.95f, 0.30f, 0.90f, 0.08f, 0.85f, 0.64f },
+            { 0.60f, 0.35f, 0.50f, 0.04f, 0.91f, 0.74f },
+            { 0.42f, 0.12f, 0.95f, 0.14f, 0.97f, 0.46f }
         };
 
         for (int i = 0; i < 16; ++i)
@@ -326,7 +325,7 @@ namespace frakments
             f.id = i;
             f.brightness = sp.bright;
             f.noisiness = sp.noise;
-            f.energy = 0.76f;
+            f.energy = 0.78f;
             f.sourcePos01 = static_cast<float> (i) / 15.0f;
             f.cloudX = 0.07f + 0.86f * f.sourcePos01;
             f.cloudY = 0.15f + 0.70f * (1.0f - sp.bright);
@@ -344,32 +343,37 @@ namespace frakments
             {
                 const bool isOdd = (h % 2) == 1;
                 const float oddW = isOdd ? 1.0f : (1.0f - 0.60f * sp.oddMix);
-                const float det = std::sin (static_cast<float> (h) * 2.13f + static_cast<float> (i) * 1.7f) * sp.inharm * 0.18f;
+                // Fundamental (h=1) y 2o armonico limpios para cero wobble/wah-wah al sostener o hacer morph
+                const float det = (h >= 3)
+                    ? (std::sin (static_cast<float> (h) * 2.13f + static_cast<float> (i) * 1.7f) * sp.inharm * 0.22f)
+                    : 0.0f;
                 const float ratio = std::max (1.0f, static_cast<float> (h) + det);
                 const float mag = std::pow (static_cast<float> (h), -roll) * oddW
                                 * (0.68f + 0.32f * std::cos (static_cast<float> (h) * (0.45f + sp.bright * 1.1f) + static_cast<float> (i)));
+
+                const float panH = (h == 1) ? 0.0f
+                    : std::sin (static_cast<float> (h) * 1.61803f + static_cast<float> (i) * 0.85f) * sp.width * 0.68f;
+                const float ang = (panH + 1.0f) * 0.78539816f;
+                const float magL = mag * std::cos (ang) * 1.4142135f;
+                const float magR = mag * std::sin (ang) * 1.4142135f;
+
                 const float ph0 = 3.14159265f * static_cast<float> (h) * static_cast<float> (h + 1) / 24.0f + static_cast<float> (i) * 0.41f;
                 const double w1 = wBase * static_cast<double> (ratio);
-                const double w2 = wBase * static_cast<double> (ratio) * (1.0 + 0.0020 * static_cast<double> ((h & 1) ? 1.0 : -1.0));
-                const float panR = 0.5f + 0.22f * std::sin (static_cast<float> (h) * 1.37f + static_cast<float> (i));
-                const float panL = 1.0f - panR;
 
                 for (int s = 0; s < kFragRawLen; ++s)
                 {
-                    const double ds = static_cast<double> (s);
-                    const float s1 = std::sin (static_cast<float> (w1 * ds) + ph0);
-                    const float s2 = std::sin (static_cast<float> (w2 * ds) + ph0 + 0.7f);
-                    f.rawAudioL[static_cast<size_t> (s)] += mag * (s1 * panL + s2 * 0.45f);
-                    f.rawAudioR[static_cast<size_t> (s)] += mag * (s1 * panR + s2 * 0.45f);
+                    const float osc = std::sin (static_cast<float> (w1 * static_cast<double> (s)) + ph0);
+                    f.rawAudioL[static_cast<size_t> (s)] += magL * osc;
+                    f.rawAudioR[static_cast<size_t> (s)] += magR * osc;
                 }
             }
 
             double eSum = 0.0;
             for (int s = 0; s < kFragRawLen; ++s)
             {
-                const double sl = static_cast<double> (f.rawAudioL[static_cast<size_t> (s)]);
-                const double sr = static_cast<double> (f.rawAudioR[static_cast<size_t> (s)]);
-                eSum += 0.5 * (sl * sl + sr * sr);
+                const double l = static_cast<double> (f.rawAudioL[static_cast<size_t> (s)]);
+                const double r = static_cast<double> (f.rawAudioR[static_cast<size_t> (s)]);
+                eSum += 0.5 * (l * l + r * r);
             }
             const float invRms = 0.25f / static_cast<float> (std::sqrt (std::max (1.0e-8, eSum / static_cast<double> (kFragRawLen))));
             for (int s = 0; s < kFragRawLen; ++s)
@@ -391,6 +395,7 @@ namespace frakments
         return cloud;
     }
 
+    // Analiza el sample completo capturando fragmentos estereo reales
     inline std::vector<Fragment> analyzeSampleToCloud (const SamplerData& data)
     {
         if (data.numSamples < 256 || data.ch0.empty())
@@ -398,22 +403,15 @@ namespace frakments
 
         const int totalSamples = data.numSamples;
         const double sr = data.sampleRate > 0.0 ? data.sampleRate : 44100.0;
-        const bool hasRight = (data.numChannels > 1 && static_cast<int> (data.ch1.size()) >= totalSamples);
+        const bool hasCh1 = (data.numChannels > 1 && static_cast<int> (data.ch1.size()) >= totalSamples);
 
-        auto readMonoSum = [&] (int idx) noexcept -> float
+        auto readMonoSample = [&] (int idx, bool useLeftOnly) noexcept -> float
         {
             const int ci = std::clamp (idx, 0, totalSamples - 1);
             const float s0 = data.ch0[static_cast<size_t> (ci)];
-            if (hasRight)
+            if (hasCh1 && ! useLeftOnly)
                 return 0.5f * (s0 + data.ch1[static_cast<size_t> (ci)]);
             return s0;
-        };
-
-        auto readStereoPair = [&] (int idx, float& outL, float& outR) noexcept
-        {
-            const int ci = std::clamp (idx, 0, totalSamples - 1);
-            outL = data.ch0[static_cast<size_t> (ci)];
-            outR = hasRight ? data.ch1[static_cast<size_t> (ci)] : outL;
         };
 
         constexpr int kScanSteps = 160;
@@ -432,9 +430,8 @@ namespace frakments
             int cnt = 0;
             for (int i = 0; i < rmsSpan; i += 4)
             {
-                float sL = 0.0f, sR = 0.0f;
-                readStereoPair (st + i, sL, sR);
-                e += 0.5 * (static_cast<double> (sL) * static_cast<double> (sL) + static_cast<double> (sR) * static_cast<double> (sR));
+                const float s = readMonoSample (st + i, false);
+                e += static_cast<double> (s) * static_cast<double> (s);
                 ++cnt;
             }
             const float rms = static_cast<float> (std::sqrt (e / static_cast<double> (std::max (1, cnt))));
@@ -468,6 +465,7 @@ namespace frakments
 
         juce::dsp::FFT fft (kAnalysisFftOrder);
         std::vector<float> fftBuf (static_cast<size_t> (kAnalysisFftSize * 2), 0.0f);
+
         const int numBins = kAnalysisFftSize / 2;
         const float binHz = static_cast<float> (sr / static_cast<double> (kAnalysisFftSize));
 
@@ -484,8 +482,8 @@ namespace frakments
             const int rawLen = std::min (kFragRawLen, totalSamples);
             const int sliceStart = std::clamp (center - rawLen / 2, 0, std::max (0, totalSamples - rawLen));
 
-            bool useLeftOnlyForAna = false;
-            if (hasRight)
+            bool useLeftOnly = false;
+            if (hasCh1)
             {
                 double dotLR = 0.0, eL = 0.0, eR = 0.0;
                 for (int i = 0; i < rawLen; i += 4)
@@ -499,29 +497,31 @@ namespace frakments
                 }
                 const double denom = std::sqrt (std::max (1.0e-12, eL * eR));
                 if (dotLR < -0.35 * denom)
-                    useLeftOnlyForAna = true;
+                    useLeftOnly = true;
             }
 
             Fragment frag;
             frag.id = fi;
             frag.sampleRate = static_cast<float> (sr);
             frag.sourcePos01 = static_cast<float> (center) / static_cast<float> (std::max (1, totalSamples - 1));
-            frag.isStereo = hasRight;
+            frag.isStereo = hasCh1;
             frag.rawAudioL.resize (static_cast<size_t> (rawLen));
             frag.rawAudioR.resize (static_cast<size_t> (rawLen));
 
-            std::vector<float> anaMono (static_cast<size_t> (rawLen));
+            std::vector<float> monoSlice (static_cast<size_t> (rawLen));
             double rmsAcc = 0.0;
             for (int i = 0; i < rawLen; ++i)
             {
-                float sL = 0.0f, sR = 0.0f;
-                readStereoPair (sliceStart + i, sL, sR);
-                frag.rawAudioL[static_cast<size_t> (i)] = sL;
-                frag.rawAudioR[static_cast<size_t> (i)] = sR;
-                const float sAna = useLeftOnlyForAna ? sL : readMonoSum (sliceStart + i);
-                anaMono[static_cast<size_t> (i)] = sAna;
-                rmsAcc += 0.5 * (static_cast<double> (sL) * static_cast<double> (sL)
-                               + static_cast<double> (sR) * static_cast<double> (sR));
+                const int ci = std::clamp (sliceStart + i, 0, totalSamples - 1);
+                const float sl = data.ch0[static_cast<size_t> (ci)];
+                const float srSamp = hasCh1 ? data.ch1[static_cast<size_t> (ci)] : sl;
+                frag.rawAudioL[static_cast<size_t> (i)] = sl;
+                frag.rawAudioR[static_cast<size_t> (i)] = srSamp;
+
+                const float sm = useLeftOnly ? sl : (0.5f * (sl + srSamp));
+                monoSlice[static_cast<size_t> (i)] = sm;
+                rmsAcc += 0.5 * (static_cast<double> (sl) * static_cast<double> (sl)
+                               + static_cast<double> (srSamp) * static_cast<double> (srSamp));
             }
             const float fragRms = static_cast<float> (std::sqrt (rmsAcc / static_cast<double> (std::max (1, rawLen))));
             frag.energy = std::clamp (fragRms / std::max (1.0e-5f, maxRms), 0.12f, 1.0f);
@@ -540,8 +540,8 @@ namespace frakments
                 const int padOff = (kAnalysisFftSize - anaSubLen) / 2;
                 for (int i = 0; i < anaSubLen; ++i)
                 {
-                    const float wAna = 0.5f * (1.0f - std::cos (6.28318530718f * static_cast<float> (i) / static_cast<float> (std::max (1, anaSubLen - 1))));
-                    fftBuf[static_cast<size_t> (padOff + i)] = anaMono[static_cast<size_t> (subSt + i)] * wAna;
+                    const float wAna = 0.5f * (1.0f - std::cos (kTwoPiF * static_cast<float> (i) / static_cast<float> (std::max (1, anaSubLen - 1))));
+                    fftBuf[static_cast<size_t> (padOff + i)] = monoSlice[static_cast<size_t> (subSt + i)] * wAna;
                 }
                 fft.performRealOnlyForwardTransform (fftBuf.data());
 
@@ -557,14 +557,13 @@ namespace frakments
             double weightedLogFreq = 0.0;
             double logMagSum = 0.0;
             double linMagSum = 0.0;
-            const double logSpan = std::log2 (16000.0 / 40.0);
             for (int b = 2; b < numBins; ++b)
             {
                 const float hz = static_cast<float> (b) * binHz;
                 if (hz >= 40.0f && hz <= 16000.0f)
                 {
                     const float m = avgMag[static_cast<size_t> (b)];
-                    const double logF = std::log2 (static_cast<double> (hz) / 40.0) / logSpan;
+                    const double logF = std::log2 (static_cast<double> (hz) / 40.0) / std::log2 (16000.0 / 40.0);
                     sumMag += static_cast<double> (m);
                     weightedLogFreq += logF * static_cast<double> (m);
                     linMagSum += static_cast<double> (m) + 1.0e-7;
@@ -601,7 +600,7 @@ namespace frakments
             float estHz = kC4Hz, estClarity = 0.0f;
             const int pitchWin = std::min (4096, rawLen);
             const int pitchOff = std::max (0, (rawLen - pitchWin) / 2);
-            estimatePitchCmndf (anaMono.data() + pitchOff, pitchWin, sr, estHz, estClarity);
+            estimatePitchCmndf (monoSlice.data() + pitchOff, pitchWin, sr, estHz, estClarity);
             if (estClarity >= 0.78f && frag.energy >= 0.16f)
                 pitchCandidates.push_back ({ estHz, estClarity * frag.energy });
 
@@ -671,12 +670,12 @@ namespace frakments
         return cloud;
     }
 
-    // Extrae hasta 64 parciales estereo de alta resolucion (FFT 8192) sobre 8 tramas temporales
-    inline std::shared_ptr<const BakedAudio> bakeAudio (const Fragment& frag, int cloudIdx, uint64_t sampleRevision)
+    // Extrae los parciales estereo estables (promediado RMS por banda, cero wobble al sostener)
+    inline std::shared_ptr<const BakedAudio> bakeAudio (const Fragment& frag, int cloudIdx, uint64_t sampleRev)
     {
         auto audio = std::make_shared<BakedAudio>();
+        audio->sampleRevision = sampleRev;
         audio->cloudIndex = cloudIdx;
-        audio->sampleRevision = sampleRevision;
         audio->refFreqHz = std::max (20.0f, frag.refFreqHz);
         audio->bakedSampleRate = frag.sampleRate > 0.0f ? frag.sampleRate : 44100.0f;
 
@@ -691,269 +690,279 @@ namespace frakments
         audio->noiseWarmth = std::clamp (static_cast<float> (lowN  / totN), 0.10f, 0.95f);
 
         const int rawLen = static_cast<int> (frag.rawAudioL.size());
-        if (rawLen < 64)
+        if (rawLen < 32)
             return audio;
 
-        const bool hasStereo = frag.isStereo && (static_cast<int> (frag.rawAudioR.size()) == rawLen);
-
+        const bool hasRight = frag.isStereo && static_cast<int> (frag.rawAudioR.size()) == rawLen;
         juce::dsp::FFT fft (kPartFftOrder);
         const int numBins = kPartFftSize / 2;
-        const float binHz = audio->bakedSampleRate / static_cast<float> (kPartFftSize);
         const int anaWinLen = std::min (kPartFftSize, rawLen);
-        const int numFrames = (rawLen >= kPartFftSize + 512) ? kNumPartialFrames
-                            : (rawLen >= 2048 ? 4 : 1);
-        audio->numFrames = numFrames;
+        const int numAnaFrames = (rawLen >= kPartFftSize + 1024) ? 5 : 1;
+        const float binHz = audio->bakedSampleRate / static_cast<float> (kPartFftSize);
 
         std::vector<float> hann (static_cast<size_t> (anaWinLen), 0.0f);
         for (int n = 0; n < anaWinLen; ++n)
-            hann[static_cast<size_t> (n)] = 0.5f * (1.0f - std::cos (6.28318530718f * static_cast<float> (n) / static_cast<float> (std::max (1, anaWinLen - 1))));
+            hann[static_cast<size_t> (n)] = 0.5f * (1.0f - std::cos (kTwoPiF * static_cast<float> (n) / static_cast<float> (std::max (1, anaWinLen - 1))));
 
-        // Para ventana Hann sobre 3 bins adyacentes, sum(|X[k]|^2) = (0.306186 * N * A)^2
-        const float ampScale = 1.0f / (0.306186f * static_cast<float> (std::max (1, anaWinLen)));
+        std::vector<float> fftBufL (static_cast<size_t> (kPartFftSize * 2), 0.0f);
+        std::vector<float> fftBufR (static_cast<size_t> (kPartFftSize * 2), 0.0f);
+        std::vector<double> avgPowL (static_cast<size_t> (numBins), 0.0);
+        std::vector<double> avgPowR (static_cast<size_t> (numBins), 0.0);
 
-        std::vector<std::vector<float>> reL (static_cast<size_t> (numFrames), std::vector<float> (static_cast<size_t> (numBins), 0.0f));
-        std::vector<std::vector<float>> imL (static_cast<size_t> (numFrames), std::vector<float> (static_cast<size_t> (numBins), 0.0f));
-        std::vector<std::vector<float>> reR (static_cast<size_t> (numFrames), std::vector<float> (static_cast<size_t> (numBins), 0.0f));
-        std::vector<std::vector<float>> imR (static_cast<size_t> (numFrames), std::vector<float> (static_cast<size_t> (numBins), 0.0f));
-        std::vector<float> avgPow (static_cast<size_t> (numBins), 0.0f);
-        std::vector<float> fftWork (static_cast<size_t> (kPartFftSize * 2), 0.0f);
-
-        for (int f = 0; f < numFrames; ++f)
+        for (int f = 0; f < numAnaFrames; ++f)
         {
-            const int st = (numFrames <= 1) ? 0
-                : static_cast<int> (std::round (static_cast<double> (f) / static_cast<double> (numFrames - 1)
-                                                * static_cast<double> (std::max (0, rawLen - anaWinLen))));
+            const int st = (numAnaFrames == 1)
+                ? 0
+                : static_cast<int> (std::round (static_cast<double> (f) / static_cast<double> (numAnaFrames - 1) * static_cast<double> (rawLen - anaWinLen)));
             const int padOff = (kPartFftSize - anaWinLen) / 2;
 
-            std::fill (fftWork.begin(), fftWork.end(), 0.0f);
+            std::fill (fftBufL.begin(), fftBufL.end(), 0.0f);
             for (int n = 0; n < anaWinLen; ++n)
-                fftWork[static_cast<size_t> (padOff + n)] = frag.rawAudioL[static_cast<size_t> (st + n)] * hann[static_cast<size_t> (n)];
-            fft.performRealOnlyForwardTransform (fftWork.data());
+                fftBufL[static_cast<size_t> (padOff + n)] = frag.rawAudioL[static_cast<size_t> (st + n)] * hann[static_cast<size_t> (n)];
+            fft.performRealOnlyForwardTransform (fftBufL.data());
+
+            if (hasRight)
+            {
+                std::fill (fftBufR.begin(), fftBufR.end(), 0.0f);
+                for (int n = 0; n < anaWinLen; ++n)
+                    fftBufR[static_cast<size_t> (padOff + n)] = frag.rawAudioR[static_cast<size_t> (st + n)] * hann[static_cast<size_t> (n)];
+                fft.performRealOnlyForwardTransform (fftBufR.data());
+            }
 
             for (int b = 1; b < numBins; ++b)
             {
-                const float r = fftWork[static_cast<size_t> (2 * b)];
-                const float m = fftWork[static_cast<size_t> (2 * b + 1)];
-                reL[static_cast<size_t> (f)][static_cast<size_t> (b)] = r;
-                imL[static_cast<size_t> (f)][static_cast<size_t> (b)] = m;
-                avgPow[static_cast<size_t> (b)] += (r * r + m * m);
-            }
+                const double reL = static_cast<double> (fftBufL[static_cast<size_t> (2 * b)]);
+                const double imL = static_cast<double> (fftBufL[static_cast<size_t> (2 * b + 1)]);
+                const double pL = reL * reL + imL * imL;
+                avgPowL[static_cast<size_t> (b)] += pL;
 
-            if (hasStereo)
-            {
-                std::fill (fftWork.begin(), fftWork.end(), 0.0f);
-                for (int n = 0; n < anaWinLen; ++n)
-                    fftWork[static_cast<size_t> (padOff + n)] = frag.rawAudioR[static_cast<size_t> (st + n)] * hann[static_cast<size_t> (n)];
-                fft.performRealOnlyForwardTransform (fftWork.data());
-
-                for (int b = 1; b < numBins; ++b)
+                if (hasRight)
                 {
-                    const float r = fftWork[static_cast<size_t> (2 * b)];
-                    const float m = fftWork[static_cast<size_t> (2 * b + 1)];
-                    reR[static_cast<size_t> (f)][static_cast<size_t> (b)] = r;
-                    imR[static_cast<size_t> (f)][static_cast<size_t> (b)] = m;
-                    avgPow[static_cast<size_t> (b)] += (r * r + m * m);
+                    const double reR = static_cast<double> (fftBufR[static_cast<size_t> (2 * b)]);
+                    const double imR = static_cast<double> (fftBufR[static_cast<size_t> (2 * b + 1)]);
+                    avgPowR[static_cast<size_t> (b)] += (reR * reR + imR * imR);
                 }
-            }
-            else
-            {
-                reR[static_cast<size_t> (f)] = reL[static_cast<size_t> (f)];
-                imR[static_cast<size_t> (f)] = imL[static_cast<size_t> (f)];
-                for (int b = 1; b < numBins; ++b)
-                    avgPow[static_cast<size_t> (b)] *= 2.0f;
+                else
+                {
+                    avgPowR[static_cast<size_t> (b)] += pL;
+                }
             }
         }
 
-        const float invFrame2 = 1.0f / static_cast<float> (2 * numFrames);
+        const double invFrames = 1.0 / static_cast<double> (numAnaFrames);
+        std::vector<float> totalMag (static_cast<size_t> (numBins), 0.0f);
+        float globalMaxMag = 0.0f;
         for (int b = 1; b < numBins; ++b)
-            avgPow[static_cast<size_t> (b)] *= invFrame2;
-
-        struct PeakCand { int bin; float hz; float pow; };
-        std::vector<PeakCand> cands;
-        const int minBin = std::max (3, static_cast<int> (std::ceil (24.0f / binHz)));
-        const int maxBin = std::min (numBins - 2, static_cast<int> (std::floor (18000.0f / binHz)));
-
-        for (int b = minBin; b < maxBin; ++b)
         {
-            const float p0 = avgPow[static_cast<size_t> (b - 1)];
-            const float p1 = avgPow[static_cast<size_t> (b)];
-            const float p2 = avgPow[static_cast<size_t> (b + 1)];
-            if (p1 > p0 && p1 >= p2 && p1 > 1.0e-12f)
-            {
-                const double y0 = std::log (std::max (1.0e-18, static_cast<double> (p0)));
-                const double y1 = std::log (std::max (1.0e-18, static_cast<double> (p1)));
-                const double y2 = std::log (std::max (1.0e-18, static_cast<double> (p2)));
-                const double denom = y0 - 2.0 * y1 + y2;
-                double delta = 0.0;
-                if (denom < -1.0e-12)
-                    delta = std::clamp (0.5 * (y0 - y2) / denom, -0.5, 0.5);
-                const float hz = static_cast<float> ((static_cast<double> (b) + delta) * static_cast<double> (binHz));
-                cands.push_back ({ b, hz, p1 });
-            }
+            avgPowL[static_cast<size_t> (b)] *= invFrames;
+            avgPowR[static_cast<size_t> (b)] *= invFrames;
+            const float m = static_cast<float> (std::sqrt (0.5 * (avgPowL[static_cast<size_t> (b)] + avgPowR[static_cast<size_t> (b)])));
+            totalMag[static_cast<size_t> (b)] = m;
+            globalMaxMag = std::max (globalMaxMag, m);
         }
 
-        if (cands.empty())
+        if (globalMaxMag <= 1.0e-7f)
+            return audio;
+
+        struct RawPeak
         {
-            int bestB = minBin;
-            float bestP = 0.0f;
-            for (int b = minBin; b < maxBin; ++b)
-            {
-                if (avgPow[static_cast<size_t> (b)] > bestP)
-                {
-                    bestP = avgPow[static_cast<size_t> (b)];
-                    bestB = b;
-                }
-            }
-            cands.push_back ({ bestB, static_cast<float> (bestB) * binHz, std::max (1.0e-6f, bestP) });
+            float hz = kC4Hz;
+            float ampL = 0.0f;
+            float ampR = 0.0f;
+            float power = 0.0f;
+            float sortScore = 0.0f;
+        };
+
+        std::vector<RawPeak> peaks;
+        peaks.reserve (256);
+
+        const int minBin = std::max (2, static_cast<int> (std::ceil (28.0f / binHz)));
+        const int maxBin = std::min (numBins - 3, static_cast<int> (std::floor (17500.0f / binHz)));
+        const float magFloor = globalMaxMag * 0.0022f;
+
+        for (int b = minBin; b <= maxBin; ++b)
+        {
+            const float mc = totalMag[static_cast<size_t> (b)];
+            const float ml = totalMag[static_cast<size_t> (b - 1)];
+            const float mr = totalMag[static_cast<size_t> (b + 1)];
+            if (mc < magFloor || mc < ml || mc <= mr)
+                continue;
+
+            // Interpolacion log-parabolica sobre el espectro Hann promedio para precision sub-0.1 Hz
+            const float l0 = std::log (std::max (1.0e-9f, ml));
+            const float l1 = std::log (std::max (1.0e-9f, mc));
+            const float l2 = std::log (std::max (1.0e-9f, mr));
+            const float den = l0 - 2.0f * l1 + l2;
+            const float delta = (std::abs (den) > 1.0e-9f) ? std::clamp (0.5f * (l0 - l2) / den, -0.5f, 0.5f) : 0.0f;
+            const float peakHz = std::max (25.0f, (static_cast<float> (b) + delta) * binHz);
+
+            // Sumar potencia del lobulo principal (b-1..b+1) para energia fiel sin oscilaciones
+            const double pL = avgPowL[static_cast<size_t> (b - 1)] + avgPowL[static_cast<size_t> (b)] + avgPowL[static_cast<size_t> (b + 1)];
+            const double pR = avgPowR[static_cast<size_t> (b - 1)] + avgPowR[static_cast<size_t> (b)] + avgPowR[static_cast<size_t> (b + 1)];
+            const float aL = static_cast<float> (std::sqrt (pL));
+            const float aR = static_cast<float> (std::sqrt (pR));
+            const float pw = static_cast<float> (0.5 * (pL + pR));
+            const float lowMidWeight = 1.0f / (1.0f + 0.00018f * peakHz);
+
+            peaks.push_back ({ peakHz, aL, aR, pw, pw * (0.45f + 0.55f * lowMidWeight) });
         }
 
-        std::sort (cands.begin(), cands.end(), [] (const PeakCand& a, const PeakCand& b)
+        if (peaks.empty())
         {
-            return a.pow > b.pow;
+            RawPeak fb;
+            fb.hz = audio->refFreqHz;
+            fb.ampL = fb.ampR = 1.0f;
+            fb.power = fb.sortScore = 1.0f;
+            peaks.push_back (fb);
+        }
+
+        // Ordenar por potencia descendente para fusionar picos adyacentes (<7.5 Hz o <1.5%) y evitar batido interno
+        std::sort (peaks.begin(), peaks.end(), [] (const RawPeak& a, const RawPeak& b)
+        {
+            return a.power > b.power;
         });
 
-        std::vector<PeakCand> accepted;
-        accepted.reserve (kMaxPartials);
-        for (const auto& c : cands)
+        std::vector<RawPeak> merged;
+        merged.reserve (kMaxPartials);
+        for (const auto& pk : peaks)
         {
-            const float minSep = std::max (binHz * 1.65f, c.hz * 0.012f);
-            bool tooClose = false;
-            for (const auto& a : accepted)
+            bool absorbed = false;
+            const float minSepHz = std::max (7.5f, pk.hz * 0.015f);
+            for (auto& dst : merged)
             {
-                if (std::abs (a.hz - c.hz) < minSep)
+                if (std::abs (pk.hz - dst.hz) < minSepHz)
                 {
-                    tooClose = true;
+                    dst.ampL = std::hypot (dst.ampL, pk.ampL);
+                    dst.ampR = std::hypot (dst.ampR, pk.ampR);
+                    dst.power += pk.power;
+                    const float lowMidWeight = 1.0f / (1.0f + 0.00018f * dst.hz);
+                    dst.sortScore = dst.power * (0.45f + 0.55f * lowMidWeight);
+                    absorbed = true;
                     break;
                 }
             }
-            if (! tooClose)
+            if (! absorbed)
             {
-                accepted.push_back (c);
-                if (static_cast<int> (accepted.size()) >= kMaxPartials)
+                merged.push_back (pk);
+                if (static_cast<int> (merged.size()) >= kMaxPartials * 2)
                     break;
             }
         }
 
-        // Colocar el pico fundamental mas grave y fuerte en indice 0 para que DETAIL = 0% deje una senoidal pura
-        const float maxPow = accepted[0].pow;
-        int fundIdx = 0;
-        float lowestFundHz = 1.0e9f;
-        for (int i = 0; i < static_cast<int> (accepted.size()); ++i)
+        // Identificar parcial 0 (fundamental / tono principal) para que DETAIL = 0% deje una senoidal pura
+        float maxPow = 0.0f;
+        for (const auto& pk : merged)
+            maxPow = std::max (maxPow, pk.power);
+
+        int fundIdx = -1;
+        for (int i = 0; i < static_cast<int> (merged.size()); ++i)
         {
-            if (accepted[static_cast<size_t> (i)].hz <= 1400.0f
-                && accepted[static_cast<size_t> (i)].pow >= maxPow * 0.14f
-                && accepted[static_cast<size_t> (i)].hz < lowestFundHz)
+            const auto& pk = merged[static_cast<size_t> (i)];
+            if (pk.hz <= 1400.0f && pk.power >= maxPow * 0.12f)
             {
-                lowestFundHz = accepted[static_cast<size_t> (i)].hz;
-                fundIdx = i;
+                if (fundIdx < 0 || pk.hz < merged[static_cast<size_t> (fundIdx)].hz)
+                    fundIdx = i;
             }
         }
+        if (fundIdx < 0)
+            fundIdx = 0;
+
         if (fundIdx != 0)
-            std::swap (accepted[0], accepted[static_cast<size_t> (fundIdx)]);
-        if (accepted.size() > 2)
+            std::swap (merged[0], merged[static_cast<size_t> (fundIdx)]);
+
+        if (merged.size() > 2)
         {
-            std::sort (accepted.begin() + 1, accepted.end(), [] (const PeakCand& a, const PeakCand& b)
+            std::sort (merged.begin() + 1, merged.end(), [] (const RawPeak& a, const RawPeak& b)
             {
-                return a.pow > b.pow;
+                return a.sortScore > b.sortScore;
             });
         }
 
-        const int numP = std::min (kMaxPartials, static_cast<int> (accepted.size()));
-        audio->numPartials = numP;
+        const int count = std::min (kMaxPartials, static_cast<int> (merged.size()));
+        audio->numPartials = count;
 
-        double expectedPowerSum = 0.0;
-        for (int p = 0; p < numP; ++p)
+        // Normalizar energia RMS estereo total
+        double sumPow = 0.0;
+        for (int i = 0; i < count; ++i)
+            sumPow += 0.5 * (static_cast<double> (merged[static_cast<size_t> (i)].ampL) * static_cast<double> (merged[static_cast<size_t> (i)].ampL)
+                           + static_cast<double> (merged[static_cast<size_t> (i)].ampR) * static_cast<double> (merged[static_cast<size_t> (i)].ampR));
+
+        const float targetRms = 0.34f * (0.76f + 0.24f * frag.energy);
+        const float gain = (sumPow > 1.0e-12) ? (targetRms / static_cast<float> (std::sqrt (sumPow))) : 0.0f;
+
+        // Detectar hasta 4 notas raiz del acorde para que STRAIGHTEN aplane a tipo wavetable conservando acordes
+        std::vector<float> anchors;
+        anchors.reserve (4);
+        auto snapSemitone = [] (float ratio) noexcept -> float
         {
-            const auto& pk = accepted[static_cast<size_t> (p)];
-            PartialData& pd = audio->partials[static_cast<size_t> (p)];
-            pd.baseRatio = std::max (0.05f, pk.hz / audio->refFreqHz);
-            pd.power = pk.pow;
+            const float st = std::round (12.0f * std::log2 (std::max (0.05f, ratio)));
+            return std::exp2 (st / 12.0f);
+        };
 
-            const int cb = std::clamp (pk.bin, 2, numBins - 3);
-            const float phRad = std::atan2 (imL[0][static_cast<size_t> (cb)], reL[0][static_cast<size_t> (cb)]);
-            float ph01 = phRad * (1.0f / 6.28318530718f);
-            if (ph01 < 0.0f) ph01 += 1.0f;
-            pd.phase0 = ph01;
+        for (int i = 0; i < count && static_cast<int> (anchors.size()) < 4; ++i)
+        {
+            const float r = merged[static_cast<size_t> (i)].hz / audio->refFreqHz;
+            if (i > 0 && merged[static_cast<size_t> (i)].power < maxPow * 0.14f)
+                continue;
 
-            float peakFramePow = 0.0f;
-            std::array<float, kNumPartialFrames> fPow {};
-            for (int f = 0; f < numFrames; ++f)
+            bool isHarmonicOfAnchor = false;
+            for (float anc : anchors)
             {
-                float sPowL = 0.0f, sPowR = 0.0f;
-                for (int k = cb - 1; k <= cb + 1; ++k)
+                const float h = std::round (r / anc);
+                if (h >= 1.0f && h <= 8.0f && std::abs (r / (h * anc) - 1.0f) < 0.032f)
                 {
-                    const float rl = reL[static_cast<size_t> (f)][static_cast<size_t> (k)];
-                    const float ml = imL[static_cast<size_t> (f)][static_cast<size_t> (k)];
-                    const float rr = reR[static_cast<size_t> (f)][static_cast<size_t> (k)];
-                    const float mr = imR[static_cast<size_t> (f)][static_cast<size_t> (k)];
-                    sPowL += rl * rl + ml * ml;
-                    sPowR += rr * rr + mr * mr;
+                    isHarmonicOfAnchor = true;
+                    break;
                 }
-                pd.ampL[static_cast<size_t> (f)] = std::sqrt (sPowL) * ampScale;
-                pd.ampR[static_cast<size_t> (f)] = std::sqrt (sPowR) * ampScale;
-                fPow[static_cast<size_t> (f)] = 0.5f * (sPowL + sPowR);
-                peakFramePow = std::max (peakFramePow, fPow[static_cast<size_t> (f)]);
             }
-
-            double sumL = 0.0, sumR = 0.0, sqL = 0.0, sqR = 0.0;
-            for (int f = 0; f < numFrames; ++f)
+            if (! isHarmonicOfAnchor)
             {
-                const float al = pd.ampL[static_cast<size_t> (f)];
-                const float ar = pd.ampR[static_cast<size_t> (f)];
-                sumL += static_cast<double> (al);
-                sumR += static_cast<double> (ar);
-                sqL  += static_cast<double> (al) * static_cast<double> (al);
-                sqR  += static_cast<double> (ar) * static_cast<double> (ar);
-
-                float fScale = 1.0f;
-                if (fPow[static_cast<size_t> (f)] > peakFramePow * 0.08f)
-                {
-                    auto binPow = [&] (int k) noexcept -> double
-                    {
-                        const float rl = reL[static_cast<size_t> (f)][static_cast<size_t> (k)];
-                        const float ml = imL[static_cast<size_t> (f)][static_cast<size_t> (k)];
-                        const float rr = reR[static_cast<size_t> (f)][static_cast<size_t> (k)];
-                        const float mr = imR[static_cast<size_t> (f)][static_cast<size_t> (k)];
-                        return static_cast<double> (rl * rl + ml * ml + rr * rr + mr * mr);
-                    };
-                    const double y0 = std::log (std::max (1.0e-18, binPow (cb - 1)));
-                    const double y1 = std::log (std::max (1.0e-18, binPow (cb)));
-                    const double y2 = std::log (std::max (1.0e-18, binPow (cb + 1)));
-                    const double denom = y0 - 2.0 * y1 + y2;
-                    double delta = 0.0;
-                    if (denom < -1.0e-12)
-                        delta = std::clamp (0.5 * (y0 - y2) / denom, -0.5, 0.5);
-                    const float frameHz = static_cast<float> ((static_cast<double> (cb) + delta) * static_cast<double> (binHz));
-                    fScale = std::clamp (frameHz / std::max (1.0f, pk.hz), 0.94f, 1.06f);
-                }
-                pd.freqScale[static_cast<size_t> (f)] = fScale;
+                const float snapped = (std::abs (r - 1.0f) < 0.025f) ? 1.0f : snapSemitone (r);
+                anchors.push_back (snapped);
             }
-
-            const double invN = 1.0 / static_cast<double> (numFrames);
-            pd.meanAmpL = static_cast<float> (sumL * invN);
-            pd.meanAmpR = static_cast<float> (sumR * invN);
-            pd.flatAmpL = static_cast<float> (std::sqrt (sqL * invN));
-            pd.flatAmpR = static_cast<float> (std::sqrt (sqR * invN));
-
-            for (int f = numFrames; f < kNumPartialFrames; ++f)
-            {
-                pd.ampL[static_cast<size_t> (f)] = pd.ampL[static_cast<size_t> (numFrames - 1)];
-                pd.ampR[static_cast<size_t> (f)] = pd.ampR[static_cast<size_t> (numFrames - 1)];
-                pd.freqScale[static_cast<size_t> (f)] = 1.0f;
-            }
-
-            expectedPowerSum += 0.25 * (static_cast<double> (pd.flatAmpL) * static_cast<double> (pd.flatAmpL)
-                                      + static_cast<double> (pd.flatAmpR) * static_cast<double> (pd.flatAmpR));
         }
+        if (anchors.empty())
+            anchors.push_back (1.0f);
 
-        const double curRms = std::sqrt (std::max (1.0e-10, expectedPowerSum));
-        const float targetRms = 0.36f * (0.72f + 0.28f * frag.energy);
-        audio->normGain = std::clamp (targetRms / static_cast<float> (curRms), 0.05f, 16.0f);
+        for (int i = 0; i < count; ++i)
+        {
+            const auto& src = merged[static_cast<size_t> (i)];
+            auto& dst = audio->partials[static_cast<size_t> (i)];
+            const float rawR = std::clamp (src.hz / audio->refFreqHz, 0.06f, 64.0f);
+            dst.baseRatio = rawR;
+
+            // Cuantizar ratio limpio hacia el armonico mas cercano de alguna nota del acorde (o semitono 12-TET)
+            float bestStraight = snapSemitone (rawR);
+            float bestErr = std::abs (rawR / bestStraight - 1.0f);
+            for (float anc : anchors)
+            {
+                const float h = std::clamp (std::round (rawR / anc), 1.0f, 24.0f);
+                const float cand = h * anc;
+                const float err = std::abs (rawR / cand - 1.0f);
+                if (err < 0.028f && err <= bestErr + 0.008f)
+                {
+                    bestErr = err;
+                    bestStraight = cand;
+                }
+            }
+            dst.straightRatio = std::clamp (bestStraight, 0.06f, 64.0f);
+
+            dst.ampL = src.ampL * gain;
+            dst.ampR = src.ampR * gain;
+            dst.power = 0.5f * (dst.ampL * dst.ampL + dst.ampR * dst.ampR);
+
+            // Envolvente aplanada tipo wavetable para STRAIGHTEN = 100%
+            const float avgLR = 0.5f * (dst.ampL + dst.ampR);
+            const float smoothSlope = 1.0f / (1.0f + 0.14f * std::max (0.0f, dst.straightRatio - 1.0f));
+            const float flatMag = (avgLR * 0.72f + targetRms * 0.18f * smoothSlope) * (0.78f + 0.22f * smoothSlope);
+            dst.flatAmpL = (dst.ampL * 0.40f + flatMag * 0.60f);
+            dst.flatAmpR = (dst.ampR * 0.40f + flatMag * 0.60f);
+        }
 
         return audio;
     }
 
-    inline BakedNode bakeNode (const Fragment& frag, const TimelineNode& node, uint64_t sampleRevision)
+    inline BakedNode makeBakedNode (const TimelineNode& node, std::shared_ptr<const BakedAudio> audio)
     {
         BakedNode out;
         out.timelinePos = node.timelinePos;
@@ -965,7 +974,7 @@ namespace frakments
         out.noiseAmt    = node.noise;
         out.organicAmt  = node.organic;
         out.pan         = node.pan;
-        out.audio       = bakeAudio (frag, node.cloudIndex, sampleRevision);
+        out.audio       = std::move (audio);
         return out;
     }
 
@@ -984,10 +993,10 @@ namespace frakments
         void resetToDefault()
         {
             ++sampleRevision;
-            snapshot.reset();
             cloud = createDefaultCloud();
             sampleName = "ABYSSAL DEFAULT";
             samplePath.clear();
+            snapshot.reset();
             autoPopulateFour();
         }
 
@@ -998,10 +1007,10 @@ namespace frakments
                 return false;
 
             ++sampleRevision;
-            snapshot.reset();
             cloud = std::move (analyzed);
             sampleName = data.name;
             samplePath = fullPath;
+            snapshot.reset();
             autoPopulateFour();
             return true;
         }
@@ -1065,15 +1074,14 @@ namespace frakments
                 const int idx = rng.nextInt (static_cast<int> (cloud.size()));
                 TimelineNode n;
                 n.cloudIndex  = idx;
-                n.timelinePos = (count == 1) ? 0.5f
-                    : std::clamp (static_cast<float> (i) / static_cast<float> (count - 1) + (rng.nextFloat() - 0.5f) * 0.08f, 0.02f, 0.98f);
-                n.level       = 0.85f + rng.nextFloat() * 0.22f;
+                n.timelinePos = (count == 1) ? 0.5f : std::clamp (static_cast<float> (i) / static_cast<float> (count - 1) + (rng.nextFloat() - 0.5f) * 0.08f, 0.02f, 0.98f);
+                n.level       = 0.85f + rng.nextFloat() * 0.25f;
                 static constexpr float kMusicalPitches[5] = { -12.0f, 0.0f, 0.0f, 0.0f, 12.0f };
                 n.pitchSemis  = kMusicalPitches[rng.nextInt (5)];
-                n.straighten  = rng.nextFloat() * 0.30f;
-                n.detail      = 0.70f + rng.nextFloat() * 0.30f;
-                n.noise       = rng.nextFloat() * 0.12f;
-                n.organic     = rng.nextFloat() * 0.35f;
+                n.straighten  = 0.0f;
+                n.detail      = 1.0f;
+                n.noise       = 0.0f;
+                n.organic     = 0.0f;
                 n.pan         = (rng.nextFloat() - 0.5f) * 0.70f;
                 n.colour      = cloud[static_cast<size_t> (idx)].colour;
                 nodes.push_back (n);
@@ -1257,21 +1265,24 @@ namespace frakments
                     }
                 }
 
-                BakedNode bn;
-                bn.timelinePos = n.timelinePos;
-                bn.level       = n.level;
-                bn.pitchSemis  = n.pitchSemis;
-                bn.pitchRatio  = std::exp2 (n.pitchSemis / 12.0f);
-                bn.straighten  = n.straighten;
-                bn.detail      = n.detail;
-                bn.noiseAmt    = n.noise;
-                bn.organicAmt  = n.organic;
-                bn.pan         = n.pan;
-                bn.audio       = (reusedAudio != nullptr)
-                                     ? reusedAudio
-                                     : bakeAudio (cloud[static_cast<size_t> (ci)], ci, sampleRevision);
+                if (reusedAudio == nullptr)
+                {
+                    for (const auto& already : next->nodes)
+                    {
+                        if (already.audio != nullptr
+                            && already.audio->sampleRevision == sampleRevision
+                            && already.audio->cloudIndex == ci)
+                        {
+                            reusedAudio = already.audio;
+                            break;
+                        }
+                    }
+                }
 
-                next->nodes.push_back (std::move (bn));
+                auto audioPtr = (reusedAudio != nullptr)
+                                    ? reusedAudio
+                                    : bakeAudio (cloud[static_cast<size_t> (ci)], ci, sampleRevision);
+                next->nodes.push_back (makeBakedNode (n, std::move (audioPtr)));
             }
 
             snapshot = next;
@@ -1290,47 +1301,383 @@ namespace frakments
         std::atomic<uint32_t> uiRev { 1 };
     };
 
-    // Motor estereo de resintesis por parciales con comportamiento fiel a Abyss y bajo consumo de CPU
+    // Oscilador estereo de parciales con actualizacion control-rate (16 muestras), fusion anti-batido y bajo consumo de CPU
     class FrakmentsOscillator
     {
     public:
         void prepare (double sr)
         {
             sampleRate = sr > 0.0 ? sr : 44100.0;
+            (void) getSineLut();
             reset (0.0f);
         }
 
         void reset (float startPhase01)
         {
+            const float wrapPh = startPhase01 - std::floor (startPhase01);
+            const uint32_t basePh = static_cast<uint32_t> (static_cast<double> (wrapPh) * 4294967296.0);
+
             for (int n = 0; n < kMaxTimelineNodes; ++n)
             {
+                auto& ns = nodeStates[static_cast<size_t> (n)];
                 for (int p = 0; p < kMaxPartials; ++p)
                 {
-                    const double ph = std::fmod (static_cast<double> (startPhase01)
-                                                 + static_cast<double> (p) * 0.17320508
-                                                 + static_cast<double> (n) * 0.0913, 1.0);
-                    ph32[static_cast<size_t> (n)][static_cast<size_t> (p)] = static_cast<uint32_t> (ph * 4294967296.0);
-                    noiseLp[static_cast<size_t> (n)][static_cast<size_t> (p)] = 0.0f;
+                    // Fase inicial coherente entre nodos para que el morphing nunca cancele parciales
+                    ns.phases[static_cast<size_t> (p)] = basePh;
+                    ns.noiseRng[static_cast<size_t> (p)] = 0x9e3779b9u
+                        ^ (static_cast<uint32_t> (n) * 73856093u + static_cast<uint32_t> (p) * 19349663u + 1u);
+                    ns.noiseLp[static_cast<size_t> (p)] = 0.0f;
+                    ns.lastAmpL[static_cast<size_t> (p)] = 0.0f;
+                    ns.lastAmpR[static_cast<size_t> (p)] = 0.0f;
+                    ns.lastPureL[static_cast<size_t> (p)] = 0.0f;
+                    ns.lastPureR[static_cast<size_t> (p)] = 0.0f;
+                    ns.lastNoiseL[static_cast<size_t> (p)] = 0.0f;
+                    ns.lastNoiseR[static_cast<size_t> (p)] = 0.0f;
                 }
             }
+
             nodeGains.fill (0.0f);
             hasInitGains = false;
-            framePhase = static_cast<double> (startPhase01);
-            orgPhase = static_cast<double> (startPhase01);
-            rngState = 0x9e3779b9u ^ static_cast<uint32_t> (startPhase01 * 65535.0f + 1.0f);
+            firstControlTick = true;
+            lastSnapPtr = nullptr;
+            ctrlCountdown = 0;
+            numPure = 0;
+            numNoisy = 0;
+            chorusActive = false;
+            chorusD1 = 220.0f;
+            chorusD2 = 340.0f;
+            chorusInc1 = 0.0f;
+            chorusInc2 = 0.0f;
+            chorusMix = 0.0f;
+            orgPhase = static_cast<double> (wrapPh);
+            chorusPhase = static_cast<double> (wrapPh) * 0.618;
+            chorusWrite = 0;
             chorusBufL.fill (0.0f);
             chorusBufR.fill (0.0f);
-            chorusWrite = 0;
         }
 
-        void processStereoSample (const Snapshot* snap, float pos01, double baseDt, double voiceSeed,
-                                  float decaySec, float& outL, float& outR) noexcept
+        void processStereo (const Snapshot* snap, float pos01, double baseDt, double voiceSeed,
+                            float decaySec, float& outL, float& outR) noexcept
         {
-            outL = 0.0f;
-            outR = 0.0f;
             if (snap == nullptr || snap->nodes.empty() || baseDt <= 0.0)
+            {
+                outL = 0.0f;
+                outR = 0.0f;
+                return;
+            }
+
+            if (ctrlCountdown <= 0 || snap != lastSnapPtr)
+            {
+                const int span = kCtrlBlock;
+                flushSlotsToNodes();
+                rebuildControlBlock (snap, pos01, baseDt, voiceSeed, decaySec, span);
+                ctrlCountdown = span;
+                lastSnapPtr = snap;
+            }
+
+            const float* lut = getSineLut().data();
+            float sumL = 0.0f;
+            float sumR = 0.0f;
+
+            for (int k = 0; k < numPure; ++k)
+            {
+                auto& s = pureHot[static_cast<size_t> (k)];
+                const float osc = lookupSine32 (s.phase, lut);
+                sumL += osc * s.ampL;
+                sumR += osc * s.ampR;
+                s.phase += s.inc;
+                s.ampL += s.dampL;
+                s.ampR += s.dampR;
+            }
+
+            for (int k = 0; k < numNoisy; ++k)
+            {
+                auto& s = noisyHot[static_cast<size_t> (k)];
+                s.rng ^= s.rng << 13;
+                s.rng ^= s.rng >> 17;
+                s.rng ^= s.rng << 5;
+                const float white = static_cast<float> (static_cast<int32_t> (s.rng)) * (1.0f / 2147483648.0f);
+                s.lp += (white - s.lp) * s.nAlpha;
+
+                const float osc = lookupSine32 (s.phase, lut);
+                const float nMod = osc * s.lp * s.nNorm;
+                sumL += osc * s.pureL + nMod * s.noiseL;
+                sumR += osc * s.pureR + nMod * s.noiseR;
+
+                s.phase += s.inc;
+                s.pureL += s.dpureL;
+                s.pureR += s.dpureR;
+                s.noiseL += s.dnoiseL;
+                s.noiseR += s.dnoiseR;
+            }
+
+            if (chorusActive)
+                applyChorusSample (sumL, sumR);
+
+            --ctrlCountdown;
+            outL = sumL;
+            outR = sumR;
+        }
+
+        void processSample (const Snapshot* snap, float pos01, double baseDt, double voiceSeed,
+                            float decaySec, float& outL, float& outR) noexcept
+        {
+            processStereo (snap, pos01, baseDt, voiceSeed, decaySec, outL, outR);
+        }
+
+        float processSample (const Snapshot* snap, float pos01, double baseDt, double voiceSeed,
+                             float decaySec = 0.45f) noexcept
+        {
+            float l = 0.0f, r = 0.0f;
+            processStereo (snap, pos01, baseDt, voiceSeed, decaySec, l, r);
+            return 0.5f * (l + r);
+        }
+
+        void processChunk (const Snapshot* snap, float pos01, double baseDt, double voiceSeed,
+                           float decaySec, float* outL, float* outR, int numSamples) noexcept
+        {
+            if (numSamples <= 0)
                 return;
 
+            if (snap == nullptr || snap->nodes.empty() || baseDt <= 0.0)
+            {
+                std::fill_n (outL, numSamples, 0.0f);
+                if (outR != nullptr)
+                    std::fill_n (outR, numSamples, 0.0f);
+                return;
+            }
+
+            int offset = 0;
+            const float* lut = getSineLut().data();
+
+            while (offset < numSamples)
+            {
+                const int subN = std::min (kCtrlBlock, numSamples - offset);
+                flushSlotsToNodes();
+                rebuildControlBlock (snap, pos01, baseDt, voiceSeed, decaySec, subN);
+                lastSnapPtr = snap;
+                ctrlCountdown = 0;
+
+                float bufL[kCtrlBlock] {};
+                float bufR[kCtrlBlock] {};
+
+                for (int k = 0; k < numPure; ++k)
+                {
+                    auto& s = pureHot[static_cast<size_t> (k)];
+                    uint32_t ph = s.phase;
+                    const uint32_t inc = s.inc;
+                    float aL = s.ampL;
+                    float aR = s.ampR;
+                    const float dL = s.dampL;
+                    const float dR = s.dampR;
+
+                    for (int i = 0; i < subN; ++i)
+                    {
+                        const float osc = lookupSine32 (ph, lut);
+                        bufL[i] += osc * aL;
+                        bufR[i] += osc * aR;
+                        ph += inc;
+                        aL += dL;
+                        aR += dR;
+                    }
+                    s.phase = ph;
+                    s.ampL = aL;
+                    s.ampR = aR;
+                }
+
+                for (int k = 0; k < numNoisy; ++k)
+                {
+                    auto& s = noisyHot[static_cast<size_t> (k)];
+                    uint32_t ph = s.phase;
+                    const uint32_t inc = s.inc;
+                    uint32_t rng = s.rng;
+                    float lp = s.lp;
+                    const float alpha = s.nAlpha;
+                    const float norm = s.nNorm;
+                    float pL = s.pureL, pR = s.pureR;
+                    float nL = s.noiseL, nR = s.noiseR;
+                    const float dpL = s.dpureL, dpR = s.dpureR;
+                    const float dnL = s.dnoiseL, dnR = s.dnoiseR;
+
+                    for (int i = 0; i < subN; ++i)
+                    {
+                        rng ^= rng << 13;
+                        rng ^= rng >> 17;
+                        rng ^= rng << 5;
+                        const float white = static_cast<float> (static_cast<int32_t> (rng)) * (1.0f / 2147483648.0f);
+                        lp += (white - lp) * alpha;
+                        const float osc = lookupSine32 (ph, lut);
+                        const float nMod = osc * lp * norm;
+                        bufL[i] += osc * pL + nMod * nL;
+                        bufR[i] += osc * pR + nMod * nR;
+                        ph += inc;
+                        pL += dpL; pR += dpR;
+                        nL += dnL; nR += dnR;
+                    }
+                    s.phase = ph;
+                    s.rng = rng;
+                    s.lp = lp;
+                    s.pureL = pL; s.pureR = pR;
+                    s.noiseL = nL; s.noiseR = nR;
+                }
+
+                if (chorusActive)
+                {
+                    for (int i = 0; i < subN; ++i)
+                        applyChorusSample (bufL[i], bufR[i]);
+                }
+
+                for (int i = 0; i < subN; ++i)
+                {
+                    outL[offset + i] = bufL[i];
+                    if (outR != nullptr)
+                        outR[offset + i] = bufR[i];
+                }
+
+                offset += subN;
+            }
+        }
+
+    private:
+        struct NodeState
+        {
+            std::array<uint32_t, kMaxPartials> phases {};
+            std::array<uint32_t, kMaxPartials> noiseRng {};
+            std::array<float, kMaxPartials>    noiseLp {};
+            std::array<float, kMaxPartials>    lastAmpL {};
+            std::array<float, kMaxPartials>    lastAmpR {};
+            std::array<float, kMaxPartials>    lastPureL {};
+            std::array<float, kMaxPartials>    lastPureR {};
+            std::array<float, kMaxPartials>    lastNoiseL {};
+            std::array<float, kMaxPartials>    lastNoiseR {};
+        };
+
+        struct PureSlotHot
+        {
+            uint32_t phase = 0;
+            uint32_t inc = 0;
+            float ampL = 0.0f;
+            float ampR = 0.0f;
+            float dampL = 0.0f;
+            float dampR = 0.0f;
+        };
+
+        struct NoisySlotHot
+        {
+            uint32_t phase = 0;
+            uint32_t inc = 0;
+            uint32_t rng = 1u;
+            float lp = 0.0f;
+            float nAlpha = 0.05f;
+            float nNorm = 1.0f;
+            float pureL = 0.0f;
+            float pureR = 0.0f;
+            float dpureL = 0.0f;
+            float dpureR = 0.0f;
+            float noiseL = 0.0f;
+            float noiseR = 0.0f;
+            float dnoiseL = 0.0f;
+            float dnoiseR = 0.0f;
+        };
+
+        struct SlotMeta
+        {
+            uint8_t ownerNode = 0;
+            uint8_t ownerPart = 0;
+            uint8_t syncCount = 0;
+            std::array<uint8_t, 3> syncNodes {};
+            std::array<uint8_t, 3> syncParts {};
+            float weightSum = 0.0f;
+            double weightedInc = 0.0;
+        };
+
+        void applyChorusSample (float& sumL, float& sumR) noexcept
+        {
+            chorusBufL[static_cast<size_t> (chorusWrite)] = sumL;
+            chorusBufR[static_cast<size_t> (chorusWrite)] = sumR;
+
+            auto readDelay = [this] (const std::array<float, kChorusBufSize>& buf, float delaySamples) noexcept -> float
+            {
+                const float rPos = static_cast<float> (chorusWrite) - delaySamples;
+                const int i0 = static_cast<int> (std::floor (rPos)) & kChorusMask;
+                const int i1 = (i0 + 1) & kChorusMask;
+                const float frac = rPos - std::floor (rPos);
+                return buf[static_cast<size_t> (i0)] + (buf[static_cast<size_t> (i1)] - buf[static_cast<size_t> (i0)]) * frac;
+            };
+
+            const float chL = 0.65f * readDelay (chorusBufL, chorusD1) + 0.35f * readDelay (chorusBufR, chorusD2);
+            const float chR = 0.65f * readDelay (chorusBufR, chorusD2) + 0.35f * readDelay (chorusBufL, chorusD1);
+
+            sumL = sumL * (1.0f - 0.16f * chorusMix) + chL * (0.42f * chorusMix);
+            sumR = sumR * (1.0f - 0.16f * chorusMix) + chR * (0.42f * chorusMix);
+
+            chorusD1 += chorusInc1;
+            chorusD2 += chorusInc2;
+            chorusWrite = (chorusWrite + 1) & kChorusMask;
+        }
+
+        void flushSlotsToNodes() noexcept
+        {
+            for (int k = 0; k < numPure; ++k)
+            {
+                const auto& h = pureHot[static_cast<size_t> (k)];
+                const auto& m = pureMeta[static_cast<size_t> (k)];
+                auto& owner = nodeStates[m.ownerNode];
+                owner.phases[m.ownerPart] = h.phase;
+                owner.lastAmpL[m.ownerPart] = h.ampL;
+                owner.lastAmpR[m.ownerPart] = h.ampR;
+                owner.lastPureL[m.ownerPart] = h.ampL;
+                owner.lastPureR[m.ownerPart] = h.ampR;
+                owner.lastNoiseL[m.ownerPart] = 0.0f;
+                owner.lastNoiseR[m.ownerPart] = 0.0f;
+
+                for (uint8_t s = 0; s < m.syncCount; ++s)
+                {
+                    auto& sec = nodeStates[m.syncNodes[s]];
+                    const uint8_t sp = m.syncParts[s];
+                    sec.phases[sp] = h.phase;
+                    sec.lastAmpL[sp] = h.ampL;
+                    sec.lastAmpR[sp] = h.ampR;
+                    sec.lastPureL[sp] = h.ampL;
+                    sec.lastPureR[sp] = h.ampR;
+                    sec.lastNoiseL[sp] = 0.0f;
+                    sec.lastNoiseR[sp] = 0.0f;
+                }
+            }
+
+            for (int k = 0; k < numNoisy; ++k)
+            {
+                const auto& h = noisyHot[static_cast<size_t> (k)];
+                const auto& m = noisyMeta[static_cast<size_t> (k)];
+                auto& owner = nodeStates[m.ownerNode];
+                owner.phases[m.ownerPart] = h.phase;
+                owner.noiseRng[m.ownerPart] = h.rng;
+                owner.noiseLp[m.ownerPart] = h.lp;
+                owner.lastAmpL[m.ownerPart] = h.pureL;
+                owner.lastAmpR[m.ownerPart] = h.pureR;
+                owner.lastPureL[m.ownerPart] = h.pureL;
+                owner.lastPureR[m.ownerPart] = h.pureR;
+                owner.lastNoiseL[m.ownerPart] = h.noiseL;
+                owner.lastNoiseR[m.ownerPart] = h.noiseR;
+
+                for (uint8_t s = 0; s < m.syncCount; ++s)
+                {
+                    auto& sec = nodeStates[m.syncNodes[s]];
+                    const uint8_t sp = m.syncParts[s];
+                    sec.phases[sp] = h.phase;
+                    sec.lastAmpL[sp] = h.pureL;
+                    sec.lastAmpR[sp] = h.pureR;
+                    sec.lastPureL[sp] = h.pureL;
+                    sec.lastPureR[sp] = h.pureR;
+                    sec.lastNoiseL[sp] = h.noiseL;
+                    sec.lastNoiseR[sp] = h.noiseR;
+                }
+            }
+        }
+
+        void rebuildControlBlock (const Snapshot* snap, float pos01, double baseDt,
+                                  double voiceSeed, float decaySec, int spanSamples) noexcept
+        {
             const auto& nodes = snap->nodes;
             const int count = std::min (kMaxTimelineNodes, static_cast<int> (nodes.size()));
 
@@ -1351,21 +1698,19 @@ namespace frakments
             {
                 for (int i = 0; i < count - 1; ++i)
                 {
-                    if (pos01 >= nodes[static_cast<size_t> (i)].timelinePos
-                        && pos01 <= nodes[static_cast<size_t> (i + 1)].timelinePos)
+                    if (pos01 >= nodes[static_cast<size_t> (i)].timelinePos && pos01 <= nodes[static_cast<size_t> (i + 1)].timelinePos)
                     {
                         idxA = i;
                         idxB = i + 1;
-                        const float span = std::max (1.0e-5f, nodes[static_cast<size_t> (idxB)].timelinePos
-                                                               - nodes[static_cast<size_t> (idxA)].timelinePos);
+                        const float span = std::max (1.0e-5f, nodes[static_cast<size_t> (idxB)].timelinePos - nodes[static_cast<size_t> (idxA)].timelinePos);
                         t = std::clamp ((pos01 - nodes[static_cast<size_t> (idxA)].timelinePos) / span, 0.0f, 1.0f);
                         break;
                     }
                 }
             }
 
-            const float wA = (idxA == idxB) ? 1.0f : std::cos (t * 1.5707963f);
-            const float wB = (idxA == idxB) ? 0.0f : std::sin (t * 1.5707963f);
+            const float wA = (idxA == idxB) ? 1.0f : std::cos (t * kHalfPiF);
+            const float wB = (idxA == idxB) ? 0.0f : std::sin (t * kHalfPiF);
 
             std::array<float, kMaxTimelineNodes> targetW {};
             targetW[static_cast<size_t> (idxA)] = wA;
@@ -1385,8 +1730,9 @@ namespace frakments
                 const double clampedDec = std::max (0.008, static_cast<double> (decaySec));
                 const double tauIn  = std::clamp (clampedDec * 0.25, 0.008, 0.22);
                 const double tauOut = clampedDec * 0.42;
-                const float cIn  = static_cast<float> (1.0 - std::exp (-1.0 / (tauIn  * sampleRate)));
-                const float cOut = static_cast<float> (1.0 - std::exp (-1.0 / (tauOut * sampleRate)));
+                const double dtCtrl = static_cast<double> (spanSamples) / sampleRate;
+                const float cIn  = static_cast<float> (1.0 - std::exp (-dtCtrl / tauIn));
+                const float cOut = static_cast<float> (1.0 - std::exp (-dtCtrl / tauOut));
 
                 for (int i = 0; i < count; ++i)
                 {
@@ -1394,6 +1740,8 @@ namespace frakments
                     float& g = nodeGains[static_cast<size_t> (i)];
                     const float coef = (tg >= g) ? cIn : cOut;
                     g += (tg - g) * coef;
+                    if (g < 1.0e-5f && tg <= 1.0e-5f)
+                        g = 0.0f;
                 }
                 for (int i = count; i < kMaxTimelineNodes; ++i)
                     nodeGains[static_cast<size_t> (i)] *= (1.0f - cOut);
@@ -1404,226 +1752,335 @@ namespace frakments
                 sumSq += nodeGains[static_cast<size_t> (i)] * nodeGains[static_cast<size_t> (i)];
             const float gainNorm = (sumSq > 1.0f) ? (1.0f / std::sqrt (sumSq)) : 1.0f;
 
-            // Recorrido ping-pong suave a lo largo del grano (~2.2 Hz de ciclo completo)
-            framePhase += (1.15 / sampleRate);
-            if (framePhase >= 1.0)
-                framePhase -= 1.0;
-            const float triPos = 1.0f - std::abs (2.0f * static_cast<float> (framePhase) - 1.0f);
-
-            // LFO cuadratura para ORGANIC (movimiento + chorus dimensional estereo)
-            orgPhase += (0.48 + 0.19 * voiceSeed) / sampleRate;
-            if (orgPhase >= 1.0)
-                orgPhase -= 1.0;
-            const float orgAng = 6.28318530718f * static_cast<float> (orgPhase);
-            const float orgSin = std::sin (orgAng);
-            const float orgCos = std::cos (orgAng);
-
-            const float* lut = getSineLut();
-            const float srF = static_cast<float> (sampleRate);
-            const float nyqStart = srF * 0.41f;
-            const float nyqEnd   = srF * 0.46f;
-            const float invNyqSpan = 1.0f / std::max (1.0f, nyqEnd - nyqStart);
-            const double invSr = 1.0 / sampleRate;
-            const double noteBaseHz = baseDt * sampleRate;
-
-            float mixL = 0.0f;
-            float mixR = 0.0f;
-            float avgOrg = 0.0f;
-
-            for (int ni = 0; ni < count; ++ni)
+            // Recoger hasta 3 nodos activos mas fuertes
+            struct ActiveNode { int idx; float gain; };
+            std::array<ActiveNode, 3> topNodes { { { -1, 0.0f }, { -1, 0.0f }, { -1, 0.0f } } };
+            int numTop = 0;
+            for (int i = 0; i < count; ++i)
             {
-                const float g = nodeGains[static_cast<size_t> (ni)] * gainNorm;
-                if (g <= 0.0008f)
+                const float g = nodeGains[static_cast<size_t> (i)] * gainNorm;
+                if (g <= 0.0012f || nodes[static_cast<size_t> (i)].audio == nullptr)
                     continue;
-
-                const BakedNode& bn = nodes[static_cast<size_t> (ni)];
-                if (bn.audio == nullptr || bn.audio->numPartials <= 0)
-                    continue;
-
-                const BakedAudio& ba = *bn.audio;
-                const int numP = std::min (kMaxPartials, ba.numPartials);
-
-                // DETAIL: 1.0 = todos los parciales; al bajar hacia 0.0 los va perdiendo hasta quedar 1 senoidal pura
-                const float detClamped = std::clamp (bn.detail, 0.0f, 1.0f);
-                const float activeF = 1.0f + std::pow (detClamped, 1.35f) * static_cast<float> (std::max (0, numP - 1));
-                const int activeCount = std::min (numP, static_cast<int> (std::ceil (activeF)));
-
-                const float straight = std::clamp (bn.straighten, 0.0f, 1.0f);
-                const float noiseAmt = std::clamp (bn.noiseAmt, 0.0f, 1.0f);
-                const float noiseCos = (noiseAmt > 0.002f) ? std::cos (noiseAmt * 1.5707963f) : 1.0f;
-                const float noiseSin = (noiseAmt > 0.002f) ? std::sin (noiseAmt * 1.5707963f) : 0.0f;
-                const float orgAmt   = std::clamp (bn.organicAmt, 0.0f, 1.0f);
-
-                const int numFr = std::max (1, ba.numFrames);
-                const float fPos = triPos * static_cast<float> (numFr - 1);
-                const int fA = std::clamp (static_cast<int> (std::floor (fPos)), 0, numFr - 1);
-                const int fB = std::min (numFr - 1, fA + 1);
-                const float fFrac = fPos - static_cast<float> (fA);
-                const float invFrameBlend = 1.0f - straight;
-
-                const double rootHz = noteBaseHz * static_cast<double> (bn.pitchRatio);
-                auto& nodePh = ph32[static_cast<size_t> (ni)];
-                auto& nodeLp = noiseLp[static_cast<size_t> (ni)];
-
-                float nL = 0.0f;
-                float nR = 0.0f;
-
-                for (int p = 0; p < activeCount; ++p)
+                if (numTop < 3)
                 {
-                    const PartialData& pd = ba.partials[static_cast<size_t> (p)];
-
-                    float partialGain = 1.0f;
-                    if (p == activeCount - 1 && activeCount > 1)
+                    topNodes[static_cast<size_t> (numTop++)] = { i, g };
+                    std::sort (topNodes.begin(), topNodes.begin() + numTop, [] (const ActiveNode& a, const ActiveNode& b)
                     {
-                        const float rem = activeF - static_cast<float> (p);
-                        partialGain = std::clamp (rem, 0.0f, 1.0f);
-                    }
-
-                    const float aL_t = pd.ampL[static_cast<size_t> (fA)] + (pd.ampL[static_cast<size_t> (fB)] - pd.ampL[static_cast<size_t> (fA)]) * fFrac;
-                    const float aR_t = pd.ampR[static_cast<size_t> (fA)] + (pd.ampR[static_cast<size_t> (fB)] - pd.ampR[static_cast<size_t> (fA)]) * fFrac;
-
-                    // STRAIGHTEN: aplana variaciones temporales hacia amplitud y frecuencia constantes estilo wavetable
-                    float aL = aL_t * invFrameBlend + pd.flatAmpL * straight;
-                    float aR = aR_t * invFrameBlend + pd.flatAmpR * straight;
-
-                    // Con STRAIGHTEN alto suaviza levemente sobretonos extremos conservando la relacion de acordes
-                    if (straight > 0.002f && p > 0)
-                    {
-                        const float ratioAtten = 1.0f / (1.0f + straight * 0.065f * std::max (0.0f, pd.baseRatio - 1.5f));
-                        aL *= ratioAtten;
-                        aR *= ratioAtten;
-                    }
-
-                    if (aL + aR <= 1.0e-5f)
-                        continue;
-
-                    const float fScaleT = pd.freqScale[static_cast<size_t> (fA)]
-                                        + (pd.freqScale[static_cast<size_t> (fB)] - pd.freqScale[static_cast<size_t> (fA)]) * fFrac;
-                    const float fScale = fScaleT * invFrameBlend + 1.0f * straight;
-
-                    const float orgMod = (orgAmt > 0.002f)
-                        ? (1.0f + ((p & 1) ? orgSin : orgCos) * 0.0045f * orgAmt)
-                        : 1.0f;
-
-                    const float hzEff = static_cast<float> (rootHz * static_cast<double> (pd.baseRatio * fScale * orgMod));
-                    if (hzEff >= nyqEnd || hzEff < 8.0f)
-                        continue;
-
-                    float nyqGain = 1.0f;
-                    if (hzEff > nyqStart)
-                        nyqGain = (nyqEnd - hzEff) * invNyqSpan;
-
-                    const float totalScale = partialGain * nyqGain;
-                    aL *= totalScale;
-                    aR *= totalScale;
-
-                    const uint32_t step32 = static_cast<uint32_t> (static_cast<double> (hzEff) * invSr * 4294967296.0);
-                    uint32_t& curPh = nodePh[static_cast<size_t> (p)];
-                    curPh += step32;
-
-                    float wave = lookupSine32 (lut, curPh);
-
-                    // NOISE: convierte progresivamente cada parcial en ruido afinado de banda estrecha centrado en hzEff
-                    if (noiseAmt > 0.002f)
-                    {
-                        rngState ^= rngState << 13;
-                        rngState ^= rngState >> 17;
-                        rngState ^= rngState << 5;
-                        const float white = static_cast<float> (static_cast<int32_t> (rngState)) * (1.0f / 2147483648.0f);
-
-                        const float bwHz = std::clamp (hzEff * (0.045f + 0.14f * noiseAmt), 18.0f, 950.0f);
-                        const float alpha = std::clamp (6.2831853f * bwHz / srF, 0.0015f, 0.55f);
-
-                        float& lp = nodeLp[static_cast<size_t> (p)];
-                        lp += (white - lp) * alpha;
-
-                        // Normaliza RMS de la banda estrecha para mantener ganancia constante en todo el teclado
-                        const float rmsNorm = std::sqrt ((2.0f - alpha) / alpha) * 1.73205f;
-                        const float tunedNoise = wave * (lp * rmsNorm);
-
-                        // Crossfade de potencia constante entre el parcial puro y su ruido afinado
-                        wave = wave * noiseCos + tunedNoise * noiseSin;
-                    }
-
-                    nL += wave * aL;
-                    nR += wave * aR;
+                        return a.gain > b.gain;
+                    });
                 }
+                else if (g > topNodes[2].gain)
+                {
+                    topNodes[2] = { i, g };
+                    std::sort (topNodes.begin(), topNodes.end(), [] (const ActiveNode& a, const ActiveNode& b)
+                    {
+                        return a.gain > b.gain;
+                    });
+                }
+            }
 
-                // Aplica ganancia normalizada del grano, LEVEL del nodo y PAN estereo constante
-                const float nodeGain = ba.normGain * bn.level * g;
-                nL *= nodeGain;
-                nR *= nodeGain;
+            const float dtSec = static_cast<float> (spanSamples) / static_cast<float> (sampleRate);
+            orgPhase += (0.21 + 0.11 * voiceSeed) * static_cast<double> (dtSec);
+            if (orgPhase >= 1.0) orgPhase -= std::floor (orgPhase);
+            const float orgLfo = std::sin (kTwoPiF * static_cast<float> (orgPhase));
+
+            const auto& nA = nodes[static_cast<size_t> (idxA)];
+            const auto& nB = nodes[static_cast<size_t> (idxB)];
+            const float orgEff = nA.organicAmt * (1.0f - t) + nB.organicAmt * t;
+
+            if (orgEff > 0.002f)
+            {
+                chorusActive = true;
+                chorusMix = orgEff;
+                const float chRate = 0.34f + 0.48f * orgEff;
+                const double chNext = chorusPhase + static_cast<double> (chRate * dtSec);
+                const float d1Now = 220.0f + 105.0f * orgEff * std::sin (kTwoPiF * static_cast<float> (chorusPhase));
+                const float d2Now = 340.0f + 105.0f * orgEff * std::cos (kTwoPiF * static_cast<float> (chorusPhase));
+                const float d1End = 220.0f + 105.0f * orgEff * std::sin (kTwoPiF * static_cast<float> (chNext));
+                const float d2End = 340.0f + 105.0f * orgEff * std::cos (kTwoPiF * static_cast<float> (chNext));
+                const float invSpan = 1.0f / static_cast<float> (std::max (1, spanSamples));
+                chorusD1 = d1Now;
+                chorusD2 = d2Now;
+                chorusInc1 = (d1End - d1Now) * invSpan;
+                chorusInc2 = (d2End - d2Now) * invSpan;
+                chorusPhase = chNext - std::floor (chNext);
+            }
+            else
+            {
+                chorusActive = false;
+                chorusMix = 0.0f;
+            }
+
+            numPure = 0;
+            numNoisy = 0;
+
+            if (numTop == 0)
+            {
+                firstControlTick = false;
+                return;
+            }
+
+            bool anyNoise = false;
+            for (int ti = 0; ti < numTop; ++ti)
+            {
+                if (nodes[static_cast<size_t> (topNodes[static_cast<size_t> (ti)].idx)].noiseAmt > 0.002f)
+                {
+                    anyNoise = true;
+                    break;
+                }
+            }
+
+            const float invSpan = 1.0f / static_cast<float> (std::max (1, spanSamples));
+            const double baseHz = baseDt * sampleRate;
+            const double nyqLo = 0.41 * sampleRate;
+            const double nyqHi = 0.46 * sampleRate;
+            const double nyqSpanInv = 1.0 / std::max (1.0, nyqHi - nyqLo);
+            const double hzToUint32 = 4294967296.0 / sampleRate;
+
+            for (int ti = 0; ti < numTop; ++ti)
+            {
+                const int nodeIdx = topNodes[static_cast<size_t> (ti)].idx;
+                const float nodeGain = topNodes[static_cast<size_t> (ti)].gain;
+                const auto& bn = nodes[static_cast<size_t> (nodeIdx)];
+                const auto& ba = *bn.audio;
+                const int numP = std::min (kMaxPartials, ba.numPartials);
+                if (numP <= 0)
+                    continue;
+
+                const float activeF = 1.0f + std::pow (std::clamp (bn.detail, 0.0f, 1.0f), 1.35f) * static_cast<float> (numP - 1);
+                const int fullCount = std::min (numP, static_cast<int> (std::floor (activeF)) + 1);
+                const float fracLast = activeF - std::floor (activeF);
+                const int activeCeil = (fracLast > 0.001f) ? fullCount : std::min (numP, static_cast<int> (std::floor (activeF)));
+
+                const float str = bn.straighten;
+                const float nAmt = bn.noiseAmt;
+                const float noiseCos = (nAmt > 0.002f) ? std::cos (nAmt * kHalfPiF) : 1.0f;
+                const float noiseSin = (nAmt > 0.002f) ? std::sin (nAmt * kHalfPiF) : 0.0f;
 
                 float gLL = 1.0f, gLR = 0.0f, gRL = 0.0f, gRR = 1.0f;
                 computeConstantPowerStereoPan (bn.pan, gLL, gLR, gRL, gRR);
 
-                mixL += nL * gLL + nR * gLR;
-                mixR += nL * gRL + nR * gRR;
-                avgOrg += orgAmt * g;
-            }
+                const float baseScale = nodeGain * bn.level;
+                const double pitchHzMul = baseHz * static_cast<double> (bn.pitchRatio);
+                auto& nState = nodeStates[static_cast<size_t> (nodeIdx)];
 
-            // Chorus dimensional estereo para ORGANIC
-            const float orgEff = std::clamp (avgOrg, 0.0f, 1.0f);
-            if (orgEff > 0.002f)
-            {
-                chorusBufL[static_cast<size_t> (chorusWrite)] = mixL;
-                chorusBufR[static_cast<size_t> (chorusWrite)] = mixR;
-
-                auto readDelay = [&] (const std::array<float, kChorusBufSize>& buf, float delaySamps) noexcept -> float
+                for (int p = 0; p < activeCeil; ++p)
                 {
-                    const float rPos = static_cast<float> (chorusWrite) - delaySamps;
-                    const int i0 = static_cast<int> (std::floor (rPos)) & kChorusMask;
-                    const int i1 = (i0 + 1) & kChorusMask;
-                    const float fr = rPos - std::floor (rPos);
-                    return buf[static_cast<size_t> (i0)] + (buf[static_cast<size_t> (i1)] - buf[static_cast<size_t> (i0)]) * fr;
-                };
+                    const auto& prt = ba.partials[static_cast<size_t> (p)];
+                    float detailW = 1.0f;
+                    if (p == activeCeil - 1 && fracLast > 0.001f && activeCeil > static_cast<int> (std::floor (activeF)))
+                        detailW = fracLast;
 
-                const float msScale = srF * 0.001f;
-                const float d1 = (5.8f + 3.1f * orgSin) * msScale;
-                const float d2 = (11.2f + 3.4f * orgCos) * msScale;
-                const float tapL = readDelay (chorusBufR, d1);
-                const float tapR = readDelay (chorusBufL, d2);
+                    const float ratio = prt.baseRatio + (prt.straightRatio - prt.baseRatio) * str;
+                    double hzEff = pitchHzMul * static_cast<double> (ratio);
 
-                const float wet = 0.62f * orgEff;
-                const float norm = 1.0f / std::sqrt (1.0f + wet * wet);
-                mixL = (mixL + tapL * wet) * norm;
-                mixR = (mixR + tapR * wet) * norm;
+                    if (bn.organicAmt > 0.003f)
+                    {
+                        const float dir = (p & 1) ? 1.0f : -1.0f;
+                        hzEff *= 1.0 + static_cast<double> (dir * orgLfo * 0.0024f * bn.organicAmt);
+                    }
 
-                chorusWrite = (chorusWrite + 1) & kChorusMask;
+                    if (hzEff < 12.0 || hzEff >= nyqHi)
+                        continue;
+
+                    float nyqGain = 1.0f;
+                    if (hzEff > nyqLo)
+                    {
+                        const float nt = static_cast<float> ((hzEff - nyqLo) * nyqSpanInv);
+                        nyqGain = 0.5f * (1.0f + std::cos (kPiF * nt));
+                    }
+
+                    const float aL0 = prt.ampL + (prt.flatAmpL - prt.ampL) * str;
+                    const float aR0 = prt.ampR + (prt.flatAmpR - prt.ampR) * str;
+                    const float ampScale = baseScale * detailW * nyqGain;
+                    const float panL = (aL0 * gLL + aR0 * gLR) * ampScale;
+                    const float panR = (aL0 * gRL + aR0 * gRR) * ampScale;
+                    const float magAbs = std::max (std::abs (panL), std::abs (panR));
+                    if (magAbs < 1.0e-5f)
+                        continue;
+
+                    const double incD = hzEff * hzToUint32;
+                    const uint32_t inc = static_cast<uint32_t> (std::max (1.0, incD));
+
+                    if (! anyNoise)
+                    {
+                        // Ruta rapida pura (cero ruido, cero RNG, cero filtro) + fusion anti-batido entre nodos
+                        int matchedSlot = -1;
+                        for (int k = 0; k < numPure; ++k)
+                        {
+                            const uint32_t slotInc = pureHot[static_cast<size_t> (k)].inc;
+                            const int64_t diff = static_cast<int64_t> (inc) - static_cast<int64_t> (slotInc);
+                            const int64_t tol = static_cast<int64_t> (slotInc / 64u); // ~26 cents
+                            if (std::abs (diff) <= tol && pureMeta[static_cast<size_t> (k)].syncCount < 3)
+                            {
+                                matchedSlot = k;
+                                break;
+                            }
+                        }
+
+                        if (matchedSlot >= 0)
+                        {
+                            auto& s = pureHot[static_cast<size_t> (matchedSlot)];
+                            auto& m = pureMeta[static_cast<size_t> (matchedSlot)];
+                            const float prevTargetL = s.ampL + s.dampL * static_cast<float> (spanSamples);
+                            const float prevTargetR = s.ampR + s.dampR * static_cast<float> (spanSamples);
+                            const float newTargetL = prevTargetL + panL;
+                            const float newTargetR = prevTargetR + panR;
+
+                            m.weightedInc += incD * static_cast<double> (magAbs);
+                            m.weightSum += magAbs;
+                            s.inc = static_cast<uint32_t> (std::max (1.0, m.weightedInc / static_cast<double> (m.weightSum)));
+                            s.dampL = firstControlTick ? 0.0f : (newTargetL - s.ampL) * invSpan;
+                            s.dampR = firstControlTick ? 0.0f : (newTargetR - s.ampR) * invSpan;
+                            if (firstControlTick)
+                            {
+                                s.ampL = newTargetL;
+                                s.ampR = newTargetR;
+                            }
+
+                            m.syncNodes[m.syncCount] = static_cast<uint8_t> (nodeIdx);
+                            m.syncParts[m.syncCount] = static_cast<uint8_t> (p);
+                            ++m.syncCount;
+                        }
+                        else if (numPure < kMaxActiveSlots)
+                        {
+                            const float prevL = firstControlTick ? panL : nState.lastAmpL[static_cast<size_t> (p)];
+                            const float prevR = firstControlTick ? panR : nState.lastAmpR[static_cast<size_t> (p)];
+
+                            auto& s = pureHot[static_cast<size_t> (numPure)];
+                            auto& m = pureMeta[static_cast<size_t> (numPure)];
+                            s.phase = nState.phases[static_cast<size_t> (p)];
+                            s.inc = inc;
+                            s.ampL = prevL;
+                            s.ampR = prevR;
+                            s.dampL = firstControlTick ? 0.0f : (panL - prevL) * invSpan;
+                            s.dampR = firstControlTick ? 0.0f : (panR - prevR) * invSpan;
+
+                            m.ownerNode = static_cast<uint8_t> (nodeIdx);
+                            m.ownerPart = static_cast<uint8_t> (p);
+                            m.syncCount = 0;
+                            m.weightSum = magAbs;
+                            m.weightedInc = incD * static_cast<double> (magAbs);
+                            ++numPure;
+                        }
+                    }
+                    else
+                    {
+                        const float pL = panL * noiseCos;
+                        const float pR = panR * noiseCos;
+                        const float nL = panL * noiseSin;
+                        const float nR = panR * noiseSin;
+
+                        int matchedSlot = -1;
+                        for (int k = 0; k < numNoisy; ++k)
+                        {
+                            const uint32_t slotInc = noisyHot[static_cast<size_t> (k)].inc;
+                            const int64_t diff = static_cast<int64_t> (inc) - static_cast<int64_t> (slotInc);
+                            const int64_t tol = static_cast<int64_t> (slotInc / 64u);
+                            if (std::abs (diff) <= tol && noisyMeta[static_cast<size_t> (k)].syncCount < 3)
+                            {
+                                matchedSlot = k;
+                                break;
+                            }
+                        }
+
+                        if (matchedSlot >= 0)
+                        {
+                            auto& s = noisyHot[static_cast<size_t> (matchedSlot)];
+                            auto& m = noisyMeta[static_cast<size_t> (matchedSlot)];
+                            const float tPL = s.pureL + s.dpureL * static_cast<float> (spanSamples) + pL;
+                            const float tPR = s.pureR + s.dpureR * static_cast<float> (spanSamples) + pR;
+                            const float tNL = s.noiseL + s.dnoiseL * static_cast<float> (spanSamples) + nL;
+                            const float tNR = s.noiseR + s.dnoiseR * static_cast<float> (spanSamples) + nR;
+
+                            m.weightedInc += incD * static_cast<double> (magAbs);
+                            m.weightSum += magAbs;
+                            s.inc = static_cast<uint32_t> (std::max (1.0, m.weightedInc / static_cast<double> (m.weightSum)));
+                            s.dpureL = firstControlTick ? 0.0f : (tPL - s.pureL) * invSpan;
+                            s.dpureR = firstControlTick ? 0.0f : (tPR - s.pureR) * invSpan;
+                            s.dnoiseL = firstControlTick ? 0.0f : (tNL - s.noiseL) * invSpan;
+                            s.dnoiseR = firstControlTick ? 0.0f : (tNR - s.noiseR) * invSpan;
+                            if (firstControlTick)
+                            {
+                                s.pureL = tPL; s.pureR = tPR;
+                                s.noiseL = tNL; s.noiseR = tNR;
+                            }
+
+                            m.syncNodes[m.syncCount] = static_cast<uint8_t> (nodeIdx);
+                            m.syncParts[m.syncCount] = static_cast<uint8_t> (p);
+                            ++m.syncCount;
+                        }
+                        else if (numNoisy < kMaxActiveSlots)
+                        {
+                            const float bwHz = std::clamp (static_cast<float> (hzEff) * (0.045f + 0.14f * nAmt), 18.0f, 950.0f);
+                            const float alpha = std::clamp (static_cast<float> (1.0 - std::exp (-kTwoPiF * bwHz / sampleRate)), 0.002f, 0.35f);
+                            const float norm = 1.414f * std::sqrt ((2.0f - alpha) / std::max (0.001f, alpha));
+
+                            const float prevPL = firstControlTick ? pL : nState.lastPureL[static_cast<size_t> (p)];
+                            const float prevPR = firstControlTick ? pR : nState.lastPureR[static_cast<size_t> (p)];
+                            const float prevNL = firstControlTick ? nL : nState.lastNoiseL[static_cast<size_t> (p)];
+                            const float prevNR = firstControlTick ? nR : nState.lastNoiseR[static_cast<size_t> (p)];
+
+                            auto& s = noisyHot[static_cast<size_t> (numNoisy)];
+                            auto& m = noisyMeta[static_cast<size_t> (numNoisy)];
+                            s.phase = nState.phases[static_cast<size_t> (p)];
+                            s.inc = inc;
+                            s.rng = nState.noiseRng[static_cast<size_t> (p)];
+                            s.lp = nState.noiseLp[static_cast<size_t> (p)];
+                            s.nAlpha = alpha;
+                            s.nNorm = norm;
+                            s.pureL = prevPL;
+                            s.pureR = prevPR;
+                            s.dpureL = firstControlTick ? 0.0f : (pL - prevPL) * invSpan;
+                            s.dpureR = firstControlTick ? 0.0f : (pR - prevPR) * invSpan;
+                            s.noiseL = prevNL;
+                            s.noiseR = prevNR;
+                            s.dnoiseL = firstControlTick ? 0.0f : (nL - prevNL) * invSpan;
+                            s.dnoiseR = firstControlTick ? 0.0f : (nR - prevNR) * invSpan;
+
+                            m.ownerNode = static_cast<uint8_t> (nodeIdx);
+                            m.ownerPart = static_cast<uint8_t> (p);
+                            m.syncCount = 0;
+                            m.weightSum = magAbs;
+                            m.weightedInc = incD * static_cast<double> (magAbs);
+                            ++numNoisy;
+                        }
+                    }
+                }
             }
-            else
-            {
-                chorusBufL[static_cast<size_t> (chorusWrite)] = mixL;
-                chorusBufR[static_cast<size_t> (chorusWrite)] = mixR;
-                chorusWrite = (chorusWrite + 1) & kChorusMask;
-            }
 
-            outL = mixL;
-            outR = mixR;
+            firstControlTick = false;
         }
 
-        float processSample (const Snapshot* snap, float pos01, double baseDt, double voiceSeed,
-                             float decaySec = 0.45f) noexcept
-        {
-            float l = 0.0f, r = 0.0f;
-            processStereoSample (snap, pos01, baseDt, voiceSeed, decaySec, l, r);
-            return 0.5f * (l + r);
-        }
-
-    private:
         double sampleRate = 44100.0;
-        std::array<std::array<uint32_t, kMaxPartials>, kMaxTimelineNodes> ph32 {};
-        std::array<std::array<float, kMaxPartials>, kMaxTimelineNodes>    noiseLp {};
+        std::array<NodeState, kMaxTimelineNodes> nodeStates {};
         std::array<float, kMaxTimelineNodes> nodeGains {};
         bool hasInitGains = false;
-        double framePhase = 0.0;
+        bool firstControlTick = true;
+        const Snapshot* lastSnapPtr = nullptr;
+        int ctrlCountdown = 0;
+
+        int numPure = 0;
+        int numNoisy = 0;
+        std::array<PureSlotHot, kMaxActiveSlots> pureHot {};
+        std::array<SlotMeta, kMaxActiveSlots>    pureMeta {};
+        std::array<NoisySlotHot, kMaxActiveSlots> noisyHot {};
+        std::array<SlotMeta, kMaxActiveSlots>     noisyMeta {};
+
         double orgPhase = 0.0;
-        uint32_t rngState = 0x12345678u;
+        double chorusPhase = 0.0;
+        bool chorusActive = false;
+        float chorusMix = 0.0f;
+        float chorusD1 = 220.0f;
+        float chorusD2 = 340.0f;
+        float chorusInc1 = 0.0f;
+        float chorusInc2 = 0.0f;
+        int chorusWrite = 0;
         std::array<float, kChorusBufSize> chorusBufL {};
         std::array<float, kChorusBufSize> chorusBufR {};
-        int chorusWrite = 0;
     };
 
+    // Reproductor de escucha previa estereo al pulsar sobre los circulos de la nube
     class FrakmentsPreviewPlayer
     {
     public:
@@ -1649,8 +2106,9 @@ namespace frakments
             temp.pan         = 0.0f;
             temp.colour      = frag.colour;
 
+            auto audio = bakeAudio (frag, frag.id, 0);
             auto prevSnap = std::make_shared<Snapshot>();
-            prevSnap->nodes.push_back (bakeNode (frag, temp, 1));
+            prevSnap->nodes.push_back (makeBakedNode (temp, std::move (audio)));
             start (std::move (prevSnap));
         }
 
@@ -1715,22 +2173,29 @@ namespace frakments
             const double c4Dt = static_cast<double> (kC4Hz) / sampleRate;
             const Snapshot* snapPtr = activeSnap.get();
 
-            for (int i = 0; i < numSamples; ++i)
+            float bufL[64] {};
+            float bufR[64] {};
+            int off = 0;
+            while (off < numSamples)
             {
-                if (activeNow)
-                    gain = std::min (1.0f, gain + attStep);
-                else
-                    gain = std::max (0.0f, gain - relStep);
+                const int n = std::min (64, numSamples - off);
+                osc.processChunk (snapPtr, 0.5f, c4Dt, 0.35, 0.25f, bufL, bufR, n);
+                for (int i = 0; i < n; ++i)
+                {
+                    if (activeNow)
+                        gain = std::min (1.0f, gain + attStep);
+                    else
+                        gain = std::max (0.0f, gain - relStep);
 
-                if (gain <= 0.0001f)
-                    break;
+                    if (gain <= 0.0001f)
+                        return;
 
-                float sL = 0.0f, sR = 0.0f;
-                osc.processStereoSample (snapPtr, 0.5f, c4Dt, 0.35, 0.25f, sL, sR);
-                const float gScale = gain * 0.42f;
-                outL[i] += sL * gScale;
-                if (outR != nullptr)
-                    outR[i] += sR * gScale;
+                    const float g = gain * 0.42f;
+                    outL[off + i] += bufL[i] * g;
+                    if (outR != nullptr)
+                        outR[off + i] += bufR[i] * g;
+                }
+                off += n;
             }
         }
 
@@ -1744,4 +2209,4 @@ namespace frakments
         double sampleRate = 44100.0;
         FrakmentsOscillator osc;
     };
-} 
+}
