@@ -27,18 +27,25 @@ public:
         bigMode = big;
         posRaw     = apvts.getRawParameterValue (prefix + "frk_pos");
         envScanRaw = apvts.getRawParameterValue (prefix + "frk_escan");
+        hoveredCloudIdx = -1;
+        previewingCloudIdx = -1;
+        draggingFromCloud = -1;
+        draggingTimelineNode = -1;
         lastRev = 0;
         repaint();
+    }
+
+    static bool isSupportedAudioFile (const juce::String& path)
+    {
+        const auto ext = juce::File (path).getFileExtension().toLowerCase();
+        return ext == ".wav" || ext == ".mp3" || ext == ".aif" || ext == ".aiff" || ext == ".flac";
     }
 
     bool isInterestedInFileDrag (const juce::StringArray& files) override
     {
         for (const auto& f : files)
-        {
-            const auto ext = juce::File (f).getFileExtension().toLowerCase();
-            if (ext == ".wav" || ext == ".mp3" || ext == ".aif" || ext == ".aiff" || ext == ".flac")
+            if (isSupportedAudioFile (f))
                 return true;
-        }
         return false;
     }
 
@@ -47,8 +54,16 @@ public:
     void filesDropped  (const juce::StringArray& files, int, int) override
     {
         fileDragOver = false;
-        if (files.size() > 0 && onAudioFile)
-            onAudioFile (juce::File (files[0]));
+        for (const auto& f : files)
+        {
+            if (isSupportedAudioFile (f))
+            {
+                if (onAudioFile)
+                    onAudioFile (juce::File (f));
+                break;
+            }
+        }
+        lastRev = 0;
         repaint();
     }
 
@@ -66,11 +81,9 @@ public:
         const auto cloudArea    = getCloudArea();
         const auto timelineArea = getTimelineArea();
 
-        // Fondo nube
         g.setColour (juce::Colour (0xff0c121e));
         g.fillRoundedRectangle (cloudArea, 5.0f);
 
-        // Nombre del sample cargado arriba a la derecha
         g.setColour (juce::Colours::white.withAlpha (0.52f));
         g.setFont (juce::Font (juce::FontOptions (bigMode ? 11.5f : 9.5f, juce::Font::bold)));
         g.drawText (store->getSampleName().isNotEmpty() ? store->getSampleName() : "DROP AUDIO FILE",
@@ -79,7 +92,6 @@ public:
         const auto& cloud = store->getCloud();
         const float orbR = bigMode ? 8.5f : 4.4f;
 
-        // Dibujar la nube de fragmentos coloreados y bien diferenciados
         for (int i = 0; i < (int) cloud.size(); ++i)
         {
             const auto& f = cloud[(size_t) i];
@@ -100,7 +112,6 @@ public:
             }
         }
 
-        // Linea de tiempo + gradiente de colores conectado entre granos
         g.setColour (juce::Colour (0xff070a11));
         g.fillRoundedRectangle (timelineArea, 5.0f);
         g.setColour (juce::Colour (0xff273d5e));
@@ -139,7 +150,6 @@ public:
             }
         }
 
-        // Cursor en vivo (playhead si hay notas activas, si no POS base)
         float livePos = store->display.playhead01.load (std::memory_order_relaxed);
         const bool playing = livePos >= 0.0f;
         if (! playing)
@@ -148,7 +158,6 @@ public:
         g.setColour (juce::Colours::white.withAlpha (playing ? 0.92f : 0.45f));
         g.drawLine (curX, timelineArea.getY() + 3.0f, curX, timelineArea.getBottom() - 3.0f, playing ? 2.0f : 1.2f);
 
-        // Nodos colocados en la linea temporal
         const int selIdx = store->getSelectedNodeIndex();
         const float nodeR = bigMode ? 9.0f : 5.8f;
         for (int i = 0; i < (int) nodes.size(); ++i)
@@ -177,7 +186,6 @@ public:
             }
         }
 
-        // Fantasma al arrastrar un grano desde la nube
         if (draggingFromCloud >= 0 && draggingFromCloud < (int) cloud.size())
         {
             const auto col = cloud[(size_t) draggingFromCloud].colour;
@@ -205,7 +213,6 @@ public:
     {
         if (store == nullptr) return;
 
-        // 1. Comprobar si pincho un nodo de la linea temporal
         const int nodeIdx = findTimelineNodeAt (e.position);
         if (nodeIdx >= 0)
         {
@@ -223,7 +230,6 @@ public:
             return;
         }
 
-        // 2. Comprobar si pincho un fragmento de la nube: preescuchar + preparar arrastre
         const int cloudIdx = findCloudOrbAt (e.position);
         if (cloudIdx >= 0)
         {
