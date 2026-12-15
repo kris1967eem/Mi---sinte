@@ -60,7 +60,7 @@ private:
     void setupKnob (Knob& k, const juce::String& text, const juce::String& paramID,
                     KnobFormat format, juce::Colour accent = juce::Colour (0xffe9b44c), int page = 0);
     void setupFrkNodeKnob (Knob& k, const juce::String& text, double minV, double maxV, double defV,
-                           bool bipolar, bool isPitch, juce::Colour accent);
+                           bool bipolar, bool isPitch, juce::Colour accent, bool isPan = false);
     void syncFrkNodeKnobs();
     void pushFrkNodeKnobs();
     void rebindKnob (Knob& k, const juce::String& paramID);
@@ -104,7 +104,6 @@ private:
 
     MiSinteProcessor& proc;
     DiffraktLookAndFeel lookAndFeel;
-    // La pestana N/S va despues de los osciladores
     static constexpr int kTabNs = diffrakt::kNumOscKinds;
     int currentPage = 0;
     int activeLayer = 0;
@@ -227,8 +226,8 @@ private:
     FlatPillButton frkRndBtn    { "RND",    juce::Colour (0xff2ee6a6), juce::Colour (0xff081814) };
     FlatPillButton frkExpandBtn { "EXPAND", juce::Colour (0xff2ee6a6), juce::Colour (0xff081814) };
     juce::Label frkGrainLabel;
-    Knob frkPos, frkEnvScan, frkEnvTime, frkDecay, frkStereo;
-    Knob frkNodeLevel, frkNodePitch, frkNodeStraight, frkNodeDetail, frkNodeNoise, frkNodeOrganic;
+    Knob frkPos, frkEnvScan, frkEnvTime, frkDecay;
+    Knob frkNodeLevel, frkNodePitch, frkNodePan, frkNodeStraight, frkNodeDetail, frkNodeNoise, frkNodeOrganic;
     bool frkSyncingKnobs = false;
 
     // --- Pagina OSC comun ---
