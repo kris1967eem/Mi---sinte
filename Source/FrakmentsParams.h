@@ -10,7 +10,6 @@ namespace frakments
         std::atomic<float>* envScan = nullptr;
         std::atomic<float>* envTime = nullptr;
         std::atomic<float>* decay   = nullptr;
-        std::atomic<float>* width   = nullptr;
 
         void bind (juce::AudioProcessorValueTreeState& apvts, const juce::String& prefix)
         {
@@ -18,7 +17,6 @@ namespace frakments
             envScan = apvts.getRawParameterValue (prefix + "frk_escan");
             envTime = apvts.getRawParameterValue (prefix + "frk_etime");
             decay   = apvts.getRawParameterValue (prefix + "frk_decay");
-            width   = apvts.getRawParameterValue (prefix + "frk_width");
         }
     };
 
@@ -42,9 +40,5 @@ namespace frakments
         layout.add (std::make_unique<AudioParameterFloat> (
             ParameterID { p + "frk_decay", 1 }, label + " Grain Decay",
             NormalisableRange<float> (0.01f, 3.0f, 0.0f, 0.40f), 0.45f));
-
-        layout.add (std::make_unique<AudioParameterFloat> (
-            ParameterID { p + "frk_width", 1 }, label + " Stereo Width",
-            NormalisableRange<float> (0.0f, 1.0f), 0.50f));
     }
 }
