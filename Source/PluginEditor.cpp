@@ -263,7 +263,6 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     addToPage (0, granModeBox);
     addToPage (0, granLinkBox);
 
-    // Rotulos de los selectores
     const std::pair<juce::Label*, const char*> graCaps[] =
     {
         { &granShapeCap, "SHAPE" }, { &granModeCap, "PLAY MODE" }, { &granLinkCap, "SCAN LINK" },
@@ -320,7 +319,6 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     addToPage (0, spBBtn);
     addToPage (0, spRndBtn);
     spAudioBtn.setClickingTogglesState (true);
-    // Si se activa AUDIO sin tener nada cargado, se abre directamente el selector de archivos
     spAudioBtn.onClick = [this]
     {
         if (spAudioBtn.getToggleState() && ! proc.getSpectrumStore (activeLayer).hasAudio())
@@ -408,6 +406,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
         {
             frkDisplay.setStore (&proc.getFrakmentsStore (activeLayer), diffrakt::unitPrefix (activeLayer, diffrakt::OscFRK), false);
             syncFrkNodeKnobs();
+            repaint();
         }
     };
     frkDisplay.onSelectionChanged = [this] { syncFrkNodeKnobs(); };
@@ -418,8 +417,10 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     {
         if (proc.loadFrakmentsFile (activeLayer, f))
         {
+            frkDisplay.setStore (&proc.getFrakmentsStore (activeLayer), diffrakt::unitPrefix (activeLayer, diffrakt::OscFRK), false);
             frkBig.refresh();
             syncFrkNodeKnobs();
+            repaint();
         }
     });
     frkBig.onNodeEditedFromBig = [this] { syncFrkNodeKnobs(); };
@@ -445,14 +446,14 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     setupKnob (frkEnvScan, "ENV SCAN", defFrk + "frk_escan", KnobFormat::Bipolar, kFrk);
     setupKnob (frkEnvTime, "ENV TIME", defFrk + "frk_etime", KnobFormat::Percent, kFrk);
     setupKnob (frkDecay,   "G.DECAY",  defFrk + "frk_decay", KnobFormat::Percent, kFrk);
-    setupKnob (frkStereo,  "STEREO",   defFrk + "frk_width", KnobFormat::Percent, kFrk);
 
-    setupFrkNodeKnob (frkNodeLevel,    "LEVEL",      0.0,   1.5,  1.0,  false, false, kFrk);
-    setupFrkNodeKnob (frkNodePitch,    "PITCH",     -24.0, 24.0,  0.0,  true,  true,  kAmber);
-    setupFrkNodeKnob (frkNodeStraight, "STRAIGHTEN", 0.0,   1.0,  0.0,  false, false, kCyan);
-    setupFrkNodeKnob (frkNodeDetail,   "DETAIL",     0.0,   1.0,  0.85, false, false, kGreen);
-    setupFrkNodeKnob (frkNodeNoise,    "NOISE",      0.0,   1.0,  0.0,  false, false, kPink);
-    setupFrkNodeKnob (frkNodeOrganic,  "ORGANIC",    0.0,   1.0,  0.20, false, false, juce::Colour (0xffb48cff));
+    setupFrkNodeKnob (frkNodeLevel,    "LEVEL",       0.0,   1.5,  1.0, false, false, kFrk);
+    setupFrkNodeKnob (frkNodePitch,    "PITCH",     -24.0,  24.0,  0.0, true,  true,  kAmber);
+    setupFrkNodeKnob (frkNodePan,      "PAN",        -1.0,   1.0,  0.0, true,  false, juce::Colour (0xff56b4ff), true);
+    setupFrkNodeKnob (frkNodeStraight, "STRAIGHTEN",  0.0,   1.0,  0.0, false, false, kCyan);
+    setupFrkNodeKnob (frkNodeDetail,   "DETAIL",      0.0,   1.0,  1.0, false, false, kGreen);
+    setupFrkNodeKnob (frkNodeNoise,    "NOISE",       0.0,   1.0,  0.0, false, false, kPink);
+    setupFrkNodeKnob (frkNodeOrganic,  "ORGANIC",     0.0,   1.0,  0.0, false, false, juce::Colour (0xffb48cff));
 
     // --- Oscilador VA / WT ---
     addToPage (0, waveDisplay);
@@ -603,7 +604,7 @@ MiSinteEditor::~MiSinteEditor()
 // ------------------------------------------------------------------------------------
 
 void MiSinteEditor::setupFrkNodeKnob (Knob& k, const juce::String& text, double minV, double maxV, double defV,
-                                      bool bipolar, bool isPitch, juce::Colour accent)
+                                      bool bipolar, bool isPitch, juce::Colour accent, bool isPan)
 {
     k.slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
     k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 64, 16);
@@ -628,6 +629,27 @@ void MiSinteEditor::setupFrkNodeKnob (Knob& k, const juce::String& text, double 
         k.slider.valueFromTextFunction = [] (const juce::String& str)
         {
             return (double) juce::jlimit (-24, 24, str.getIntValue());
+        };
+    }
+    else if (isPan)
+    {
+        k.slider.textFromValueFunction = [] (double val)
+        {
+            if (std::abs (val) < 0.015)
+                return juce::String ("C");
+            const int pct = juce::roundToInt (std::abs (val) * 100.0);
+            return (val < 0.0 ? "L" : "R") + juce::String (pct);
+        };
+        k.slider.valueFromTextFunction = [] (const juce::String& str)
+        {
+            const auto t = str.trim().toUpperCase();
+            if (t == "C" || t == "0")
+                return 0.0;
+            if (t.startsWithChar ('L'))
+                return -juce::jlimit (0.0, 100.0, t.substring (1).getDoubleValue()) / 100.0;
+            if (t.startsWithChar ('R'))
+                return juce::jlimit (0.0, 100.0, t.substring (1).getDoubleValue()) / 100.0;
+            return juce::jlimit (-1.0, 1.0, t.getDoubleValue() / 100.0);
         };
     }
     else
@@ -659,6 +681,7 @@ void MiSinteEditor::syncFrkNodeKnobs()
         frkSyncingKnobs = true;
         frkNodeLevel.slider.setValue    (n->level,      juce::dontSendNotification);
         frkNodePitch.slider.setValue    (n->pitchSemis, juce::dontSendNotification);
+        frkNodePan.slider.setValue      (n->pan,        juce::dontSendNotification);
         frkNodeStraight.slider.setValue (n->straighten, juce::dontSendNotification);
         frkNodeDetail.slider.setValue   (n->detail,     juce::dontSendNotification);
         frkNodeNoise.slider.setValue    (n->noise,      juce::dontSendNotification);
@@ -687,7 +710,8 @@ void MiSinteEditor::pushFrkNodeKnobs()
                               (float) frkNodeStraight.slider.getValue(),
                               (float) frkNodeDetail.slider.getValue(),
                               (float) frkNodeNoise.slider.getValue(),
-                              (float) frkNodeOrganic.slider.getValue());
+                              (float) frkNodeOrganic.slider.getValue(),
+                              (float) frkNodePan.slider.getValue());
     if (frkBig.isVisible())
         frkBig.syncNodeKnobsFromStore();
 }
@@ -837,12 +861,10 @@ void MiSinteEditor::rebindActiveUnit()
             proc.apvts, diffrakt::unitPrefix (activeLayer, k) + "on", oscLedBtn[k]);
     }
 
-    // Volumen independiente (oscilador activo, Noise o Sampler)
     oscVolAttach.reset();
     oscVolAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
         proc.apvts, p + "vol", oscVolSlider);
 
-    // Filtro, Amp Env y Filter Env propios del motor activo (incluidos Noise y Sampler)
     filterAttach.reset();
     filterAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
         proc.apvts, p + "ftype", filterBox);
@@ -881,7 +903,6 @@ void MiSinteEditor::rebindActiveUnit()
     else
         filterDisplay.setActiveUnit (activeLayer, unitOsc);
 
-    // Tuning (Sampler usa OCT, SEMI, FINE + START; Noise no usa Tuning)
     if (! isNoise)
     {
         rebindKnob (octave, p + "oct");
@@ -889,7 +910,6 @@ void MiSinteEditor::rebindActiveUnit()
         rebindKnob (fine,   p + "fine");
     }
 
-    // Controles exclusivos de los osciladores (VA/WT/FM/GRA/SP/FRK)
     syncA.reset();
     resetA.reset();
     wtOneShotAttach.reset();
@@ -971,7 +991,6 @@ void MiSinteEditor::rebindActiveUnit()
             rebindKnob (frkEnvScan, p + "frk_escan");
             rebindKnob (frkEnvTime, p + "frk_etime");
             rebindKnob (frkDecay,   p + "frk_decay");
-            rebindKnob (frkStereo,  p + "frk_width");
             frkDisplay.setStore (&proc.getFrakmentsStore (activeLayer), p, false);
             syncFrkNodeKnobs();
             if (frkBig.isVisible())
@@ -1135,17 +1154,16 @@ void MiSinteEditor::setGranularParam (const juce::String& idSuffix, float value)
     }
 }
 
-// Ajuste de "reproduccion limpia": el sample suena fiel al original (sin flanger ni modulacion de amplitud)
 void MiSinteEditor::applyGranularNatural()
 {
-    setGranularParam ("scan",   1.0f);     // velocidad natural
-    setGranularParam ("link",   1.0f);     // SCAN LINK = Pitch: sigue al tono de cada nota
-    setGranularParam ("mode",   0.0f);     // Forward
-    setGranularParam ("sync",   0.0f);     // densidad libre
-    setGranularParam ("shape",  0.0f);     // Hann
-    setGranularParam ("size",   100.0f);   // 100 ms x 40 Hz = solape exacto de 4 granos (la suma de ventanas Hann es constante)
+    setGranularParam ("scan",   1.0f);
+    setGranularParam ("link",   1.0f);
+    setGranularParam ("mode",   0.0f);
+    setGranularParam ("sync",   0.0f);
+    setGranularParam ("shape",  0.0f);
+    setGranularParam ("size",   100.0f);
     setGranularParam ("dens",   40.0f);
-    setGranularParam ("spray",  0.0f);     // sin aleatoriedad: todos los granos leen el mismo material
+    setGranularParam ("spray",  0.0f);
     setGranularParam ("jitter", 0.0f);
     setGranularParam ("pspray", 0.0f);
     setGranularParam ("pquant", 0.0f);
@@ -1408,7 +1426,6 @@ void MiSinteEditor::updateOscVisibility()
         oscVolSlider.setBounds (S (54), S (220), S (262), S (18));
     }
 
-    // Visores
     waveDisplay.setVisible (onOsc && ! isNs && ! isFm && ! isGra && ! isSp && ! isFrk);
 
     // Controles del oscilador FRAKMENTS
@@ -1418,9 +1435,9 @@ void MiSinteEditor::updateOscVisibility()
     frkRndBtn.setVisible     (onOsc && isFrk);
     frkExpandBtn.setVisible  (onOsc && isFrk);
     frkGrainLabel.setVisible (onOsc && isFrk);
-    for (auto* k : { &frkPos, &frkEnvScan, &frkEnvTime, &frkDecay, &frkStereo,
-                     &frkNodeLevel, &frkNodePitch, &frkNodeStraight,
-                     &frkNodeDetail, &frkNodeNoise, &frkNodeOrganic })
+    for (auto* k : { &frkPos, &frkEnvScan, &frkEnvTime, &frkDecay,
+                     &frkNodeLevel, &frkNodePitch, &frkNodePan,
+                     &frkNodeStraight, &frkNodeDetail, &frkNodeNoise, &frkNodeOrganic })
         setKnobVisible (*k, onOsc && isFrk);
 
     // Controles del oscilador espectral
@@ -1521,7 +1538,6 @@ void MiSinteEditor::updateOscVisibility()
         resetBtn.setBounds (S (222), S (304), S (66), S (22));
     }
 
-    // Tuning: Noise NO tiene Tuning; Sampler usa OCT, SEMI, FINE + START (sin Drift ni Glide); FM en OPERATORS oculta Tuning/Unison
     const bool showTune = onOsc && ! isNoise && ! isFmOps;
     setKnobVisible (octave, showTune);
     setKnobVisible (semi,   showTune);
@@ -1529,7 +1545,6 @@ void MiSinteEditor::updateOscVisibility()
     setKnobVisible (drift,  onOsc && ! isNs && ! isFmOps && ! isGra);
     setKnobVisible (glide,  onOsc && ! isNs && ! isFmOps);
 
-    // Unison: NI Noise NI Sampler NI FM-Operators lo muestran en la vista principal
     const bool showUnison = onOsc && ! isNs && ! isFmOps && ! isGra;
     unisonModeBox.setVisible (showUnison);
     setKnobVisible (unisonVoices, showUnison);
@@ -1537,7 +1552,6 @@ void MiSinteEditor::updateOscVisibility()
     setKnobVisible (unisonSpread, showUnison);
     setKnobVisible (harmTilt,     showUnison);
 
-    // En SP y FRK el Unison vive en el panel izquierdo; los knobs del motor ocupan el derecho
     if (isSp || isFrk)
     {
         unisonModeBox.setBounds (S (20),  S (240), S (110), S (20));
@@ -1686,7 +1700,7 @@ void MiSinteEditor::applyKnobFormat (Knob& k)
             if (cachedGraSync)
             {
                 const int n = juce::jlimit (1, 8, str.getIntValue());
-                return std::exp (std::log (100.0) * ((double) n - 0.5) / 8.0);      // centro del tramo de n granos
+                return std::exp (std::log (100.0) * ((double) n - 0.5) / 8.0);
             }
             return s.proportionOfLengthToValue (juce::jlimit (0.0, 100.0, str.getDoubleValue()) / 100.0);
         };
@@ -2215,7 +2229,7 @@ void MiSinteEditor::resized()
     fmSubTuneBtn.setBounds     (S (614), S (87),  S (86),  S (18));
     fmOperatorsPanel.setBounds (S (342), S (108), S (360), S (262));
 
-    // Motor GRANULAR (visor grande + selectores a la izquierda, knobs en el panel GRAIN ENGINE)
+    // Motor GRANULAR
     granDisplay.setBounds   (S (20),  S (112), S (298), S (126));
 
     granShapeCap.setBounds  (S (20),  S (240), S (84),  S (10));
@@ -2247,7 +2261,7 @@ void MiSinteEditor::resized()
     placeKnob (granSpread,  556, 298, 70, 56, s);
     placeKnob (granGain,    628, 298, 70, 56, s);
 
-    // Oscilador espectral: editor de espectro a la izquierda, controles en el panel derecho
+    // Oscilador espectral
     spDisplay.setBounds    (S (20),  S (114), S (298), S (120));
     spModeBox.setBounds    (S (24),  S (116), S (92),  S (17));
     spFTypeBox.setBounds   (S (458), S (202), S (92),  S (20));
@@ -2296,11 +2310,11 @@ void MiSinteEditor::resized()
     placeKnob (frkDecay,        522, 224, 58, 54, s);
     placeKnob (frkNodeLevel,    582, 224, 58, 54, s);
     placeKnob (frkNodePitch,    642, 224, 58, 54, s);
-    placeKnob (frkNodeStraight, 342, 298, 66, 54, s);
-    placeKnob (frkNodeDetail,   410, 298, 66, 54, s);
-    placeKnob (frkNodeNoise,    478, 298, 66, 54, s);
-    placeKnob (frkNodeOrganic,  546, 298, 66, 54, s);
-    placeKnob (frkStereo,       614, 298, 66, 54, s);
+    placeKnob (frkNodePan,      342, 298, 66, 54, s);
+    placeKnob (frkNodeStraight, 410, 298, 66, 54, s);
+    placeKnob (frkNodeDetail,   478, 298, 66, 54, s);
+    placeKnob (frkNodeNoise,    546, 298, 66, 54, s);
+    placeKnob (frkNodeOrganic,  614, 298, 66, 54, s);
 
     waveDisplay.setBounds (S (22), S (116), S (294), S (86));
     oscVolLabel.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
@@ -2317,7 +2331,6 @@ void MiSinteEditor::resized()
     wtOneShotBtn.setBounds  (S (242), S (296), S (68), S (17));
     wtHqBtn.setBounds       (S (242), S (319), S (68), S (17));
 
-    // Tuning: OCT, SEMI, FINE, DRIFT, GLIDE (y START para Sampler)
     placeKnob (octave,   344, 100, 70, 72, s);
     placeKnob (semi,     416, 100, 70, 72, s);
     placeKnob (fine,     488, 100, 70, 72, s);
@@ -2337,8 +2350,6 @@ void MiSinteEditor::resized()
 
     filterBox.setBounds     (S (784), S (88),  S (126), S (22));
     filterDisplay.setBounds (S (728), S (116), S (248), S (86));
-    // FILTER: disposición y proporciones tomadas de FILTER Definitivo.
-    // Los valores numéricos se muestran debajo de cada knob, como en la referencia.
     auto placeFilterKnob = [&] (Knob& k, int x, int labelY, int w, int dialH)
     {
         scaleLabel (k.label, s);
@@ -2348,12 +2359,9 @@ void MiSinteEditor::resized()
         k.slider.setBounds (S (x), S (labelY + 18), S (w), S (dialH));
     };
 
-    // Fila superior: KEY TRACK y DRIVE, simétricos y centrados.
     placeFilterKnob (keyTrack,    776, 204, 76, 62);
     placeFilterKnob (filterDrive, 852, 204, 76, 62);
 
-    // Fila inferior: CUTOFF, RESO y ENV AMT, con knobs de mayor tamaño.
-    // Se baja ligeramente para dejar espacio a los valores de la fila superior.
     placeFilterKnob (cutoff, 716, 286, 88, 76);
     placeFilterKnob (reso,   808, 286, 88, 76);
     placeFilterKnob (envAmt, 900, 286, 88, 76);
