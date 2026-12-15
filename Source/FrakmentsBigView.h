@@ -7,7 +7,8 @@
 #include <functional>
 #include <memory>
 
-class FrakmentsBigView final : public juce::Component
+class FrakmentsBigView final : public juce::Component,
+                               public juce::FileDragAndDropTarget
 {
 public:
     FrakmentsBigView (juce::AudioProcessorValueTreeState& state,
@@ -48,12 +49,12 @@ public:
             k.label.setText (name, juce::dontSendNotification);
             k.label.setJustificationType (juce::Justification::centred);
             k.label.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.78f));
-            k.label.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+            k.label.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
             addAndMakeVisible (k.label);
 
             k.slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
-            k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 64, 16);
-            k.slider.setRange (minV, maxV, bipolar ? 0.5 : 0.01);
+            k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 16);
+            k.slider.setRange (minV, maxV, bipolar && minV < -2.0 ? 0.5 : 0.01);
             k.slider.setValue (defV, juce::dontSendNotification);
             k.slider.setDoubleClickReturnValue (true, defV);
             k.slider.setColour (juce::Slider::rotarySliderFillColourId, col);
@@ -67,17 +68,25 @@ public:
             addAndMakeVisible (k.slider);
         };
 
-        setupNodeKnob (kLevel,    "LEVEL",      0.0,   1.5,  1.0,  false, accent);
-        setupNodeKnob (kPitch,    "PITCH",     -24.0, 24.0,  0.0,  true,  juce::Colour (0xfff2ba49));
-        setupNodeKnob (kStraight, "STRAIGHTEN", 0.0,   1.0,  0.0,  false, juce::Colour (0xff36d8e6));
-        setupNodeKnob (kDetail,   "DETAIL",     0.0,   1.0,  0.85, false, juce::Colour (0xff8be04e));
-        setupNodeKnob (kNoise,    "NOISE",      0.0,   1.0,  0.0,  false, juce::Colour (0xffe85ca8));
-        setupNodeKnob (kOrganic,  "ORGANIC",    0.0,   1.0,  0.20, false, juce::Colour (0xffb48cff));
+        setupNodeKnob (kLevel,    "LEVEL",       0.0,   1.5,  1.0, false, accent);
+        setupNodeKnob (kPitch,    "PITCH",     -24.0,  24.0,  0.0, true,  juce::Colour (0xfff2ba49));
+        setupNodeKnob (kPan,      "PAN",        -1.0,   1.0,  0.0, true,  juce::Colour (0xff56b4ff));
+        setupNodeKnob (kStraight, "STRAIGHTEN",  0.0,   1.0,  0.0, false, juce::Colour (0xff36d8e6));
+        setupNodeKnob (kDetail,   "DETAIL",      0.0,   1.0,  1.0, false, juce::Colour (0xff8be04e));
+        setupNodeKnob (kNoise,    "NOISE",       0.0,   1.0,  0.0, false, juce::Colour (0xffe85ca8));
+        setupNodeKnob (kOrganic,  "ORGANIC",     0.0,   1.0,  0.0, false, juce::Colour (0xffb48cff));
 
         kPitch.slider.textFromValueFunction = [] (double v)
         {
             const int st = juce::roundToInt (v);
             return (st > 0 ? "+" : "") + juce::String (st) + " st";
+        };
+        kPan.slider.textFromValueFunction = [] (double v)
+        {
+            if (std::abs (v) < 0.015)
+                return juce::String ("C");
+            const int pct = juce::roundToInt (std::abs (v) * 100.0);
+            return (v < 0.0 ? "L" : "R") + juce::String (pct);
         };
         for (auto* k : { &kLevel, &kStraight, &kDetail, &kNoise, &kOrganic })
         {
@@ -92,11 +101,11 @@ public:
             k.label.setText (name, juce::dontSendNotification);
             k.label.setJustificationType (juce::Justification::centred);
             k.label.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.78f));
-            k.label.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+            k.label.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
             addAndMakeVisible (k.label);
 
             k.slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
-            k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 64, 16);
+            k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 16);
             k.slider.setColour (juce::Slider::rotarySliderFillColourId, col);
             k.slider.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff23293a));
             k.slider.setColour (juce::Slider::thumbColourId, col.brighter (0.5f));
@@ -120,7 +129,29 @@ public:
 
     void setAudioDropCallback (std::function<void (const juce::File&)> fn)
     {
-        display.onAudioFile = std::move (fn);
+        dropAudioFn = std::move (fn);
+        display.onAudioFile = dropAudioFn;
+    }
+
+    bool isInterestedInFileDrag (const juce::StringArray& files) override
+    {
+        for (const auto& f : files)
+            if (FrakmentsDisplay::isSupportedAudioFile (f))
+                return true;
+        return false;
+    }
+
+    void filesDropped (const juce::StringArray& files, int, int) override
+    {
+        for (const auto& f : files)
+        {
+            if (FrakmentsDisplay::isSupportedAudioFile (f))
+            {
+                if (dropAudioFn)
+                    dropAudioFn (juce::File (f));
+                break;
+            }
+        }
     }
 
     void refresh()
@@ -151,6 +182,7 @@ public:
             updatingFromStore = true;
             kLevel.slider.setValue    (n->level,      juce::dontSendNotification);
             kPitch.slider.setValue    (n->pitchSemis, juce::dontSendNotification);
+            kPan.slider.setValue      (n->pan,        juce::dontSendNotification);
             kStraight.slider.setValue (n->straighten, juce::dontSendNotification);
             kDetail.slider.setValue   (n->detail,     juce::dontSendNotification);
             kNoise.slider.setValue    (n->noise,      juce::dontSendNotification);
@@ -193,7 +225,7 @@ public:
         autoBtn.setBounds   (top.removeFromRight (72));  top.removeFromRight (6);
         loadBtn.setBounds   (top.removeFromRight (106));
 
-        r.removeFromBottom (18); // hint footer
+        r.removeFromBottom (18);
         auto knobsRow = r.removeFromBottom (104);
         auto infoRow  = r.removeFromBottom (22);
         grainInfoLabel.setBounds (infoRow);
@@ -202,9 +234,10 @@ public:
         r.removeFromBottom (6);
         display.setBounds (r);
 
-        NodeKnob* allKnobs[10] = { &kLevel, &kPitch, &kStraight, &kDetail, &kNoise, &kOrganic, &kPos, &kEnvScan, &kEnvTime, &kDecay };
-        const int colW = knobsRow.getWidth() / 10;
-        for (int i = 0; i < 10; ++i)
+        NodeKnob* allKnobs[11] = { &kLevel, &kPitch, &kPan, &kStraight, &kDetail, &kNoise, &kOrganic,
+                                   &kPos, &kEnvScan, &kEnvTime, &kDecay };
+        const int colW = knobsRow.getWidth() / 11;
+        for (int i = 0; i < 11; ++i)
         {
             auto cell = knobsRow.removeFromLeft (colW);
             allKnobs[i]->label.setBounds  (cell.removeFromTop (18));
@@ -245,7 +278,8 @@ private:
                                    (float) kStraight.slider.getValue(),
                                    (float) kDetail.slider.getValue(),
                                    (float) kNoise.slider.getValue(),
-                                   (float) kOrganic.slider.getValue());
+                                   (float) kOrganic.slider.getValue(),
+                                   (float) kPan.slider.getValue());
             if (onNodeEditedFromBig)
                 onNodeEditedFromBig();
         }
@@ -256,10 +290,11 @@ private:
     std::function<frakments::FrakmentsStore* (int)> getStore;
     std::function<void()> onLoadFile;
     std::function<void()> onClose;
+    std::function<void (const juce::File&)> dropAudioFn;
 
     FrakmentsDisplay display;
     FlatPillButton loadBtn, autoBtn, randomBtn, delBtn, closeBtn;
-    NodeKnob kLevel, kPitch, kStraight, kDetail, kNoise, kOrganic;
+    NodeKnob kLevel, kPitch, kPan, kStraight, kDetail, kNoise, kOrganic;
     NodeKnob kPos, kEnvScan, kEnvTime, kDecay;
     juce::Label grainInfoLabel;
 
