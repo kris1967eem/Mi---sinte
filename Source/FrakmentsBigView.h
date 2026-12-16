@@ -60,7 +60,7 @@ public:
 
             k.slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
             k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 16);
-            k.slider.setRange (minV, maxV, bipolar && minV < -2.0 ? 0.5 : 0.01);
+            k.slider.setRange (minV, maxV, (bipolar && minV < -2.0) ? 1.0 : 0.01);
             k.slider.setValue (defV, juce::dontSendNotification);
             k.slider.setDoubleClickReturnValue (true, defV);
             k.slider.setColour (juce::Slider::rotarySliderFillColourId, col);
@@ -80,7 +80,7 @@ public:
         setupNodeKnob (kStraight, "STRAIGHTEN",  0.0,   1.0,  0.0, false, juce::Colour (0xff36d8e6));
         setupNodeKnob (kDetail,   "DETAIL",      0.0,   1.0,  1.0, false, juce::Colour (0xff8be04e));
         setupNodeKnob (kNoise,    "NOISE",       0.0,   1.0,  0.0, false, juce::Colour (0xffe85ca8));
-        setupNodeKnob (kOrganic,  "ORGANIC",     0.0,   1.0,  0.0, false, juce::Colour (0xffb48cff));
+        setupNodeKnob (kOrganic,  "ORGANIC",     0.0,   1.0,  1.0, false, juce::Colour (0xffb48cff));
 
         kPitch.slider.textFromValueFunction = [] (double v)
         {
