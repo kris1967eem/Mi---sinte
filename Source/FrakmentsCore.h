@@ -1941,8 +1941,10 @@ namespace frakments
             std::array<double, kMaxPartials> targetInc {};
             std::array<float, kMaxPartials> targetDiffR {};
 
+            // Las frecuencias y fases pertenecen al grano dominante. Solo se mezclan
+            // amplitudes entre nodos: interpolar frecuencias entre granos distintos
+            // produce un desplazamiento continuo de pitch (wobble) al recorrer la linea.
             int loopN = activePartialCount;
-            float domWeightSum = 0.0f;
             const auto& domNode = nodes[(size_t) domIdx];
             if (domNode.audio != nullptr)
             {
@@ -1975,7 +1977,6 @@ namespace frakments
                     const float panR = std::sin (panAng) * 1.41421356f;
 
                     const float nodeScale = ng * bn.level;
-                    domWeightSum += ng;
 
                     for (int p = 0; p < bpN; ++p)
                     {
@@ -1988,24 +1989,9 @@ namespace frakments
                         if (inc > 0.39)
                             aa = std::clamp ((float) ((0.47 - inc) / 0.08), 0.0f, 1.0f);
 
-                        if (i != domIdx && domWeightSum > 1.0e-5f)
-                        {
-                            const float relW = ng / std::max (1.0e-5f, domWeightSum);
-                            if (p < pN)
-                            {
-                                targetInc[(size_t) p] += (inc - targetInc[(size_t) p]) * (double) relW;
-                                float dRad = pr.diffRad - targetDiffR[(size_t) p];
-                                if (dRad > 3.14159265f) dRad -= kTwoPi;
-                                else if (dRad < -3.14159265f) dRad += kTwoPi;
-                                targetDiffR[(size_t) p] += dRad * relW;
-                            }
-                            else
-                            {
-                                targetInc[(size_t) p] = inc;
-                                targetDiffR[(size_t) p] = pr.diffRad;
-                            }
-                        }
-
+                        // No mezclar incrementos de fase de granos distintos. El tono
+                        // permanece anclado al nodo dominante; los demas aportan su
+                        // energia y su imagen estereo sin arrastrar el pitch.
                         targetGL[(size_t) p] += pr.ampL * nodeScale * panL * aa;
                         targetGR[(size_t) p] += pr.ampR * nodeScale * panR * aa;
                     }
