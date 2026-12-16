@@ -453,7 +453,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     setupFrkNodeKnob (frkNodeStraight, "STRAIGHTEN",  0.0,   1.0,  0.0, false, false, kCyan);
     setupFrkNodeKnob (frkNodeDetail,   "DETAIL",      0.0,   1.0,  1.0, false, false, kGreen);
     setupFrkNodeKnob (frkNodeNoise,    "NOISE",       0.0,   1.0,  0.0, false, false, kPink);
-    setupFrkNodeKnob (frkNodeOrganic,  "ORGANIC",     0.0,   1.0,  0.0, false, false, juce::Colour (0xffb48cff));
+    setupFrkNodeKnob (frkNodeOrganic,  "ORGANIC",     0.0,   1.0,  1.0, false, false, juce::Colour (0xffb48cff));
 
     // --- Oscilador VA / WT ---
     addToPage (0, waveDisplay);
@@ -608,7 +608,7 @@ void MiSinteEditor::setupFrkNodeKnob (Knob& k, const juce::String& text, double 
 {
     k.slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
     k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 64, 16);
-    k.slider.setRange (minV, maxV, isPitch ? 0.5 : 0.01);
+    k.slider.setRange (minV, maxV, isPitch ? 1.0 : 0.01);
     k.slider.setValue (defV, juce::dontSendNotification);
     k.slider.setDoubleClickReturnValue (true, defV);
     k.slider.setColour (juce::Slider::rotarySliderFillColourId, accent);
