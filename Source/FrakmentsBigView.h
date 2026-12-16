@@ -24,7 +24,13 @@ public:
           display (state)
     {
         setWantsKeyboardFocus (true);
-        display.onSelectionChanged = [this] { syncNodeKnobsFromStore(); };
+        display.onSelectionChanged = [this]
+        {
+            syncNodeKnobsFromStore();
+            if (onNodeEditedFromBig)
+                onNodeEditedFromBig();
+        };
+        display.onSaveNodeRequested = [this] (int nodeIdx) { promptSaveGrain (nodeIdx); };
         addAndMakeVisible (display);
 
         const juce::Colour accent = diffrakt::oscAccent (diffrakt::OscFRK);
@@ -40,7 +46,7 @@ public:
 
         setupBtn (loadBtn,   "LOAD SAMPLE", [this] { if (onLoadFile) onLoadFile(); });
         setupBtn (autoBtn,   "AUTO 4",      [this] { if (auto* s = activeStore()) { s->autoPopulateFour(); syncNodeKnobsFromStore(); } });
-        setupBtn (randomBtn, "RANDOM",      [this] { if (auto* s = activeStore()) { s->randomizeTimeline ((uint32_t) juce::Time::getMillisecondCounter()); syncNodeKnobsFromStore(); } });
+        setupBtn (randomBtn, "RANDOM",      [this] { if (auto* s = activeStore()) { s->randomizeTimeline (static_cast<uint32_t> (juce::Time::getMillisecondCounter())); syncNodeKnobsFromStore(); } });
         setupBtn (delBtn,    "DEL GRAIN",   [this] { if (auto* s = activeStore()) { s->removeNode (s->getSelectedNodeIndex()); syncNodeKnobsFromStore(); } });
         setupBtn (closeBtn,  "CLOSE",       [this] { if (onClose) onClose(); });
 
@@ -136,19 +142,44 @@ public:
     bool isInterestedInFileDrag (const juce::StringArray& files) override
     {
         for (const auto& f : files)
-            if (FrakmentsDisplay::isSupportedAudioFile (f))
+            if (FrakmentsDisplay::isSupportedAudioFile (f) || FrakmentsDisplay::isSupportedGrainFile (f))
                 return true;
         return false;
     }
 
-    void filesDropped (const juce::StringArray& files, int, int) override
+    void filesDropped (const juce::StringArray& files, int x, int) override
     {
         for (const auto& f : files)
         {
+            const juce::File file (f);
+            if (FrakmentsDisplay::isSupportedGrainFile (f))
+            {
+                if (auto* s = activeStore())
+                {
+                    const float normX = juce::jlimit (0.0f, 1.0f, static_cast<float> (x) / static_cast<float> (std::max (1, getWidth())));
+                    if (s->loadGrainFile (file, normX))
+                    {
+                        const auto p = diffrakt::unitPrefix (getLayer(), diffrakt::OscFRK);
+                        if (auto* param = apvts.getParameter (p + "on"))
+                        {
+                            if (param->getValue() < 0.5f)
+                            {
+                                param->beginChangeGesture();
+                                param->setValueNotifyingHost (1.0f);
+                                param->endChangeGesture();
+                            }
+                        }
+                        syncNodeKnobsFromStore();
+                        if (onNodeEditedFromBig)
+                            onNodeEditedFromBig();
+                    }
+                }
+                break;
+            }
             if (FrakmentsDisplay::isSupportedAudioFile (f))
             {
                 if (dropAudioFn)
-                    dropAudioFn (juce::File (f));
+                    dropAudioFn (file);
                 break;
             }
         }
@@ -190,7 +221,8 @@ public:
             updatingFromStore = false;
 
             grainInfoLabel.setText ("SELECTED GRAIN #" + juce::String (s->getSelectedNodeIndex() + 1)
-                                    + "  @  " + juce::String (juce::roundToInt (n->timelinePos * 100.0f)) + "%",
+                                    + "  (" + n->name + ")  @  "
+                                    + juce::String (juce::roundToInt (n->timelinePos * 100.0f)) + "%",
                                     juce::dontSendNotification);
             grainInfoLabel.setColour (juce::Label::textColourId, n->colour);
         }
@@ -210,7 +242,7 @@ public:
 
         g.setColour (juce::Colours::white.withAlpha (0.45f));
         g.setFont (juce::Font (juce::FontOptions (10.5f)));
-        g.drawText ("Click orb = preview sound  |  Drag colored orbs onto timeline  |  Drag timeline nodes  |  Right-click node = delete  |  Esc = close",
+        g.drawText ("Click orb = preview  |  Drag orb to timeline  |  Double-click timeline grain = save .frkgrain  |  Right-click node = delete  |  Esc = close",
                     16, getHeight() - 22, getWidth() - 32, 16, juce::Justification::left);
     }
 
@@ -267,19 +299,57 @@ private:
         return getStore ? getStore (getLayer()) : nullptr;
     }
 
+    void promptSaveGrain (int nodeIdx)
+    {
+        auto* s = activeStore();
+        if (s == nullptr || nodeIdx < 0 || nodeIdx >= static_cast<int> (s->getNodes().size()))
+            return;
+
+        const auto& node = s->getNodes()[(size_t) nodeIdx];
+        const juce::String baseName = node.name.isNotEmpty()
+                                    ? juce::File::createLegalFileName (node.name)
+                                    : ("Grain_" + juce::String (nodeIdx + 1));
+        const auto defaultFile = frakments::FrakmentsStore::getGrainsDirectory().getChildFile (baseName + ".frkgrain");
+
+        saveChooser = std::make_unique<juce::FileChooser> (
+            "Save FRAKMENTS Grain (.frkgrain)",
+            defaultFile,
+            "*.frkgrain");
+
+        juce::Component::SafePointer<FrakmentsBigView> safe (this);
+        saveChooser->launchAsync (juce::FileBrowserComponent::saveMode
+                                      | juce::FileBrowserComponent::canSelectFiles
+                                      | juce::FileBrowserComponent::warnAboutOverwriting,
+                                  [safe, nodeIdx] (const juce::FileChooser& fc)
+        {
+            if (safe == nullptr)
+                return;
+
+            auto target = fc.getResult();
+            if (target == juce::File())
+                return;
+
+            if (! target.hasFileExtension (".frkgrain"))
+                target = target.withFileExtension (".frkgrain");
+
+            if (auto* st = safe->activeStore())
+                st->saveNodeToGrainFile (nodeIdx, target);
+        });
+    }
+
     void pushNodeKnobsToStore()
     {
         if (updatingFromStore)
             return;
         if (auto* s = activeStore())
         {
-            s->updateSelectedNode ((float) kLevel.slider.getValue(),
-                                   (float) kPitch.slider.getValue(),
-                                   (float) kStraight.slider.getValue(),
-                                   (float) kDetail.slider.getValue(),
-                                   (float) kNoise.slider.getValue(),
-                                   (float) kOrganic.slider.getValue(),
-                                   (float) kPan.slider.getValue());
+            s->updateSelectedNode (static_cast<float> (kLevel.slider.getValue()),
+                                   static_cast<float> (kPitch.slider.getValue()),
+                                   static_cast<float> (kStraight.slider.getValue()),
+                                   static_cast<float> (kDetail.slider.getValue()),
+                                   static_cast<float> (kNoise.slider.getValue()),
+                                   static_cast<float> (kOrganic.slider.getValue()),
+                                   static_cast<float> (kPan.slider.getValue()));
             if (onNodeEditedFromBig)
                 onNodeEditedFromBig();
         }
@@ -298,6 +368,7 @@ private:
     NodeKnob kPos, kEnvScan, kEnvTime, kDecay;
     juce::Label grainInfoLabel;
 
+    std::unique_ptr<juce::FileChooser> saveChooser;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> posA, envScanA, envTimeA, decayA;
     juce::String boundPrefix;
     bool updatingFromStore = false;
