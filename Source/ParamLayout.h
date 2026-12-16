@@ -207,7 +207,7 @@ namespace diffrakt_layout
             "Rate 1", "Rate 2", "Rate 3", "Rate 4",
             "WT Pos", "WT Warp", "GRA Pos",
             "SP Morph", "SP Formant", "SP Shift", "SP Scan",
-            "FRK Pos"
+            "FRK Pos", "FRK Detail", "FRK Noise", "FRK Organic", "FRK Spread", "FRK FM Amt"
         };
 
         for (int i = 1; i <= kNumLfos; ++i) {

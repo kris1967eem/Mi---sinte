@@ -26,8 +26,8 @@ public:
         store = s;
         unitPrefix = prefix;
         bigMode = big;
-        posRaw     = apvts.getRawParameterValue (prefix + "frk_pos");
-        envScanRaw = apvts.getRawParameterValue (prefix + "frk_escan");
+        posRaw   = apvts.getRawParameterValue (prefix + "frk_pos");
+        noiseRaw = apvts.getRawParameterValue (prefix + "frk_noise");
         hoveredCloudIdx = -1;
         previewingCloudIdx = -1;
         draggingFromCloud = -1;
@@ -147,6 +147,15 @@ public:
         const float barH   = bigMode ? 12.0f : 7.0f;
 
         const auto& nodes = store->getNodes();
+        const float noiseDesat = (noiseRaw != nullptr) ? std::clamp (noiseRaw->load (std::memory_order_relaxed), 0.0f, 1.0f) : 0.0f;
+        auto desaturateCol = [noiseDesat] (juce::Colour c)
+        {
+            if (noiseDesat <= 0.001f)
+                return c;
+            const float luma = c.getPerceivedBrightness();
+            return c.interpolatedWith (juce::Colour::fromFloatRGBA (luma, luma, luma, 1.0f), noiseDesat * 0.65f);
+        };
+
         if (nodes.empty())
         {
             g.setColour (juce::Colours::white.withAlpha (0.4f));
@@ -158,15 +167,15 @@ public:
             const auto barRect = juce::Rectangle<float> (lineX0, lineY - barH * 0.5f, lineW, barH);
             if (nodes.size() == 1)
             {
-                g.setColour (nodes[0].colour.withAlpha (0.8f));
+                g.setColour (desaturateCol (nodes[0].colour).withAlpha (0.85f));
                 g.fillRoundedRectangle (barRect, barH * 0.5f);
             }
             else
             {
-                juce::ColourGradient grad (nodes.front().colour, lineX0, lineY,
-                                           nodes.back().colour,  lineX1, lineY, false);
+                juce::ColourGradient grad (desaturateCol (nodes.front().colour), lineX0, lineY,
+                                           desaturateCol (nodes.back().colour),  lineX1, lineY, false);
                 for (const auto& n : nodes)
-                    grad.addColour (juce::jlimit (0.0, 1.0, static_cast<double> (n.timelinePos)), n.colour);
+                    grad.addColour (juce::jlimit (0.0, 1.0, static_cast<double> (n.timelinePos)), desaturateCol (n.colour));
                 g.setGradientFill (grad);
                 g.fillRoundedRectangle (barRect, barH * 0.5f);
             }
@@ -435,7 +444,7 @@ private:
     frakments::FrakmentsStore* store = nullptr;
     juce::String unitPrefix;
     std::atomic<float>* posRaw = nullptr;
-    std::atomic<float>* envScanRaw = nullptr;
+    std::atomic<float>* noiseRaw = nullptr;
 
     bool bigMode = false;
     bool fileDragOver = false;

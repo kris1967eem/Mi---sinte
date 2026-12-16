@@ -442,18 +442,18 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
 
     const auto defFrk = diffrakt::unitPrefix (0, diffrakt::OscFRK);
     const juce::Colour kFrk = diffrakt::oscAccent (diffrakt::OscFRK);
-    setupKnob (frkPos,     "POS",      defFrk + "frk_pos",   KnobFormat::Percent, kFrk);
-    setupKnob (frkEnvScan, "ENV SCAN", defFrk + "frk_escan", KnobFormat::Bipolar, kFrk);
-    setupKnob (frkEnvTime, "ENV TIME", defFrk + "frk_etime", KnobFormat::Percent, kFrk);
-    setupKnob (frkDecay,   "G.DECAY",  defFrk + "frk_decay", KnobFormat::Percent, kFrk);
+    setupKnob (frkPos,      "POS",        defFrk + "frk_pos",      KnobFormat::Percent, kFrk);
+    setupKnob (frkStraight, "STRAIGHTEN", defFrk + "frk_straight", KnobFormat::Percent, kCyan);
+    setupKnob (frkDetail,   "DETAIL",     defFrk + "frk_detail",   KnobFormat::Percent, kGreen);
+    setupKnob (frkNoise,    "NOISE",      defFrk + "frk_noise",    KnobFormat::Percent, kPink);
+    setupKnob (frkOrganic,  "ORGANIC",    defFrk + "frk_organic",  KnobFormat::Percent, juce::Colour (0xffb48cff));
+    setupKnob (frkSpread,   "SPREAD",     defFrk + "frk_spread",   KnobFormat::Percent, juce::Colour (0xff56b4ff));
+    setupKnob (frkFmAmt,    "FM AMT",     defFrk + "frk_fmamt",    KnobFormat::Percent, kOrange);
+    setupKnob (frkFmRatio,  "FM RATIO",   defFrk + "frk_fmratio",  KnobFormat::Ratio,   kAmber);
 
-    setupFrkNodeKnob (frkNodeLevel,    "LEVEL",       0.0,   1.5,  1.0, false, false, kFrk);
-    setupFrkNodeKnob (frkNodePitch,    "PITCH",     -24.0,  24.0,  0.0, true,  true,  kAmber);
-    setupFrkNodeKnob (frkNodePan,      "PAN",        -1.0,   1.0,  0.0, true,  false, juce::Colour (0xff56b4ff), true);
-    setupFrkNodeKnob (frkNodeStraight, "STRAIGHTEN",  0.0,   1.0,  0.0, false, false, kCyan);
-    setupFrkNodeKnob (frkNodeDetail,   "DETAIL",      0.0,   1.0,  1.0, false, false, kGreen);
-    setupFrkNodeKnob (frkNodeNoise,    "NOISE",       0.0,   1.0,  0.0, false, false, kPink);
-    setupFrkNodeKnob (frkNodeOrganic,  "ORGANIC",     0.0,   1.0,  1.0, false, false, juce::Colour (0xffb48cff));
+    setupFrkNodeKnob (frkNodeLevel, "LEVEL",   0.0,   1.5, 1.0, false, false, kFrk);
+    setupFrkNodeKnob (frkNodePitch, "PITCH", -24.0,  24.0, 0.0, true,  true,  kAmber);
+    setupFrkNodeKnob (frkNodePan,   "PAN",    -1.0,   1.0, 0.0, true,  false, juce::Colour (0xff56b4ff), true);
 
     // --- Oscilador VA / WT ---
     addToPage (0, waveDisplay);
@@ -679,13 +679,9 @@ void MiSinteEditor::syncFrkNodeKnobs()
     if (const auto* n = store.getSelectedNode())
     {
         frkSyncingKnobs = true;
-        frkNodeLevel.slider.setValue    (n->level,      juce::dontSendNotification);
-        frkNodePitch.slider.setValue    (n->pitchSemis, juce::dontSendNotification);
-        frkNodePan.slider.setValue      (n->pan,        juce::dontSendNotification);
-        frkNodeStraight.slider.setValue (n->straighten, juce::dontSendNotification);
-        frkNodeDetail.slider.setValue   (n->detail,     juce::dontSendNotification);
-        frkNodeNoise.slider.setValue    (n->noise,      juce::dontSendNotification);
-        frkNodeOrganic.slider.setValue  (n->organic,    juce::dontSendNotification);
+        frkNodeLevel.slider.setValue (n->level,      juce::dontSendNotification);
+        frkNodePitch.slider.setValue (n->pitchSemis, juce::dontSendNotification);
+        frkNodePan.slider.setValue   (n->pan,        juce::dontSendNotification);
         frkSyncingKnobs = false;
 
         frkGrainLabel.setText ("GRAIN #" + juce::String (store.getSelectedNodeIndex() + 1)
@@ -707,10 +703,6 @@ void MiSinteEditor::pushFrkNodeKnobs()
     auto& store = proc.getFrakmentsStore (activeLayer);
     store.updateSelectedNode ((float) frkNodeLevel.slider.getValue(),
                               (float) frkNodePitch.slider.getValue(),
-                              (float) frkNodeStraight.slider.getValue(),
-                              (float) frkNodeDetail.slider.getValue(),
-                              (float) frkNodeNoise.slider.getValue(),
-                              (float) frkNodeOrganic.slider.getValue(),
                               (float) frkNodePan.slider.getValue());
     if (frkBig.isVisible())
         frkBig.syncNodeKnobsFromStore();
@@ -987,10 +979,14 @@ void MiSinteEditor::rebindActiveUnit()
         }
         else if (unitOsc == diffrakt::OscFRK)
         {
-            rebindKnob (frkPos,     p + "frk_pos");
-            rebindKnob (frkEnvScan, p + "frk_escan");
-            rebindKnob (frkEnvTime, p + "frk_etime");
-            rebindKnob (frkDecay,   p + "frk_decay");
+            rebindKnob (frkPos,      p + "frk_pos");
+            rebindKnob (frkStraight, p + "frk_straight");
+            rebindKnob (frkDetail,   p + "frk_detail");
+            rebindKnob (frkNoise,    p + "frk_noise");
+            rebindKnob (frkOrganic,  p + "frk_organic");
+            rebindKnob (frkSpread,   p + "frk_spread");
+            rebindKnob (frkFmAmt,    p + "frk_fmamt");
+            rebindKnob (frkFmRatio,  p + "frk_fmratio");
             frkDisplay.setStore (&proc.getFrakmentsStore (activeLayer), p, false);
             syncFrkNodeKnobs();
             if (frkBig.isVisible())
@@ -1435,9 +1431,8 @@ void MiSinteEditor::updateOscVisibility()
     frkRndBtn.setVisible     (onOsc && isFrk);
     frkExpandBtn.setVisible  (onOsc && isFrk);
     frkGrainLabel.setVisible (onOsc && isFrk);
-    for (auto* k : { &frkPos, &frkEnvScan, &frkEnvTime, &frkDecay,
-                     &frkNodeLevel, &frkNodePitch, &frkNodePan,
-                     &frkNodeStraight, &frkNodeDetail, &frkNodeNoise, &frkNodeOrganic })
+    for (auto* k : { &frkPos, &frkStraight, &frkDetail, &frkNoise, &frkOrganic, &frkSpread,
+                     &frkFmAmt, &frkFmRatio, &frkNodeLevel, &frkNodePitch, &frkNodePan })
         setKnobVisible (*k, onOsc && isFrk);
 
     // Controles del oscilador espectral
@@ -1681,6 +1676,11 @@ void MiSinteEditor::applyKnobFormat (Knob& k)
     {
         k.slider.setNumDecimalPlacesToDisplay (0);
         k.slider.textFromValueFunction = [] (double val) { return juce::String (juce::roundToInt (val)); };
+    }
+    else if (k.format == KnobFormat::Ratio)
+    {
+        k.slider.textFromValueFunction = [] (double val) { return juce::String (val, 2) + "x"; };
+        k.slider.valueFromTextFunction = [] (const juce::String& str) { return (double) juce::jlimit (0.25f, 12.0f, str.getFloatValue()); };
     }
     else if (k.format == KnobFormat::Decibels)
     {
@@ -2304,17 +2304,17 @@ void MiSinteEditor::resized()
     frkGrainLabel.setBounds (S (495), S (203), S (205), S (18));
     frkBig.setBounds        (getLocalBounds());
 
-    placeKnob (frkPos,          342, 224, 58, 54, s);
-    placeKnob (frkEnvScan,      402, 224, 58, 54, s);
-    placeKnob (frkEnvTime,      462, 224, 58, 54, s);
-    placeKnob (frkDecay,        522, 224, 58, 54, s);
-    placeKnob (frkNodeLevel,    582, 224, 58, 54, s);
-    placeKnob (frkNodePitch,    642, 224, 58, 54, s);
-    placeKnob (frkNodePan,      342, 298, 66, 54, s);
-    placeKnob (frkNodeStraight, 410, 298, 66, 54, s);
-    placeKnob (frkNodeDetail,   478, 298, 66, 54, s);
-    placeKnob (frkNodeNoise,    546, 298, 66, 54, s);
-    placeKnob (frkNodeOrganic,  614, 298, 66, 54, s);
+    placeKnob (frkPos,       342, 224, 58, 54, s);
+    placeKnob (frkStraight,  402, 224, 58, 54, s);
+    placeKnob (frkDetail,    462, 224, 58, 54, s);
+    placeKnob (frkNoise,     522, 224, 58, 54, s);
+    placeKnob (frkOrganic,   582, 224, 58, 54, s);
+    placeKnob (frkSpread,    642, 224, 58, 54, s);
+    placeKnob (frkFmAmt,     342, 298, 66, 54, s);
+    placeKnob (frkFmRatio,   410, 298, 66, 54, s);
+    placeKnob (frkNodeLevel, 478, 298, 66, 54, s);
+    placeKnob (frkNodePitch, 546, 298, 66, 54, s);
+    placeKnob (frkNodePan,   614, 298, 66, 54, s);
 
     waveDisplay.setBounds (S (22), S (116), S (294), S (86));
     oscVolLabel.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));

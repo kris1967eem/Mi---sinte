@@ -31,7 +31,8 @@ private:
         Percent,
         Bipolar,
         Decibels,      // muestra el valor real en dB (GAIN del granular)
-        GrainCount     // DENSITY del granular: % en modo libre, granos por paso en Tempo Sync
+        GrainCount,    // DENSITY del granular: % en modo libre, granos por paso en Tempo Sync
+        Ratio          // multiplicador de frecuencia (FM RATIO en FRAKMENTS)
     };
 
     struct Knob
@@ -226,8 +227,8 @@ private:
     FlatPillButton frkRndBtn    { "RND",    juce::Colour (0xff2ee6a6), juce::Colour (0xff081814) };
     FlatPillButton frkExpandBtn { "EXPAND", juce::Colour (0xff2ee6a6), juce::Colour (0xff081814) };
     juce::Label frkGrainLabel;
-    Knob frkPos, frkEnvScan, frkEnvTime, frkDecay;
-    Knob frkNodeLevel, frkNodePitch, frkNodePan, frkNodeStraight, frkNodeDetail, frkNodeNoise, frkNodeOrganic;
+    Knob frkPos, frkStraight, frkDetail, frkNoise, frkOrganic, frkSpread, frkFmAmt, frkFmRatio;
+    Knob frkNodeLevel, frkNodePitch, frkNodePan;
     bool frkSyncingKnobs = false;
 
     // --- Pagina OSC comun ---
