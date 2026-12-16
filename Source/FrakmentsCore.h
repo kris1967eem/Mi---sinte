@@ -20,8 +20,8 @@ namespace frakments
     inline constexpr int kAnalysisFftSize  = 1 << kAnalysisFftOrder; // 4096
     inline constexpr int kPartFftOrder     = 13;
     inline constexpr int kPartFftSize      = 1 << kPartFftOrder;     // 8192
-    inline constexpr int kFragRawLen       = 32768;                  // ~743 ms de audio real por grano (cuerpo y calidez)
-    inline constexpr int kMaxPartials      = 24;                     // 24 parciales limpios (reduce CPU a la mitad sin frialdad)
+    inline constexpr int kFragRawLen       = 16384;                  // ~371 ms de ventana de analisis limpia
+    inline constexpr int kMaxPartials      = 36;                     // 36 parciales limpios (equilibrio perfecto fidelidad/CPU)
     inline constexpr int kEnvFrames        = 8;                      // 8 frames temporales de evolucion real
     inline constexpr int kMaxCloudFrags    = 36;
     inline constexpr int kMaxTimelineNodes = 24;
@@ -130,7 +130,7 @@ namespace frakments
         std::array<Partial, kMaxPartials> partials {};
         std::vector<float> grainL;
         std::vector<float> grainR;
-        float grainMix = 0.65f;
+        float grainMix = 0.0f;
     };
 
     struct BakedNode
@@ -170,9 +170,9 @@ namespace frakments
         if (samples == nullptr || numSamples < 512 || sr <= 0.0)
             return;
 
-        const int winN = std::min (8192, numSamples);
-        const int minLag = std::max (4, (int) std::floor (sr / 880.0));
-        const int maxLag = std::min (winN / 2 - 2, (int) std::ceil (sr / 45.0));
+        const int winN = std::min (4096, numSamples);
+        const int minLag = std::max (4, (int) std::floor (sr / 780.0));
+        const int maxLag = std::min (winN / 2 - 2, (int) std::ceil (sr / 55.0));
         if (maxLag <= minLag + 2)
             return;
 
@@ -199,7 +199,7 @@ namespace frakments
         for (int tau = minLag + 1; tau < maxLag; ++tau)
         {
             const double cur = cmndf[(size_t) tau];
-            if (cur < 0.22 && cur <= cmndf[(size_t) (tau - 1)] && cur <= cmndf[(size_t) (tau + 1)])
+            if (cur < 0.16 && cur <= cmndf[(size_t) (tau - 1)] && cur <= cmndf[(size_t) (tau + 1)])
             {
                 bestTau = tau;
                 minVal = cur;
@@ -219,29 +219,8 @@ namespace frakments
             }
         }
 
-        if (bestTau <= minLag || minVal >= 0.45)
+        if (bestTau <= minLag || minVal >= 0.35)
             return;
-
-        // Correccion anti-octava: evita detectar el 2do o 3er armonico en lugar de la fundamental
-        for (int mult = 3; mult >= 2; --mult)
-        {
-            const int subTau = bestTau * mult;
-            if (subTau < maxLag - 2)
-            {
-                int localBest = subTau;
-                for (int off = -2; off <= 2; ++off)
-                {
-                    if (cmndf[(size_t) (subTau + off)] < cmndf[(size_t) localBest])
-                        localBest = subTau + off;
-                }
-                if (cmndf[(size_t) localBest] < std::max (0.28, minVal * 1.45))
-                {
-                    bestTau = localBest;
-                    minVal = cmndf[(size_t) localBest];
-                    break;
-                }
-            }
-        }
 
         const double s0 = cmndf[(size_t) (bestTau - 1)];
         const double s1 = cmndf[(size_t) bestTau];
@@ -252,7 +231,7 @@ namespace frakments
             tauExact += std::clamp ((s2 - s0) / denom, -0.5, 0.5);
 
         const float hz = (float) (sr / std::max (1.0, tauExact));
-        if (hz >= 45.0f && hz <= 880.0f)
+        if (hz >= 50.0f && hz <= 780.0f)
         {
             outHz = hz;
             outClarity = std::clamp ((float) (1.0 - minVal), 0.0f, 1.0f);
@@ -442,7 +421,7 @@ namespace frakments
         separateCloudOrbs (cloud);
         return cloud;
     }
-   inline std::vector<Fragment> analyzeSampleToCloud (const SamplerData& data)
+    inline std::vector<Fragment> analyzeSampleToCloud (const SamplerData& data)
     {
         if (data.numSamples < 32 || data.ch0.empty())
             return {};
@@ -631,33 +610,40 @@ namespace frakments
                 frag.noiseEnv[(size_t) band] /= maxBand;
 
             float estHz = kC4Hz, estClarity = 0.0f;
-            const int pitchWin = std::min (8192, rawLen);
+            const int pitchWin = std::min (4096, rawLen);
             estimatePitchCmndf (frag.rawAudio.data() + std::max (0, (rawLen - pitchWin) / 2), pitchWin, sr, estHz, estClarity);
-            frag.refFreqHz = (estClarity >= 0.42f) ? estHz : 0.0f;
-
-            if (estClarity >= 0.50f && frag.energy >= 0.14f)
+            if (estClarity >= 0.78f && frag.energy >= 0.16f)
                 pitchCandidates.push_back ({ estHz, estClarity * frag.energy });
 
             cloud.push_back (std::move (frag));
         }
 
-        float fallbackRootHz = kC4Hz;
-        if (! pitchCandidates.empty())
+        // Raiz tonal global unica para que los 12 granos mantengan una afinacion coherente entre si
+        float globalRootHz = kC4Hz;
+        if ((int) pitchCandidates.size() >= std::max (2, (int) cloud.size() / 4))
         {
             std::sort (pitchCandidates.begin(), pitchCandidates.end(),
                        [] (const PitchSample& a, const PitchSample& b) { return a.hz < b.hz; });
-            double totalW = 0.0, accW = 0.0;
+            double totalW = 0.0, accW = 0.0, clusterW = 0.0;
             for (const auto& p : pitchCandidates)
                 totalW += (double) p.weight;
+            float medHz = kC4Hz;
             for (const auto& p : pitchCandidates)
             {
                 accW += (double) p.weight;
                 if (accW >= 0.5 * totalW)
                 {
-                    fallbackRootHz = p.hz;
+                    medHz = p.hz;
                     break;
                 }
             }
+            for (const auto& p : pitchCandidates)
+            {
+                if (std::abs (12.0f * std::log2 (p.hz / std::max (1.0f, medHz))) <= 1.5f)
+                    clusterW += (double) p.weight;
+            }
+            if (clusterW >= 0.62 * totalW && medHz >= 55.0f && medHz <= 750.0f)
+                globalRootHz = medHz;
         }
 
         float minB = 1.0f, maxB = 0.0f;
@@ -671,8 +657,7 @@ namespace frakments
         for (int i = 0; i < (int) cloud.size(); ++i)
         {
             auto& f = cloud[(size_t) i];
-            if (f.refFreqHz <= 20.0f)
-                f.refFreqHz = fallbackRootHz;
+            f.refFreqHz = globalRootHz;
 
             const float normB = std::clamp ((f.brightness - minB) / bSpan, 0.0f, 1.0f);
             const float hue = std::fmod (0.02f + normB * 0.52f + f.sourcePos01 * 0.34f
@@ -707,9 +692,8 @@ namespace frakments
         if (rawLen < 16)
             return audio;
 
-        audio->grainL = srcL;
-        audio->grainR = srcR;
-        audio->grainMix = (1.0f - straighten * 0.80f) * (0.58f + 0.25f * detail);
+        // Capa de audio crudo apagada para preservar el timbre limpio y fiel del modelo espectral
+        audio->grainMix = 0.0f;
 
         juce::dsp::FFT fft (kPartFftOrder);
         const int numBins = kPartFftSize / 2;
@@ -778,16 +762,17 @@ namespace frakments
 
         struct PeakCand { int bin; float hz; float ampL; float ampR; float score; float diffRad; };
         std::vector<PeakCand> cands;
-        const int maxBin = std::min (numBins - 3, (int) std::floor (14000.0f / binHz));
+        const int maxBin = std::min (numBins - 3, (int) std::floor (14500.0f / binHz));
 
         for (int b = 2; b <= maxBin; ++b)
         {
             const float mc = avgMag[(size_t) b];
-            if (mc < maxMag * 0.0020f) continue;
+            if (mc < maxMag * 0.0018f) continue;
             if (mc < avgMag[(size_t) (b - 1)] || mc <= avgMag[(size_t) (b + 1)]) continue;
 
             const float pkHz = (float) b * binHz;
-            const float warmWeight = 1.0f / (1.0f + std::pow (pkHz / 2400.0f, 1.55f));
+            // Curva calida natural: suaviza agudos por encima de 2.8 kHz para calidez sin perder identidad
+            const float warmWeight = 1.0f / (1.0f + std::pow (pkHz / 2800.0f, 1.45f));
             const float aL = (float) std::sqrt (powL[(size_t) b]) * warmWeight;
             const float aR = (float) std::sqrt (powR[(size_t) b]) * warmWeight;
             const double crossMag = std::hypot (crossRe[(size_t) b], crossIm[(size_t) b]);
@@ -824,7 +809,7 @@ namespace frakments
 
         double totalPow = 0.0;
         for (const auto& k : kept) totalPow += 0.5 * (k.ampL * k.ampL + k.ampR * k.ampR);
-        const float normGain = (totalPow > 1.0e-12) ? (0.30f / (float) std::sqrt (totalPow)) : 0.0f;
+        const float normGain = (totalPow > 1.0e-12) ? (0.32f / (float) std::sqrt (totalPow)) : 0.0f;
 
         const int count = (int) kept.size();
         audio->numPartials = count;
@@ -1394,10 +1379,6 @@ namespace frakments
         std::atomic<uint32_t> uiRev { 1 };
     };
 
-    // Oscilador en tiempo real altamente optimizado:
-    // - Procesa estrictamente los 2 nodos adyacentes (activeIdxA y activeIdxB) -> reduccion ~85% de CPU
-    // - Aplica exclusivamente los parametros individuales de cada nodo (detail, noise, organic, spread, fm)
-    // - Combina sintesis aditiva multi-frame con capa granular larga (~743 ms) de doble ventana Hann
     class FrakmentsOscillator
     {
     public:
@@ -1439,8 +1420,6 @@ namespace frakments
             ctrlCounter = 0;
             envTimeCursor = 0.0f;
             envDirection = 1.0f;
-            grainPosA = 0.0;
-            grainPosB = 0.5;
             fmPhase = 0u;
             rngState = 0x9e3779b9u ^ (uint32_t) (phStart * 65535.0f + 1.0f);
         }
@@ -1550,7 +1529,7 @@ namespace frakments
             const float* const sLut = sinLut;
             float accL = 0.0f, accR = 0.0f;
 
-            // Procesar SOLO los 2 nodos adyacentes (activeIdxA y activeIdxB) -> enorme ahorro de CPU
+            // Procesar SOLO los 2 nodos adyacentes (activeIdxA y activeIdxB) -> bajo consumo de CPU
             const int activeList[2] = { activeIdxA, activeIdxB };
             for (int slot = 0; slot < 2; ++slot)
             {
@@ -1635,38 +1614,6 @@ namespace frakments
                     nodeR += sigR * st.gainR[(size_t) p];
                 }
 
-                // Capa granular larga (~743 ms) del sample real con doble ventana de Hann solapada
-                const int gLen = (int) audio.grainL.size();
-                if (gLen >= 64 && audio.grainMix > 0.01f && noise < 0.90f)
-                {
-                    const double noteHz = baseDt * sampleRate * (double) node.pitchRatio;
-                    const double pitchFactor = std::clamp (noteHz / (double) std::max (30.0f, audio.refFreqHz), 0.25, 4.0);
-                    const double step = pitchFactor / (double) gLen;
-
-                    grainPosA += step;
-                    if (grainPosA >= 1.0) grainPosA -= 1.0;
-                    grainPosB = grainPosA + 0.5;
-                    if (grainPosB >= 1.0) grainPosB -= 1.0;
-
-                    auto readGrain = [&] (double p01, float& gOutL, float& gOutR) noexcept
-                    {
-                        const double fIdx = p01 * (double) (gLen - 1);
-                        const int i0 = std::clamp ((int) fIdx, 0, gLen - 2);
-                        const float frac = (float) (fIdx - (double) i0);
-                        const float winH = 0.5f * (1.0f - std::cos (kTwoPi * (float) p01));
-                        gOutL = (audio.grainL[(size_t) i0] + (audio.grainL[(size_t) (i0 + 1)] - audio.grainL[(size_t) i0]) * frac) * winH;
-                        gOutR = (audio.grainR[(size_t) i0] + (audio.grainR[(size_t) (i0 + 1)] - audio.grainR[(size_t) i0]) * frac) * winH;
-                    };
-
-                    float gAL = 0.0f, gAR = 0.0f, gBL = 0.0f, gBR = 0.0f;
-                    readGrain (grainPosA, gAL, gAR);
-                    readGrain (grainPosB, gBL, gBR);
-
-                    const float gMix = audio.grainMix * tonalMix * std::clamp (node.detailAmt, 0.0f, 1.0f);
-                    nodeL = nodeL * (1.0f - gMix * 0.40f) + (gAL + gBL) * gMix * 0.85f;
-                    nodeR = nodeR * (1.0f - gMix * 0.40f) + (gAR + gBR) * gMix * 0.85f;
-                }
-
                 const float width = 1.0f + 0.55f * std::clamp (node.organicAmt, 0.0f, 1.0f);
                 const float mid = 0.5f * (nodeL + nodeR);
                 const float side = 0.5f * (nodeL - nodeR) * width;
@@ -1684,7 +1631,6 @@ namespace frakments
             const auto& nodes = snap->nodes;
             const int count = std::min (kMaxTimelineNodes, (int) nodes.size());
 
-            // Avanzar el cursor de envolvente temporal viva (recorrido ping-pong suave sobre los 8 frames)
             const float dtSec = (float) ((double) kCtrlInterval / std::max (8000.0, sampleRate));
             envTimeCursor += envDirection * dtSec * 1.15f;
             if (envTimeCursor >= (float) (kEnvFrames - 1))
@@ -1758,7 +1704,6 @@ namespace frakments
                     nodeGains[(size_t) idxB] += (wB - nodeGains[(size_t) idxB]) * cachedGainAlpha;
             }
 
-            // Actualizar drift organico lento (8 grupos)
             for (int g = 0; g < kChorusGroups; ++g)
             {
                 const double rateHz = 0.16 + 0.07 * (double) g;
@@ -1766,7 +1711,6 @@ namespace frakments
                 if (chorusPhase[(size_t) g] >= 1.0) chorusPhase[(size_t) g] -= 1.0;
             }
 
-            // Configurar SOLO los 2 nodos activos (activeIdxA y activeIdxB)
             const int activeList[2] = { activeIdxA, activeIdxB };
             for (int slot = 0; slot < 2; ++slot)
             {
@@ -1845,8 +1789,6 @@ namespace frakments
         int ctrlCounter = 0;
         float envTimeCursor = 0.0f;
         float envDirection = 1.0f;
-        double grainPosA = 0.0;
-        double grainPosB = 0.5;
         uint32_t fmPhase = 0u;
         uint32_t rngState = 0x12345678u;
     };
