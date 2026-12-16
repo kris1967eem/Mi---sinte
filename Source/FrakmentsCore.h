@@ -784,7 +784,7 @@ namespace frakments
             if (N < 3)
                 return;
 
-            constexpr int D = 10;
+            static constexpr int D = 10;
             std::array<double, D> mean {};
             for (const auto& f : cloud)
                 for (int d = 0; d < D; ++d)
@@ -804,7 +804,7 @@ namespace frakments
                     for (int b = 0; b < D; ++b)
                         cov[static_cast<size_t> (a)][static_cast<size_t> (b)] += X[static_cast<size_t> (i)][static_cast<size_t> (a)] * X[static_cast<size_t> (i)][static_cast<size_t> (b)];
 
-            auto powerIter = [&] (const std::array<std::array<double, D>, D>& mat, std::array<double, D>& vec)
+            auto powerIter = [] (const std::array<std::array<double, D>, D>& mat, std::array<double, D>& vec)
             {
                 double norm = 0.0;
                 for (double v : vec) norm += v * v;
