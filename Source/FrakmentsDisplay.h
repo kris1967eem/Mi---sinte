@@ -19,6 +19,7 @@ public:
     std::function<void()> onSelectionChanged;
     std::function<void (const juce::File&)> onAudioFile;
     std::function<void()> onExpand;
+    std::function<void (int)> onSaveNodeRequested;
 
     void setStore (frakments::FrakmentsStore* s, const juce::String& prefix, bool big = false)
     {
@@ -41,25 +42,46 @@ public:
         return ext == ".wav" || ext == ".mp3" || ext == ".aif" || ext == ".aiff" || ext == ".flac";
     }
 
+    static bool isSupportedGrainFile (const juce::String& path)
+    {
+        return juce::File (path).getFileExtension().toLowerCase() == ".frkgrain";
+    }
+
     bool isInterestedInFileDrag (const juce::StringArray& files) override
     {
         for (const auto& f : files)
-            if (isSupportedAudioFile (f))
+            if (isSupportedAudioFile (f) || isSupportedGrainFile (f))
                 return true;
         return false;
     }
 
     void fileDragEnter (const juce::StringArray&, int, int) override { fileDragOver = true; repaint(); }
     void fileDragExit  (const juce::StringArray&) override           { fileDragOver = false; repaint(); }
-    void filesDropped  (const juce::StringArray& files, int, int) override
+
+    void filesDropped  (const juce::StringArray& files, int x, int) override
     {
         fileDragOver = false;
         for (const auto& f : files)
         {
+            const juce::File file (f);
+            if (isSupportedGrainFile (f))
+            {
+                if (store != nullptr)
+                {
+                    const float dropPos = xToTimelinePos (static_cast<float> (x));
+                    if (store->loadGrainFile (file, dropPos))
+                    {
+                        enableUnitIfNeeded();
+                        if (onSelectionChanged)
+                            onSelectionChanged();
+                    }
+                }
+                break;
+            }
             if (isSupportedAudioFile (f))
             {
                 if (onAudioFile)
-                    onAudioFile (juce::File (f));
+                    onAudioFile (file);
                 break;
             }
         }
@@ -86,13 +108,13 @@ public:
 
         g.setColour (juce::Colours::white.withAlpha (0.52f));
         g.setFont (juce::Font (juce::FontOptions (bigMode ? 11.5f : 9.5f, juce::Font::bold)));
-        g.drawText (store->getSampleName().isNotEmpty() ? store->getSampleName() : "DROP AUDIO FILE",
+        g.drawText (store->getSampleName().isNotEmpty() ? store->getSampleName() : "DROP AUDIO OR .FRKGRAIN",
                     cloudArea.toNearestInt().reduced (6, 3), juce::Justification::topRight);
 
         const auto& cloud = store->getCloud();
         const float orbR = bigMode ? 8.5f : 4.4f;
 
-        for (int i = 0; i < (int) cloud.size(); ++i)
+        for (int i = 0; i < static_cast<int> (cloud.size()); ++i)
         {
             const auto& f = cloud[(size_t) i];
             const float cx = cloudArea.getX() + cloudArea.getWidth() * f.cloudX;
@@ -129,7 +151,7 @@ public:
         {
             g.setColour (juce::Colours::white.withAlpha (0.4f));
             g.setFont (juce::Font (juce::FontOptions (bigMode ? 11.5f : 9.5f)));
-            g.drawText ("DRAG COLORED GRAINS HERE", timelineArea.toNearestInt(), juce::Justification::centred);
+            g.drawText ("DRAG COLORED GRAINS OR .FRKGRAIN HERE", timelineArea.toNearestInt(), juce::Justification::centred);
         }
         else
         {
@@ -144,7 +166,7 @@ public:
                 juce::ColourGradient grad (nodes.front().colour, lineX0, lineY,
                                            nodes.back().colour,  lineX1, lineY, false);
                 for (const auto& n : nodes)
-                    grad.addColour (juce::jlimit (0.0, 1.0, (double) n.timelinePos), n.colour);
+                    grad.addColour (juce::jlimit (0.0, 1.0, static_cast<double> (n.timelinePos)), n.colour);
                 g.setGradientFill (grad);
                 g.fillRoundedRectangle (barRect, barH * 0.5f);
             }
@@ -160,7 +182,7 @@ public:
 
         const int selIdx = store->getSelectedNodeIndex();
         const float nodeR = bigMode ? 9.0f : 5.8f;
-        for (int i = 0; i < (int) nodes.size(); ++i)
+        for (int i = 0; i < static_cast<int> (nodes.size()); ++i)
         {
             const auto& n = nodes[(size_t) i];
             const float nx = lineX0 + n.timelinePos * lineW;
@@ -186,7 +208,7 @@ public:
             }
         }
 
-        if (draggingFromCloud >= 0 && draggingFromCloud < (int) cloud.size())
+        if (draggingFromCloud >= 0 && draggingFromCloud < static_cast<int> (cloud.size()))
         {
             const auto col = cloud[(size_t) draggingFromCloud].colour;
             g.setColour (col.withAlpha (0.35f));
@@ -245,6 +267,15 @@ public:
     {
         if (store == nullptr) return;
 
+        const int nodeIdx = findTimelineNodeAt (e.position);
+        if (bigMode && nodeIdx >= 0)
+        {
+            store->selectNode (nodeIdx);
+            if (onSelectionChanged) onSelectionChanged();
+            if (onSaveNodeRequested) onSaveNodeRequested (nodeIdx);
+            return;
+        }
+
         const int cloudIdx = findCloudOrbAt (e.position);
         if (cloudIdx >= 0)
         {
@@ -302,6 +333,22 @@ public:
     }
 
 private:
+    void enableUnitIfNeeded()
+    {
+        if (unitPrefix.isEmpty())
+            return;
+
+        if (auto* p = apvts.getParameter (unitPrefix + "on"))
+        {
+            if (p->getValue() < 0.5f)
+            {
+                p->beginChangeGesture();
+                p->setValueNotifyingHost (1.0f);
+                p->endChangeGesture();
+            }
+        }
+    }
+
     juce::Rectangle<float> getCloudArea() const
     {
         auto r = getLocalBounds().toFloat().reduced (5.0f);
@@ -334,7 +381,7 @@ private:
         const auto& cloud = store->getCloud();
         float bestDist = bigMode ? 17.0f : 10.0f;
         int best = -1;
-        for (int i = 0; i < (int) cloud.size(); ++i)
+        for (int i = 0; i < static_cast<int> (cloud.size()); ++i)
         {
             const float cx = area.getX() + area.getWidth() * cloud[(size_t) i].cloudX;
             const float cy = area.getY() + area.getHeight() * cloud[(size_t) i].cloudY;
@@ -358,7 +405,7 @@ private:
         const auto& nodes = store->getNodes();
         float bestDist = bigMode ? 16.0f : 10.0f;
         int best = -1;
-        for (int i = 0; i < (int) nodes.size(); ++i)
+        for (int i = 0; i < static_cast<int> (nodes.size()); ++i)
         {
             const float nx = x0 + nodes[(size_t) i].timelinePos * w;
             const float d = pos.getDistanceFrom ({ nx, y });
