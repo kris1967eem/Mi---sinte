@@ -45,12 +45,13 @@ public:
         };
 
         setupBtn (loadBtn,   "LOAD SAMPLE", [this] { if (onLoadFile) onLoadFile(); });
-        setupBtn (autoBtn,   "AUTO 4",      [this] { if (auto* s = activeStore()) { s->autoPopulateFour(); syncNodeKnobsFromStore(); } });
+        setupBtn (autoBtn,   "AUTO 12",     [this] { if (auto* s = activeStore()) { s->autoPopulateTwelve(); syncNodeKnobsFromStore(); } });
         setupBtn (randomBtn, "RANDOM",      [this] { if (auto* s = activeStore()) { s->randomizeTimeline (static_cast<uint32_t> (juce::Time::getMillisecondCounter())); syncNodeKnobsFromStore(); } });
         setupBtn (delBtn,    "DEL GRAIN",   [this] { if (auto* s = activeStore()) { s->removeNode (s->getSelectedNodeIndex()); syncNodeKnobsFromStore(); } });
         setupBtn (closeBtn,  "CLOSE",       [this] { if (onClose) onClose(); });
 
-        auto setupNodeKnob = [&] (NodeKnob& k, const juce::String& name, double minV, double maxV, double defV, bool bipolar, bool isPitch, juce::Colour col)
+        auto setupNodeKnob = [&] (NodeKnob& k, const juce::String& name, double minV, double maxV, double defV,
+                                  bool bipolar, bool isPitch, juce::Colour col, bool isRatio = false)
         {
             k.label.setText (name, juce::dontSendNotification);
             k.label.setJustificationType (juce::Justification::centred);
@@ -60,7 +61,9 @@ public:
 
             k.slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
             k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 16);
-            k.slider.setRange (minV, maxV, isPitch ? 1.0 : 0.01);
+            k.slider.setRange (minV, maxV, isPitch ? 1.0 : 0.005);
+            if (isRatio)
+                k.slider.setSkewFactorFromMidPoint (2.0);
             k.slider.setValue (defV, juce::dontSendNotification);
             k.slider.setDoubleClickReturnValue (true, defV);
             k.slider.setColour (juce::Slider::rotarySliderFillColourId, col);
@@ -74,9 +77,17 @@ public:
             addAndMakeVisible (k.slider);
         };
 
-        setupNodeKnob (kLevel, "LEVEL",   0.0,   1.5, 1.0, false, false, accent);
-        setupNodeKnob (kPitch, "PITCH", -24.0,  24.0, 0.0, true,  true,  juce::Colour (0xfff2ba49));
-        setupNodeKnob (kPan,   "PAN",    -1.0,   1.0, 0.0, true,  false, juce::Colour (0xff56b4ff));
+        // 10 controles INDIVIDUALES por grano seleccionado
+        setupNodeKnob (kStraight, "STRAIGHTEN", 0.0,  1.0, 0.0,  false, false, juce::Colour (0xff36d8e6));
+        setupNodeKnob (kDetail,   "DETAIL",     0.0,  1.0, 1.0,  false, false, juce::Colour (0xff8be04e));
+        setupNodeKnob (kNoise,    "NOISE",      0.0,  1.0, 0.0,  false, false, juce::Colour (0xffe85ca8));
+        setupNodeKnob (kOrganic,  "ORGANIC",    0.0,  1.0, 0.25, false, false, juce::Colour (0xffb48cff));
+        setupNodeKnob (kSpread,   "SPREAD",     0.0,  1.0, 0.45, false, false, juce::Colour (0xff56b4ff));
+        setupNodeKnob (kFmAmt,    "FM AMT",     0.0,  1.0, 0.0,  false, false, juce::Colour (0xfff5842a));
+        setupNodeKnob (kFmRatio,  "FM RATIO",   0.25, 12.0, 1.0, false, false, juce::Colour (0xfff2ba49), true);
+        setupNodeKnob (kLevel,    "LEVEL",      0.0,  1.5, 1.0,  false, false, accent);
+        setupNodeKnob (kPitch,    "PITCH",     -24.0, 24.0, 0.0, true,  true,  juce::Colour (0xfff2ba49));
+        setupNodeKnob (kPan,      "PAN",       -1.0,  1.0, 0.0,  true,  false, juce::Colour (0xff56b4ff));
 
         kPitch.slider.textFromValueFunction = [] (double v)
         {
@@ -94,45 +105,39 @@ public:
         {
             return juce::String (juce::roundToInt (s.valueToProportionOfLength (v) * 100.0)) + "%";
         };
+        kFmRatio.slider.textFromValueFunction = [] (double v) { return juce::String (v, 2) + "x"; };
+        kFmRatio.slider.valueFromTextFunction = [] (const juce::String& t) { return static_cast<double> (juce::jlimit (0.25f, 12.0f, t.getFloatValue())); };
 
-        auto setupParamKnob = [&] (NodeKnob& k, const juce::String& name, juce::Colour col, bool isRatio = false)
+        auto setupPctText = [] (NodeKnob& k)
         {
-            k.label.setText (name, juce::dontSendNotification);
-            k.label.setJustificationType (juce::Justification::centred);
-            k.label.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.78f));
-            k.label.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
-            addAndMakeVisible (k.label);
-
-            k.slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
-            k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 16);
-            k.slider.setColour (juce::Slider::rotarySliderFillColourId, col);
-            k.slider.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff23293a));
-            k.slider.setColour (juce::Slider::thumbColourId, col.brighter (0.5f));
-            k.slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-            k.slider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white.withAlpha (0.88f));
-            if (isRatio)
+            k.slider.textFromValueFunction = [&s = k.slider] (double v)
             {
-                k.slider.textFromValueFunction = [] (double v) { return juce::String (v, 2) + "x"; };
-                k.slider.valueFromTextFunction = [] (const juce::String& t) { return static_cast<double> (juce::jlimit (0.25f, 12.0f, t.getFloatValue())); };
-            }
-            else
-            {
-                k.slider.textFromValueFunction = [&s = k.slider] (double v)
-                {
-                    return juce::String (juce::roundToInt (s.valueToProportionOfLength (v) * 100.0)) + "%";
-                };
-            }
-            addAndMakeVisible (k.slider);
+                return juce::String (juce::roundToInt (s.valueToProportionOfLength (v) * 100.0)) + "%";
+            };
         };
+        setupPctText (kStraight);
+        setupPctText (kDetail);
+        setupPctText (kNoise);
+        setupPctText (kOrganic);
+        setupPctText (kSpread);
+        setupPctText (kFmAmt);
 
-        setupParamKnob (kPos,      "POS",        accent);
-        setupParamKnob (kStraight, "STRAIGHTEN", juce::Colour (0xff36d8e6));
-        setupParamKnob (kDetail,   "DETAIL",     juce::Colour (0xff8be04e));
-        setupParamKnob (kNoise,    "NOISE",      juce::Colour (0xffe85ca8));
-        setupParamKnob (kOrganic,  "ORGANIC",    juce::Colour (0xffb48cff));
-        setupParamKnob (kSpread,   "SPREAD",     juce::Colour (0xff56b4ff));
-        setupParamKnob (kFmAmt,    "FM AMT",     juce::Colour (0xfff5842a));
-        setupParamKnob (kFmRatio,  "FM RATIO",   juce::Colour (0xfff2ba49), true);
+        // POS sigue siendo el cabezal global del gradiente (automatizable en DAW)
+        kPos.label.setText ("POS", juce::dontSendNotification);
+        kPos.label.setJustificationType (juce::Justification::centred);
+        kPos.label.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.78f));
+        kPos.label.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
+        addAndMakeVisible (kPos.label);
+
+        kPos.slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
+        kPos.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 16);
+        kPos.slider.setColour (juce::Slider::rotarySliderFillColourId, accent);
+        kPos.slider.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff23293a));
+        kPos.slider.setColour (juce::Slider::thumbColourId, accent.brighter (0.5f));
+        kPos.slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+        kPos.slider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white.withAlpha (0.88f));
+        setupPctText (kPos);
+        addAndMakeVisible (kPos.slider);
 
         grainInfoLabel.setJustificationType (juce::Justification::centredLeft);
         grainInfoLabel.setColour (juce::Label::textColourId, accent);
@@ -203,14 +208,7 @@ public:
         if (boundPrefix != p)
         {
             boundPrefix = p;
-            posA      = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, p + "frk_pos",      kPos.slider);
-            straightA = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, p + "frk_straight", kStraight.slider);
-            detailA   = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, p + "frk_detail",   kDetail.slider);
-            noiseA    = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, p + "frk_noise",    kNoise.slider);
-            organicA  = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, p + "frk_organic",  kOrganic.slider);
-            spreadA   = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, p + "frk_spread",   kSpread.slider);
-            fmAmtA    = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, p + "frk_fmamt",    kFmAmt.slider);
-            fmRatioA  = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, p + "frk_fmratio",  kFmRatio.slider);
+            posA = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, p + "frk_pos", kPos.slider);
         }
 
         syncNodeKnobsFromStore();
@@ -224,9 +222,16 @@ public:
         if (const auto* n = s->getSelectedNode())
         {
             updatingFromStore = true;
-            kLevel.slider.setValue (n->level,      juce::dontSendNotification);
-            kPitch.slider.setValue (n->pitchSemis, juce::dontSendNotification);
-            kPan.slider.setValue   (n->pan,        juce::dontSendNotification);
+            kStraight.slider.setValue (n->straighten, juce::dontSendNotification);
+            kDetail.slider.setValue   (n->detail,     juce::dontSendNotification);
+            kNoise.slider.setValue    (n->noise,      juce::dontSendNotification);
+            kOrganic.slider.setValue  (n->organic,    juce::dontSendNotification);
+            kSpread.slider.setValue   (n->spread,     juce::dontSendNotification);
+            kFmAmt.slider.setValue    (n->fmAmt,      juce::dontSendNotification);
+            kFmRatio.slider.setValue  (n->fmRatio,    juce::dontSendNotification);
+            kLevel.slider.setValue    (n->level,      juce::dontSendNotification);
+            kPitch.slider.setValue    (n->pitchSemis, juce::dontSendNotification);
+            kPan.slider.setValue      (n->pan,        juce::dontSendNotification);
             updatingFromStore = false;
 
             grainInfoLabel.setText ("SELECTED GRAIN #" + juce::String (s->getSelectedNodeIndex() + 1)
@@ -263,7 +268,7 @@ public:
         closeBtn.setBounds  (top.removeFromRight (70));  top.removeFromRight (8);
         delBtn.setBounds    (top.removeFromRight (88));  top.removeFromRight (6);
         randomBtn.setBounds (top.removeFromRight (76));  top.removeFromRight (6);
-        autoBtn.setBounds   (top.removeFromRight (72));  top.removeFromRight (6);
+        autoBtn.setBounds   (top.removeFromRight (76));  top.removeFromRight (6);
         loadBtn.setBounds   (top.removeFromRight (106));
 
         r.removeFromBottom (18);
@@ -352,9 +357,16 @@ private:
             return;
         if (auto* s = activeStore())
         {
-            s->updateSelectedNode (static_cast<float> (kLevel.slider.getValue()),
-                                   static_cast<float> (kPitch.slider.getValue()),
-                                   static_cast<float> (kPan.slider.getValue()));
+            s->updateSelectedNodeFull (static_cast<float> (kLevel.slider.getValue()),
+                                       static_cast<float> (kPitch.slider.getValue()),
+                                       static_cast<float> (kStraight.slider.getValue()),
+                                       static_cast<float> (kDetail.slider.getValue()),
+                                       static_cast<float> (kNoise.slider.getValue()),
+                                       static_cast<float> (kOrganic.slider.getValue()),
+                                       static_cast<float> (kSpread.slider.getValue()),
+                                       static_cast<float> (kFmAmt.slider.getValue()),
+                                       static_cast<float> (kFmRatio.slider.getValue()),
+                                       static_cast<float> (kPan.slider.getValue()));
             if (onNodeEditedFromBig)
                 onNodeEditedFromBig();
         }
@@ -374,7 +386,8 @@ private:
     juce::Label grainInfoLabel;
 
     std::unique_ptr<juce::FileChooser> saveChooser;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> posA, straightA, detailA, noiseA, organicA, spreadA, fmAmtA, fmRatioA;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> posA;
     juce::String boundPrefix;
     bool updatingFromStore = false;
 };
+
