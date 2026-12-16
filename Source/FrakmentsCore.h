@@ -505,7 +505,166 @@ namespace frakments
             const int rawLen = std::min (kFragRawLen, totalSamples);
             const int sliceStart = std::clamp (center - rawLen / 2, 0, std::max (0, totalSamples - rawLen));
 
-            bool useLeftOnly = false;
+            bool useLeftOnly = false;             if (hasStereo)
+            {
+                double dotLR = 0.0, eL = 0.0, eR = 0.0;
+                for (int i = 0; i < rawLen; i += 4)
+                {
+                    const int ci = sliceStart + i;
+                    const double l = (double) data.ch0[(size_t) ci];
+                    const double r = (double) data.ch1[(size_t) ci];
+                    dotLR += l * r;
+                    eL += l * l;
+                    eR += r * r;
+                }
+                if (dotLR < -0.35 * std::sqrt (std::max (1.0e-12, eL * eR)))
+                    useLeftOnly = true;
+            }
+
+            Fragment frag;
+            frag.id = fi;
+            frag.sampleRate = (float) sr;
+            frag.isStereo = hasStereo;
+            frag.sourcePos01 = (float) center / (float) std::max (1, totalSamples - 1);
+            frag.rawAudio.resize ((size_t) rawLen);
+            frag.rawAudioL.resize ((size_t) rawLen);
+            frag.rawAudioR.resize ((size_t) rawLen);
+
+            double rmsAcc = 0.0;
+            for (int i = 0; i < rawLen; ++i)
+            {
+                const float sl = readL (sliceStart + i);
+                const float srV = readR (sliceStart + i);
+                frag.rawAudioL[(size_t) i] = sl;
+                frag.rawAudioR[(size_t) i] = srV;
+                frag.rawAudio[(size_t) i]  = readMono (sliceStart + i, useLeftOnly);
+                rmsAcc += 0.5 * ((double) sl * (double) sl + (double) srV * (double) srV);
+            }
+            const float fragRms = (float) std::sqrt (rmsAcc / (double) std::max (1, rawLen));
+            frag.energy = std::clamp (fragRms / std::max (1.0e-6f, maxRms), 0.14f, 1.0f);
+
+            std::vector<float> avgMag ((size_t) numBins, 0.0f);
+            const int anaSubLen = std::min (kAnalysisFftSize, rawLen);
+            const int anaFrames = (rawLen >= kAnalysisFftSize * 2) ? 3 : 1;
+
+            for (int sub = 0; sub < anaFrames; ++sub)
+            {
+                const int subSt = (anaFrames > 1)
+                    ? (int) std::round ((double) sub / (double) (anaFrames - 1) * (double) (rawLen - anaSubLen))
+                    : std::max (0, (rawLen - anaSubLen) / 2);
+
+                std::fill (fftBuf.begin(), fftBuf.end(), 0.0f);
+                const int padOff = (kAnalysisFftSize - anaSubLen) / 2;
+                for (int i = 0; i < anaSubLen; ++i)
+                {
+                    const float wAna = 0.5f * (1.0f - std::cos (kTwoPi * (float) i / (float) std::max (1, anaSubLen - 1)));
+                    fftBuf[(size_t) (padOff + i)] = frag.rawAudio[(size_t) (subSt + i)] * wAna;
+                }
+                fft.performRealOnlyForwardTransform (fftBuf.data());
+                for (int b = 1; b < numBins; ++b)
+                    avgMag[(size_t) b] += std::hypot (fftBuf[(size_t) (2 * b)], fftBuf[(size_t) (2 * b + 1)]) / (float) anaFrames;
+            }
+
+            double sumMag = 0.0, weightedLogFreq = 0.0, logMagSum = 0.0, linMagSum = 0.0;
+            for (int b = 2; b < numBins; ++b)
+            {
+                const float hz = (float) b * binHz;
+                if (hz >= 40.0f && hz <= 16000.0f)
+                {
+                    const float m = avgMag[(size_t) b];
+                    const double logF = std::log2 ((double) hz / 40.0) / std::log2 (16000.0 / 40.0);
+                    sumMag += (double) m;
+                    weightedLogFreq += logF * (double) m;
+                    linMagSum += (double) m + 1.0e-7;
+                    logMagSum += std::log ((double) m + 1.0e-7);
+                }
+            }
+
+            frag.brightness = (sumMag > 1.0e-8) ? std::clamp ((float) (weightedLogFreq / sumMag), 0.0f, 1.0f) : 0.5f;
+            const int flatCount = std::max (1, numBins - 4);
+            const float flatness = (linMagSum > 1.0e-8)
+                ? std::clamp ((float) (std::exp (logMagSum / (double) flatCount) / (linMagSum / (double) flatCount)), 0.0f, 1.0f)
+                : 0.2f;
+            frag.noisiness = std::clamp (flatness * 1.75f, 0.04f, 0.92f);
+
+            float maxBand = 1.0e-6f;
+            for (int band = 0; band < kNumNoiseBands; ++band)
+            {
+                const int b0 = std::clamp ((int) std::floor (2.0f * std::pow ((float) (numBins / 2), (float) band / (float) kNumNoiseBands)), 2, numBins - 1);
+                const int b1 = std::clamp ((int) std::ceil  (2.0f * std::pow ((float) (numBins / 2), (float) (band + 1) / (float) kNumNoiseBands)), b0 + 1, numBins);
+                double sumB = 0.0;
+                for (int b = b0; b < b1; ++b)
+                    sumB += (double) avgMag[(size_t) b];
+                frag.noiseEnv[(size_t) band] = (float) (sumB / (double) std::max (1, b1 - b0));
+                maxBand = std::max (maxBand, frag.noiseEnv[(size_t) band]);
+            }
+            for (int band = 0; band < kNumNoiseBands; ++band)
+                frag.noiseEnv[(size_t) band] /= maxBand;
+
+            float estHz = kC4Hz, estClarity = 0.0f;
+            const int pitchWin = std::min (4096, rawLen);
+            estimatePitchCmndf (frag.rawAudio.data() + std::max (0, (rawLen - pitchWin) / 2), pitchWin, sr, estHz, estClarity);
+            if (estClarity >= 0.78f && frag.energy >= 0.16f)
+                pitchCandidates.push_back ({ estHz, estClarity * frag.energy });
+
+            cloud.push_back (std::move (frag));
+        }
+
+        float globalRootHz = kC4Hz;
+        if ((int) pitchCandidates.size() >= std::max (2, (int) cloud.size() / 4))
+        {
+            std::sort (pitchCandidates.begin(), pitchCandidates.end(),
+                       [] (const PitchSample& a, const PitchSample& b) { return a.hz < b.hz; });
+            double totalW = 0.0, accW = 0.0, clusterW = 0.0;
+            for (const auto& p : pitchCandidates)
+                totalW += (double) p.weight;
+            float medHz = kC4Hz;
+            for (const auto& p : pitchCandidates)
+            {
+                accW += (double) p.weight;
+                if (accW >= 0.5 * totalW)
+                {
+                    medHz = p.hz;
+                    break;
+                }
+            }
+            for (const auto& p : pitchCandidates)
+            {
+                if (std::abs (12.0f * std::log2 (p.hz / std::max (1.0f, medHz))) <= 1.5f)
+                    clusterW += (double) p.weight;
+            }
+            if (clusterW >= 0.62 * totalW && medHz >= 55.0f && medHz <= 750.0f)
+                globalRootHz = medHz;
+        }
+
+        float minB = 1.0f, maxB = 0.0f;
+        for (const auto& f : cloud)
+        {
+            minB = std::min (minB, f.brightness);
+            maxB = std::max (maxB, f.brightness);
+        }
+        const float bSpan = std::max (0.04f, maxB - minB);
+
+        for (int i = 0; i < (int) cloud.size(); ++i)
+        {
+            auto& f = cloud[(size_t) i];
+            f.refFreqHz = globalRootHz;
+            const float normB = std::clamp ((f.brightness - minB) / bSpan, 0.0f, 1.0f);
+            const float hue = std::fmod (0.02f + normB * 0.52f + f.sourcePos01 * 0.34f
+                                         + std::fmod ((float) i * 0.6180339f, 1.0f) * 0.14f, 1.0f);
+            f.colour = juce::Colour::fromHSV (hue,
+                                              std::clamp (0.94f - f.noisiness * 0.24f, 0.68f, 0.98f),
+                                              std::clamp (0.72f + f.energy * 0.28f, 0.68f, 1.0f),
+                                              1.0f);
+            f.cloudX = std::clamp (0.07f + 0.86f * f.sourcePos01 + 0.030f * std::cos ((float) i * 1.73205f), 0.06f, 0.94f);
+            f.cloudY = std::clamp (0.14f + 0.72f * (1.0f - normB) + 0.055f * std::sin ((float) i * 2.39996f), 0.12f, 0.88f);
+        }
+
+        separateCloudOrbs (cloud);
+        return cloud;
+    }
+
+
 inline std::shared_ptr<const BakedAudio> bakeAudio (const Fragment& frag, int cloudIdx,
                                                         float straighten, float detail,
                                                         uint64_t cloudGeneration = 0)
