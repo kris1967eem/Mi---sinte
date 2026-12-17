@@ -1578,105 +1578,51 @@ void MiSinteEditor::setKnobVisible (Knob& k, bool visible)
     k.slider.setVisible (visible);
     k.label.setVisible (visible);
 }
-void MiSinteEditor::timerCallback()
+// RECONSTRUIDA: el original no estaba en el archivo. Revisar.
+void MiSinteEditor::applyEnabledStates()
 {
-    const int w    = (waveRaw != nullptr)        ? (int) waveRaw->load() : 0;
-    const bool sy  = (syncRaw != nullptr)        && (syncRaw->load() > 0.5f);
-    const int m    = (modeRaw != nullptr)        ? (int) modeRaw->load() : 0;
-    const bool uo  = (unitOnRaw != nullptr)      && (unitOnRaw->load (std::memory_order_relaxed) > 0.5f);
-    const int mm   = (wtMorphRaw != nullptr)     ? (int) wtMorphRaw->load() : 0;
-    const int wm   = (wtWarpRaw != nullptr)      ? juce::roundToInt (wtWarpRaw->load()) : 0;
-    const int nt   = (noiseTypeRaw != nullptr)   ? (int) noiseTypeRaw->load() : 0;
-    const bool no  = (noiseOnRaw != nullptr)     && (noiseOnRaw->load (std::memory_order_relaxed) > 0.5f);
-    const bool so  = (smpOnRaw != nullptr)       && (smpOnRaw->load (std::memory_order_relaxed) > 0.5f);
-    const bool sw  = (smpWarpRaw != nullptr)     && (smpWarpRaw->load (std::memory_order_relaxed) > 0.5f);
-    const int swm  = (smpWarpModeRaw != nullptr) ? (int) smpWarpModeRaw->load (std::memory_order_relaxed) : 2;
-    const bool gs  = (graSyncRaw != nullptr)     && (graSyncRaw->load (std::memory_order_relaxed) > 0.5f);
-
-    if (! cachedValid || gs != cachedGraSync || w != cachedWave || sy != cachedSync || m != cachedMode
-        || uo != cachedUnitOn || mm != cachedWtMorph || wm != cachedWtWarp
-        || nt != cachedNoiseType || no != cachedNoiseOn || so != cachedSmpOn
-        || sw != cachedSmpWarp || swm != cachedSmpWarpMode)
-    {
-        cachedValid = true;
-        cachedWave = w;
-        cachedSync = sy;
-        cachedMode = m;
-        cachedUnitOn = uo;
-        cachedWtMorph = mm;
-        cachedWtWarp = wm;
-        cachedNoiseType = nt;
-        cachedNoiseOn = no;
-        cachedSmpOn = so;
-        cachedSmpWarp = sw;
-        cachedSmpWarpMode = swm;
-        cachedGraSync = gs;
-        applyEnabledStates();
-        repaint();
-    }
-
-    for (int i = 0; i < kNumLfos; ++i)
-    {
-        const bool lsync = (lfoSyncRaw[(size_t) i] != nullptr)
-                        && (lfoSyncRaw[(size_t) i]->load (std::memory_order_relaxed) > 0.5f);
-        if (lsync != cachedLfoSync[(size_t) i])
-        {
-            cachedLfoSync[(size_t) i] = lsync;
-            lfoUI[i].syncBtn.setButtonText (lsync ? "SYNC" : "FREE");
-            lfoUI[i].rate.slider.updateText();
-        }
-    }
-
-    if (currentPage == 0 && activeOscTab == diffrakt::OscFM)
-    {
-        fmAlgoPanel.refresh();
-        fmOperatorsPanel.refresh();
-    }
-
-    const int chordVersion = proc.getUserChord().getVersion();
-    if (chordVersion != cachedChordVersion)
-    {
-        cachedChordVersion = chordVersion;
-        chordLabel.setText (proc.getUserChord().toText(), juce::dontSendNotification);
-    }
-
-    const bool armed = proc.isChordCaptureArmed();
-    if (armed != captureBtn.getToggleState())
-        captureBtn.setToggleState (armed, juce::dontSendNotification);
-
-    const int pulse = proc.getMidiInPulse();
-    if (pulse != lastMidiPulse)
-    {
-        lastMidiPulse = pulse;
-        midiLedAlpha = 1.0f;
-    }
-    else if (midiLedAlpha > 0.01f)
-    {
-        midiLedAlpha *= 0.78f;
-    }
-
-    const float pk = proc.getOutputPeak();
-    outMeterLevel = pk > outMeterLevel ? pk : outMeterLevel * 0.85f;
-
-    keyboardBar.pbWheel.setVisualValue (proc.getWheelPitch01());
-    keyboardBar.mwWheel.setVisualValue (proc.getWheelMod01());
-
-    if (midiLedAlpha > 0.02f || outMeterLevel > 0.01f)
-        repaint (0, 0, getWidth(), juce::roundToInt (80.0f * (float) getWidth() / (float) kDesignW));
+    updateOscVisibility();
+    updateChordControls();
 }
 
-void MiSinteEditor::setKnobEnabled (Knob& k, bool enabled)
+// Cabecera y bloque FRAKMENTS/KLOUDS reconstruidos. Revisar.
+void MiSinteEditor::updateOscVisibility()
 {
-    k.slider.setEnabled (enabled);
-    k.slider.setAlpha (enabled ? 1.0f : 0.4f);
-    k.label.setAlpha (enabled ? 1.0f : 0.4f);
-}
+    const float s = (float) getWidth() / (float) kDesignW;
+    auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
 
-void MiSinteEditor::setKnobVisible (Knob& k, bool visible)
-{
-    k.slider.setVisible (visible);
-    k.label.setVisible (visible);
-}
+    const bool onOsc     = (currentPage == 0);
+    const bool isNs      = (activeOscTab == kTabNs);
+    const bool isNoise   = isNs && (nsSubTab == 0);
+    const bool isSampler = isNs && (nsSubTab == 1);
+    const bool isVa      = (activeOscTab == diffrakt::OscVA);
+    const bool isWt      = (activeOscTab == diffrakt::OscWT);
+    const bool isFm      = (activeOscTab == diffrakt::OscFM);
+    const bool isFmOps   = isFm && (fmSubTab == 0);
+    const bool isGra     = (activeOscTab == diffrakt::OscGRA);
+    const bool isSp      = (activeOscTab == diffrakt::OscSP);
+    const bool isFrk     = (activeOscTab == diffrakt::OscFRK);
+    const bool isKld     = (activeOscTab == diffrakt::OscKLD);
+
+    waveDisplay.setVisible (onOsc && (isVa || isWt));
+
+    // Controles Frakments
+    for (auto* c : std::initializer_list<juce::Component*> { &frkDisplay, &frkLoadBtn, &frkAutoBtn,
+                                                             &frkRndBtn, &frkExpandBtn, &frkGrainLabel })
+        c->setVisible (onOsc && isFrk);
+    for (auto* k : { &frkPos, &frkStraight, &frkDetail, &frkNoise, &frkOrganic, &frkSpread,
+                     &frkFmAmt, &frkFmRatio, &frkNodeLevel, &frkNodePitch, &frkNodePan })
+        setKnobVisible (*k, onOsc && isFrk);
+
+    // Controles Klouds
+    for (auto* c : std::initializer_list<juce::Component*> { &kldDisplay, &kldLoadBtn, &kldSliceMinusBtn,
+                                                             &kldSlicePlusBtn, &kldAutoBtn, &kldExpandBtn,
+                                                             &kldGrainLabel })
+        c->setVisible (onOsc && isKld);
+    for (auto* k : { &kldPos, &kldNodePitch, &kldNodeSize, &kldNodeDensity, &kldNodeSpray,
+                     &kldNodeSpread, &kldNodeDetail, &kldNodeNoise, &kldNodePan, &kldNodeLevel })
+        setKnobVisible (*k, onOsc && isKld);
+
     // Controles del oscilador espectral
     const bool spRes = isSp && spModeBox.getSelectedItemIndex() == 1;
     const bool spHar = isSp && ! spRes;
