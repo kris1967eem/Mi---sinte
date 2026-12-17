@@ -89,10 +89,10 @@ namespace klouds
         float panR        = 1.0f;
         std::shared_ptr<const SamplerData> sampleOverride;
     };
-
     struct KloudsSnapshot
     {
         uint64_t generation = 0;
+        float masterGain = 2.2f;
         std::shared_ptr<const SamplerData> sampleData;
         std::vector<BakedKloudNode> nodes;
     };
@@ -173,7 +173,6 @@ namespace klouds
                 prev = v;
                 ++cnt;
             }
-
             const float rms = (float) std::sqrt (sumSq / (double) std::max (1, cnt));
             const float zcrProxy = (sumSq > 1.0e-9) ? std::clamp ((float) std::sqrt (diffSq / sumSq) * 0.65f, 0.0f, 1.0f) : 0.3f;
 
@@ -201,8 +200,21 @@ namespace klouds
             sampleName = "Default Pluck Chord";
             samplePath.clear();
             desiredSliceCount = 12;
+            masterGain = 2.2f;
             reslice (12);
         }
+
+        void setMasterGain (float newGain)
+        {
+            const float clamped = juce::jlimit (0.0f, 4.0f, newGain);
+            if (std::abs (clamped - masterGain) > 1.0e-5f)
+            {
+                masterGain = clamped;
+                rebake();
+            }
+        }
+
+        float getMasterGain() const { return masterGain; }
 
         bool loadFromSamplerData (std::shared_ptr<const SamplerData> data, const juce::String& fullPath)
         {
@@ -238,7 +250,6 @@ namespace klouds
             slices[(size_t) sliceIdx].end01   = s1;
             rebake();
         }
-
         void autoPopulateAllSlices()
         {
             nodes.clear();
@@ -324,7 +335,6 @@ namespace klouds
             nodes[(size_t) idx].decayMs = juce::jlimit (10.0f, 3000.0f, decayMs);
             rebake();
         }
-
         bool saveNodeToGrainFile (int idx, const juce::File& targetFile) const
         {
             if (idx < 0 || idx >= (int) nodes.size()) return false;
@@ -409,7 +419,6 @@ namespace klouds
             auto memIn = std::make_unique<juce::MemoryInputStream> (*block, false);
             std::unique_ptr<juce::AudioFormatReader> reader (wav.createReaderFor (memIn.release(), true));
             if (reader == nullptr || reader->lengthInSamples < 4) return -1;
-
             const int len = (int) reader->lengthInSamples;
             const int ch  = (int) juce::jmin<unsigned int> (reader->numChannels, 2);
             juce::AudioBuffer<float> buf (ch, len);
@@ -467,7 +476,7 @@ namespace klouds
         juce::String serialiseState() const
         {
             juce::String out;
-            out << "S:";
+            out << "G:" << juce::String (masterGain, 4) << "|S:";
             for (int i = 0; i < (int) slices.size(); ++i)
             {
                 if (i > 0) out << ",";
@@ -489,11 +498,23 @@ namespace klouds
 
         void deserialiseState (const juce::String& text)
         {
-            const int nPos = text.indexOf ("|N:");
-            if (! text.startsWith ("S:") || nPos < 0 || sampleData == nullptr) return;
+            if (sampleData == nullptr) return;
+            juce::String body = text;
+            if (body.startsWith ("G:"))
+            {
+                const int pipeIdx = body.indexOfChar ('|');
+                if (pipeIdx > 2)
+                {
+                    masterGain = juce::jlimit (0.0f, 4.0f, body.substring (2, pipeIdx).getFloatValue());
+                    body = body.substring (pipeIdx + 1);
+                }
+            }
 
-            const auto sPart = text.substring (2, nPos);
-            const auto nPart = text.substring (nPos + 3);
+            const int nPos = body.indexOf ("|N:");
+            if (! body.startsWith ("S:") || nPos < 0) return;
+
+            const auto sPart = body.substring (2, nPos);
+            const auto nPart = body.substring (nPos + 3);
             juce::StringArray sTokens;
             sTokens.addTokens (sPart, ",", "");
             if (sTokens.size() >= 2)
@@ -574,7 +595,6 @@ namespace klouds
             }
             if (! parsed.empty()) { nodes = std::move (parsed); sortAndTrack (0); rebake(); }
         }
-
         std::shared_ptr<const SamplerData> getSampleData() const { return sampleData; }
         const std::vector<SliceRegion>& getSlices() const { return slices; }
         const std::vector<KloudNode>& getNodes() const { return nodes; }
@@ -613,6 +633,7 @@ namespace klouds
         {
             auto next = std::make_shared<KloudsSnapshot>();
             next->generation = ++snapshotSeq;
+            next->masterGain = masterGain;
             next->sampleData = sampleData;
             next->nodes.reserve (nodes.size());
 
@@ -663,6 +684,7 @@ namespace klouds
         std::vector<KloudNode> nodes;
         int desiredSliceCount = 12;
         int selectedNode = 0;
+        float masterGain = 2.2f;
         uint64_t dataGeneration = 0;
         uint64_t snapshotSeq = 0;
         juce::String sampleName;
@@ -670,7 +692,6 @@ namespace klouds
         std::shared_ptr<const KloudsSnapshot> snapshot;
         std::atomic<uint32_t> uiRev { 1 };
     };
-
     class KloudsOscillator
     {
     public:
@@ -755,7 +776,6 @@ namespace klouds
             float accL = 0.0f, accR = 0.0f;
             float noiseSum = 0.0f;
             int countAlive = 0;
-
             for (int i = 0; i < kMaxPoolGrains; ++i)
             {
                 PoolGrain& gr = pool[(size_t) i];
@@ -833,7 +853,6 @@ namespace klouds
             }
 
             activeGrains = countAlive;
-
             const float cutHz = smoothDetailCutoff.getNextValue();
             const float resHz = smoothNoiseHz.getNextValue();
             if ((ctrlCounter & 7) == 0)
@@ -996,7 +1015,8 @@ namespace klouds
             const double avgDecay = (double) (bA.decayMs * (1.0f - weightB) + bB.decayMs * weightB);
             const double effectiveDurSec = (avgBody * 0.5 + avgDecay) * 0.001;
             const double overlap = std::min ((double) kMaxPoolGrains, std::max (1.0, dens * effectiveDurSec));
-            currentNormGain = (float) (1.25 / std::sqrt (overlap));
+            const float mGain = std::clamp (snap->masterGain, 0.0f, 4.0f);
+            currentNormGain = (float) (2.1 / std::sqrt (overlap)) * mGain;
 
             const float avgDetail = std::clamp (bA.detail * (1.0f - weightB) + bB.detail * weightB, 0.0f, 1.0f);
             const float cutoff = 180.0f * std::pow (18000.0f / 180.0f, avgDetail);
