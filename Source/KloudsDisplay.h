@@ -15,6 +15,38 @@ public:
         : apvts (state)
     {
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
+
+        decayPopupSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+        decayPopupSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, 20);
+        decayPopupSlider.setRange (10.0, 3000.0, 1.0);
+        decayPopupSlider.setSkewFactorFromMidPoint (350.0);
+        decayPopupSlider.setColour (juce::Slider::trackColourId, juce::Colour (0xff38bdf8));
+        decayPopupSlider.setColour (juce::Slider::thumbColourId, juce::Colours::white);
+        decayPopupSlider.setColour (juce::Slider::backgroundColourId, juce::Colour (0xff1a263b));
+        decayPopupSlider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+        decayPopupSlider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white);
+        decayPopupSlider.textFromValueFunction = [] (double v)
+        {
+            return juce::String (juce::roundToInt (v)) + " ms";
+        };
+        decayPopupSlider.onValueChange = [this]
+        {
+            if (store != nullptr && decayEditNodeIdx >= 0)
+            {
+                store->setNodeDecayMs (decayEditNodeIdx, static_cast<float> (decayPopupSlider.getValue()));
+                if (onSelectionChanged)
+                    onSelectionChanged();
+                repaint();
+            }
+        };
+        addChildComponent (decayPopupSlider);
+
+        decayCloseBtn.setButtonText ("OK");
+        decayCloseBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff38bdf8));
+        decayCloseBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff07131d));
+        decayCloseBtn.onClick = [this] { hideDecayPopup(); };
+        addChildComponent (decayCloseBtn);
+
         startTimerHz (24);
     }
 
@@ -24,6 +56,7 @@ public:
 
     void setStore (klouds::KloudsStore* s, const juce::String& prefix, bool big = false)
     {
+        hideDecayPopup();
         store = s;
         unitPrefix = prefix;
         bigMode = big;
@@ -38,28 +71,66 @@ public:
         repaint();
     }
 
+    void hideDecayPopup()
+    {
+        decayEditNodeIdx = -1;
+        decayPopupBounds = {};
+        decayPopupSlider.setVisible (false);
+        decayCloseBtn.setVisible (false);
+        repaint();
+    }
+
     static bool isSupportedAudioFile (const juce::String& path)
     {
         const auto ext = juce::File (path).getFileExtension().toLowerCase();
         return ext == ".wav" || ext == ".mp3" || ext == ".aif" || ext == ".aiff" || ext == ".flac";
     }
 
+    static bool isGrainPresetFile (const juce::String& path)
+    {
+        return juce::File (path).getFileExtension().toLowerCase() == ".kldgrain";
+    }
+
     bool isInterestedInFileDrag (const juce::StringArray& files) override
     {
         for (const auto& f : files)
-            if (isSupportedAudioFile (f))
+            if (isSupportedAudioFile (f) || isGrainPresetFile (f))
                 return true;
         return false;
     }
 
-    void fileDragEnter (const juce::StringArray&, int, int) override { fileDragOver = true; repaint(); }
-    void fileDragExit  (const juce::StringArray&) override           { fileDragOver = false; repaint(); }
+    void fileDragEnter (const juce::StringArray& files, int, int) override
+    {
+        fileDragOver = true;
+        draggingGrainPreset = false;
+        for (const auto& f : files)
+            if (isGrainPresetFile (f)) { draggingGrainPreset = true; break; }
+        repaint();
+    }
 
-    void filesDropped  (const juce::StringArray& files, int, int) override
+    void fileDragExit (const juce::StringArray&) override
     {
         fileDragOver = false;
+        draggingGrainPreset = false;
+        repaint();
+    }
+
+    void filesDropped (const juce::StringArray& files, int x, int) override
+    {
+        fileDragOver = false;
+        draggingGrainPreset = false;
         for (const auto& f : files)
         {
+            if (isGrainPresetFile (f))
+            {
+                if (store != nullptr)
+                {
+                    const float pos01 = xToTimelinePos ((float) x);
+                    if (store->loadGrainFileAtPos (juce::File (f), pos01) >= 0 && onSelectionChanged)
+                        onSelectionChanged();
+                }
+                break;
+            }
             if (isSupportedAudioFile (f))
             {
                 if (onAudioFile)
@@ -76,7 +147,10 @@ public:
         const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
         g.setColour (juce::Colour (0xff090d16));
         g.fillRoundedRectangle (bounds, 7.0f);
-        g.setColour (fileDragOver ? juce::Colour (0xff38bdf8) : juce::Colour (0xff274770));
+        const auto borderCol = fileDragOver
+            ? (draggingGrainPreset ? juce::Colour (0xfff59e0b) : juce::Colour (0xff38bdf8))
+            : juce::Colour (0xff274770);
+        g.setColour (borderCol);
         g.drawRoundedRectangle (bounds, 7.0f, fileDragOver ? 1.8f : 1.0f);
 
         if (store == nullptr)
@@ -122,7 +196,9 @@ public:
             if (sd->numSamples > 8 && ! sd->ch0.empty())
             {
                 const float midY = wY + wH * 0.5f;
-                const float ampH = wH * 0.44f;
+                const float gainVis = std::clamp (store->getMasterGain() / 2.2f, 0.05f, 1.85f);
+                const float maxHalfH = wH * 0.47f;
+                const float ampH = wH * 0.42f * gainVis;
                 const int pixW = std::max (16, juce::roundToInt (wW));
 
                 juce::Path wavePath;
@@ -138,8 +214,9 @@ public:
                         maxV = std::max (maxV, std::abs (sd->ch0[(size_t) s]));
 
                     const float x = wX + (float) px;
-                    if (px == 0) wavePath.startNewSubPath (x, midY - maxV * ampH);
-                    else         wavePath.lineTo (x, midY - maxV * ampH);
+                    const float dy = std::min (maxHalfH, maxV * ampH);
+                    if (px == 0) wavePath.startNewSubPath (x, midY - dy);
+                    else         wavePath.lineTo (x, midY - dy);
                 }
                 for (int px = pixW - 1; px >= 0; --px)
                 {
@@ -151,7 +228,8 @@ public:
                         maxV = std::max (maxV, std::abs (sd->ch0[(size_t) s]));
 
                     const float x = wX + (float) px;
-                    wavePath.lineTo (x, midY + maxV * ampH);
+                    const float dy = std::min (maxHalfH, maxV * ampH);
+                    wavePath.lineTo (x, midY + dy);
                 }
                 wavePath.closeSubPath();
 
@@ -220,6 +298,7 @@ public:
             const auto& n = nodes[(size_t) i];
             const float nx = lineX0 + n.timelinePos * lineW;
             const bool sel = (i == selIdx);
+            const bool isCustom = (n.customSample != nullptr);
 
             if (sel)
             {
@@ -227,17 +306,33 @@ public:
                 g.fillEllipse (nx - nodeR * 1.9f, lineY - nodeR * 1.9f, nodeR * 3.8f, nodeR * 3.8f);
             }
 
-            g.setColour (n.colour);
-            g.fillEllipse (nx - nodeR, lineY - nodeR, nodeR * 2.0f, nodeR * 2.0f);
-            g.setColour (sel ? juce::Colours::white : juce::Colour (0xff090d16));
-            g.drawEllipse (nx - nodeR, lineY - nodeR, nodeR * 2.0f, nodeR * 2.0f, sel ? 2.0f : 1.2f);
+            if (isCustom)
+            {
+                juce::Path diamond;
+                diamond.startNewSubPath (nx, lineY - nodeR * 1.15f);
+                diamond.lineTo (nx + nodeR * 1.15f, lineY);
+                diamond.lineTo (nx, lineY + nodeR * 1.15f);
+                diamond.lineTo (nx - nodeR * 1.15f, lineY);
+                diamond.closeSubPath();
+                g.setColour (n.colour);
+                g.fillPath (diamond);
+                g.setColour (sel ? juce::Colours::white : juce::Colour (0xff090d16));
+                g.strokePath (diamond, juce::PathStrokeType (sel ? 2.0f : 1.2f));
+            }
+            else
+            {
+                g.setColour (n.colour);
+                g.fillEllipse (nx - nodeR, lineY - nodeR, nodeR * 2.0f, nodeR * 2.0f);
+                g.setColour (sel ? juce::Colours::white : juce::Colour (0xff090d16));
+                g.drawEllipse (nx - nodeR, lineY - nodeR, nodeR * 2.0f, nodeR * 2.0f, sel ? 2.0f : 1.2f);
+            }
 
             if (bigMode)
             {
                 g.setColour (juce::Colours::white.withAlpha (0.85f));
                 g.setFont (juce::Font (juce::FontOptions (9.0f, juce::Font::bold)));
-                g.drawText ("S" + juce::String (n.sliceIndex + 1),
-                            juce::roundToInt (nx - 16.0f), juce::roundToInt (lineY + nodeR + 1.0f), 32, 12, juce::Justification::centred);
+                const auto tag = isCustom ? n.name.substring (0, 6) : ("S" + juce::String (n.sliceIndex + 1));
+                g.drawText (tag, juce::roundToInt (nx - 22.0f), juce::roundToInt (lineY + nodeR + 1.0f), 44, 12, juce::Justification::centred);
             }
         }
 
@@ -251,6 +346,28 @@ public:
             g.setColour (juce::Colours::white);
             g.drawEllipse (dragPos.x - 7.0f, dragPos.y - 7.0f, 14.0f, 14.0f, 1.4f);
         }
+    }
+
+    void paintOverChildren (juce::Graphics& g) override
+    {
+        if (decayEditNodeIdx < 0 || decayPopupBounds.isEmpty() || store == nullptr)
+            return;
+
+        const auto box = decayPopupBounds.toFloat();
+        g.setColour (juce::Colour (0xf20b1220));
+        g.fillRoundedRectangle (box, 7.0f);
+        g.setColour (juce::Colour (0xff38bdf8));
+        g.drawRoundedRectangle (box, 7.0f, 1.5f);
+
+        const auto& nodes = store->getNodes();
+        juce::String title = "GRAIN DECAY";
+        if (decayEditNodeIdx >= 0 && decayEditNodeIdx < (int) nodes.size())
+            title += "  -  " + nodes[(size_t) decayEditNodeIdx].name.toUpperCase();
+
+        g.setColour (juce::Colours::white.withAlpha (0.90f));
+        g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
+        g.drawText (title, decayPopupBounds.getX() + 10, decayPopupBounds.getY() + 4,
+                    decayPopupBounds.getWidth() - 48, 16, juce::Justification::left);
     }
 
     void mouseMove (const juce::MouseEvent& e) override
@@ -274,11 +391,15 @@ public:
     {
         if (store == nullptr) return;
 
+        if (decayEditNodeIdx >= 0 && ! decayPopupBounds.contains (e.getPosition()))
+            hideDecayPopup();
+
         const int nodeIdx = findTimelineNodeAt (e.position);
         if (nodeIdx >= 0)
         {
             if (e.mods.isRightButtonDown())
             {
+                hideDecayPopup();
                 store->removeNode (nodeIdx);
                 if (onSelectionChanged) onSelectionChanged();
                 repaint();
@@ -316,18 +437,41 @@ public:
     {
         if (store == nullptr) return;
 
-        const int slIdx = findSliceAt (e.position);
-        if (slIdx >= 0)
+        draggingSliceIdx = -1;
+        draggingTimelineNode = -1;
+
+        int targetNode = findTimelineNodeAt (e.position);
+        if (targetNode < 0)
         {
-            if (! bigMode && onExpand)
+            const int slIdx = findSliceAt (e.position);
+            if (slIdx >= 0)
             {
-                onExpand();
-                return;
+                const auto& nodes = store->getNodes();
+                for (int i = 0; i < (int) nodes.size(); ++i)
+                {
+                    if (nodes[(size_t) i].sliceIndex == slIdx)
+                    {
+                        targetNode = i;
+                        break;
+                    }
+                }
+                if (targetNode < 0)
+                {
+                    const auto& slices = store->getSlices();
+                    const float midPos = (slIdx < (int) slices.size())
+                        ? 0.5f * (slices[(size_t) slIdx].start01 + slices[(size_t) slIdx].end01)
+                        : 0.5f;
+                    targetNode = store->addNode (slIdx, midPos);
+                }
             }
-            const float curPos = (posRaw != nullptr) ? posRaw->load (std::memory_order_relaxed) : 0.5f;
-            store->addNode (slIdx, curPos);
-            if (onSelectionChanged) onSelectionChanged();
-            repaint();
+        }
+
+        if (targetNode >= 0)
+        {
+            store->selectNode (targetNode);
+            if (onSelectionChanged)
+                onSelectionChanged();
+            showDecayPopupForNode (targetNode, e.getPosition());
         }
     }
 
@@ -390,6 +534,30 @@ public:
     }
 
 private:
+    void showDecayPopupForNode (int nodeIdx, juce::Point<int> clickPt)
+    {
+        if (store == nullptr) return;
+        const auto& nodes = store->getNodes();
+        if (nodeIdx < 0 || nodeIdx >= (int) nodes.size()) return;
+
+        decayEditNodeIdx = nodeIdx;
+        const int popW = std::min (260, std::max (190, getWidth() - 16));
+        const int popH = 52;
+        const int px = juce::jlimit (8, std::max (8, getWidth() - popW - 8), clickPt.x - popW / 2);
+        const int py = juce::jlimit (8, std::max (8, getHeight() - popH - 8), clickPt.y - popH - 8);
+        decayPopupBounds = { px, py, popW, popH };
+
+        decayPopupSlider.setValue (nodes[(size_t) nodeIdx].decayMs, juce::dontSendNotification);
+        decayPopupSlider.setBounds (px + 8, py + 22, popW - 16, 24);
+        decayCloseBtn.setBounds (px + popW - 38, py + 4, 30, 16);
+
+        decayPopupSlider.setVisible (true);
+        decayCloseBtn.setVisible (true);
+        decayPopupSlider.toFront (true);
+        decayCloseBtn.toFront (true);
+        repaint();
+    }
+
     juce::Rectangle<float> getWaveArea() const
     {
         auto r = getLocalBounds().toFloat().reduced (5.0f);
@@ -526,3 +694,4 @@ private:
     float lastPlayhead = -2.0f;
     float lastBasePos = -1.0f;
 };
+
