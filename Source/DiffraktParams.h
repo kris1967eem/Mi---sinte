@@ -6,7 +6,7 @@
 namespace diffrakt
 {
     inline constexpr int kNumLayers = 2;
-    inline constexpr int kNumOscKinds = 6;
+    inline constexpr int kNumOscKinds = 7;
 
     enum OscKind
     {
@@ -15,7 +15,8 @@ namespace diffrakt
         OscFM  = 2,
         OscGRA = 3,
         OscSP  = 4,  // espectral
-        OscFRK = 5   // FRAKMENTS (nube espectral estilo Abyss)
+        OscFRK = 5,  // FRAKMENTS (nube espectral estilo Abyss)
+        OscKLD = 6   // KLOUDS (porciones granulares estereo + ruido afinado)
     };
 
     inline juce::StringArray getFilterModeNames()
@@ -39,6 +40,7 @@ namespace diffrakt
             case OscGRA: oStr = "gra_"; break;
             case OscSP:  oStr = "sp_";  break;
             case OscFRK: oStr = "frk_"; break;
+            case OscKLD: oStr = "kld_"; break;
             default:     oStr = "va_";  break;
         }
         return juce::String (lStr) + oStr;
@@ -55,6 +57,7 @@ namespace diffrakt
             case OscGRA: oStr = "GRA"; break;
             case OscSP:  oStr = "SP";  break;
             case OscFRK: oStr = "FRK"; break;
+            case OscKLD: oStr = "KLD"; break;
             default:     oStr = "VA";  break;
         }
         return juce::String (lStr) + " · " + oStr;
@@ -75,6 +78,7 @@ namespace diffrakt
             case OscGRA: return juce::Colour (0xffe85ca8);
             case OscSP:  return juce::Colour (0xffb48cff);
             case OscFRK: return juce::Colour (0xff2ee6a6);
+            case OscKLD: return juce::Colour (0xff38bdf8);
             default:     return juce::Colour (0xff36d8e6);
         }
     }
@@ -220,124 +224,4 @@ public:
         const float corner = 5.0f;
 
         juce::ColourGradient bg (juce::Colour (0xff191f2e), 0.0f, 0.0f,
-                                 juce::Colour (0xff0f131d), 0.0f, (float) height, false);
-        g.setGradientFill (bg);
-        g.fillRoundedRectangle (bounds, corner);
 
-        g.setColour (juce::Colour (0xff2d4e78));
-        g.drawRoundedRectangle (bounds, corner, 1.0f);
-
-        const float ax = (float) width - 13.0f;
-        const float ay = (float) height * 0.5f;
-        juce::Path arrow;
-        arrow.addTriangle (ax - 3.5f, ay - 2.0f, ax + 3.5f, ay - 2.0f, ax, ay + 2.8f);
-        g.setColour (juce::Colours::white.withAlpha (0.78f));
-        g.fillPath (arrow);
-    }
-};
-
-class RoundLedButton final : public juce::Button
-{
-public:
-    explicit RoundLedButton (const juce::String& labelText = {},
-                             juce::Colour onCol = juce::Colour (0xfff5842a))
-        : juce::Button (labelText), activeColour (onCol)
-    {
-        setClickingTogglesState (true);
-        setMouseCursor (juce::MouseCursor::PointingHandCursor);
-    }
-
-    void paintButton (juce::Graphics& g, bool isOver, bool) override
-    {
-        const float w = (float) getWidth();
-        const float h = (float) getHeight();
-        const float d = juce::jmin (h * 0.68f, 10.5f);
-        const float cy = h * 0.5f;
-        const bool hasText = getButtonText().isNotEmpty();
-        const float cx = hasText ? (d * 0.5f + 1.0f) : (w * 0.5f);
-
-        const bool on = getToggleState();
-        const juce::Colour ledCol = on ? activeColour
-                                       : (isOver ? juce::Colour (0xff6f788c) : juce::Colour (0xff495061));
-
-        if (on)
-        {
-            g.setColour (ledCol.withAlpha (0.35f));
-            g.fillEllipse (cx - d * 0.85f, cy - d * 0.85f, d * 1.7f, d * 1.7f);
-        }
-
-        g.setColour (ledCol);
-        g.fillEllipse (cx - d * 0.5f, cy - d * 0.5f, d, d);
-        if (on)
-        {
-            g.setColour (juce::Colours::white.withAlpha (0.55f));
-            g.fillEllipse (cx - d * 0.22f, cy - d * 0.25f, d * 0.44f, d * 0.44f);
-        }
-
-        if (hasText)
-        {
-            g.setColour (on ? juce::Colours::white.withAlpha (0.95f)
-                            : juce::Colours::white.withAlpha (isOver ? 0.85f : 0.62f));
-            g.setFont (juce::Font (juce::FontOptions (juce::jmax (9.0f, h * 0.56f), juce::Font::bold)));
-            const int tx = juce::roundToInt (cx + d * 0.5f + 4.0f);
-            g.drawText (getButtonText(), tx, 0, getWidth() - tx, getHeight(),
-                        juce::Justification::centredLeft);
-        }
-    }
-
-private:
-    juce::Colour activeColour;
-};
-
-class FlatPillButton final : public juce::Button
-{
-public:
-    explicit FlatPillButton (const juce::String& text = {},
-                             juce::Colour activeCol = juce::Colour (0xff1e7bf0),
-                             juce::Colour activeTxt = juce::Colours::white)
-        : juce::Button (text), onColour (activeCol), onTextColour (activeTxt)
-    {
-        setMouseCursor (juce::MouseCursor::PointingHandCursor);
-    }
-
-    void setOnColour (juce::Colour col, juce::Colour txt)
-    {
-        onColour = col;
-        onTextColour = txt;
-        repaint();
-    }
-
-    void paintButton (juce::Graphics& g, bool isOver, bool) override
-    {
-        const auto r = getLocalBounds().toFloat().reduced (1.5f);
-        const float corner = juce::jmin (8.0f, r.getHeight() * 0.46f);
-        const bool on = getToggleState();
-
-        if (on)
-        {
-            g.setColour (onColour.withAlpha (0.18f));
-            g.fillRoundedRectangle (r.expanded (2.5f), corner + 2.5f);
-            g.setColour (onColour.withAlpha (0.32f));
-            g.fillRoundedRectangle (r.expanded (1.2f), corner + 1.2f);
-        }
-
-        juce::ColourGradient bg (
-            on ? onColour.brighter (0.18f) : (isOver ? juce::Colour (0xff23293a) : juce::Colour (0xff171b27)),
-            0.0f, r.getY(),
-            on ? onColour.darker (0.18f) : (isOver ? juce::Colour (0xff191e2c) : juce::Colour (0xff10131c)),
-            0.0f, r.getBottom(), false);
-        g.setGradientFill (bg);
-        g.fillRoundedRectangle (r, corner);
-
-        g.setColour (on ? onColour.brighter (0.55f) : juce::Colour (0xff2f4263));
-        g.drawRoundedRectangle (r, corner, 1.0f);
-
-        g.setColour (on ? onTextColour : juce::Colours::white.withAlpha (isOver ? 0.92f : 0.68f));
-        g.setFont (juce::Font (juce::FontOptions (juce::jmax (9.0f, r.getHeight() * 0.50f), juce::Font::bold)));
-        g.drawText (getButtonText(), getLocalBounds(), juce::Justification::centred);
-    }
-
-private:
-    juce::Colour onColour;
-    juce::Colour onTextColour;
-};
