@@ -17,29 +17,32 @@ public:
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
 
         decayPopupSlider.setSliderStyle (juce::Slider::LinearHorizontal);
-        decayPopupSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, 20);
+        decayPopupSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
         decayPopupSlider.setRange (10.0, 3000.0, 1.0);
         decayPopupSlider.setSkewFactorFromMidPoint (350.0);
         decayPopupSlider.setColour (juce::Slider::trackColourId, juce::Colour (0xff38bdf8));
         decayPopupSlider.setColour (juce::Slider::thumbColourId, juce::Colours::white);
-        decayPopupSlider.setColour (juce::Slider::backgroundColourId, juce::Colour (0xff1a263b));
-        decayPopupSlider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-        decayPopupSlider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white);
-        decayPopupSlider.textFromValueFunction = [] (double v)
-        {
-            return juce::String (juce::roundToInt (v)) + " ms";
-        };
+        decayPopupSlider.setColour (juce::Slider::backgroundColourId, juce::Colour (0xff2b3f63));
         decayPopupSlider.onValueChange = [this]
         {
             if (store != nullptr && decayEditNodeIdx >= 0)
             {
-                store->setNodeDecayMs (decayEditNodeIdx, static_cast<float> (decayPopupSlider.getValue()));
+                const float ms = static_cast<float> (decayPopupSlider.getValue());
+                store->setNodeDecayMs (decayEditNodeIdx, ms);
+                decayValueLabel.setText (juce::String (juce::roundToInt (ms)) + " ms", juce::dontSendNotification);
                 if (onSelectionChanged)
                     onSelectionChanged();
                 repaint();
             }
         };
         addChildComponent (decayPopupSlider);
+
+        decayValueLabel.setJustificationType (juce::Justification::centred);
+        decayValueLabel.setColour (juce::Label::textColourId, juce::Colour (0xff7dd3fc));
+        decayValueLabel.setColour (juce::Label::backgroundColourId, juce::Colour (0xff0c1526));
+        decayValueLabel.setColour (juce::Label::outlineColourId, juce::Colour (0xff38bdf8).withAlpha (0.65f));
+        decayValueLabel.setFont (juce::Font (juce::FontOptions (11.5f, juce::Font::bold)));
+        addChildComponent (decayValueLabel);
 
         decayCloseBtn.setButtonText ("OK");
         decayCloseBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff38bdf8));
@@ -76,6 +79,7 @@ public:
         decayEditNodeIdx = -1;
         decayPopupBounds = {};
         decayPopupSlider.setVisible (false);
+        decayValueLabel.setVisible (false);
         decayCloseBtn.setVisible (false);
         repaint();
     }
@@ -191,59 +195,65 @@ public:
             }
         }
 
-        if (auto sd = store->getSampleData())
+        const auto sd = store->getSampleData();
+        if (sd != nullptr && sd->numSamples > 8 && ! sd->ch0.empty())
         {
-            if (sd->numSamples > 8 && ! sd->ch0.empty())
+            const float midY = wY + wH * 0.5f;
+            const float gainVis = std::clamp (store->getMasterGain() / 2.2f, 0.05f, 1.85f);
+            const float maxHalfH = wH * 0.47f;
+            const float ampH = wH * 0.42f * gainVis;
+            const int pixW = std::max (16, juce::roundToInt (wW));
+
+            juce::Path wavePath;
+            wavePath.preallocateSpace (pixW * 2 + 4);
+
+            for (int px = 0; px < pixW; ++px)
             {
-                const float midY = wY + wH * 0.5f;
-                const float gainVis = std::clamp (store->getMasterGain() / 2.2f, 0.05f, 1.85f);
-                const float maxHalfH = wH * 0.47f;
-                const float ampH = wH * 0.42f * gainVis;
-                const int pixW = std::max (16, juce::roundToInt (wW));
+                const int s0 = (px * sd->numSamples) / pixW;
+                const int s1 = std::max (s0 + 1, ((px + 1) * sd->numSamples) / pixW);
+                float maxV = 0.0f;
+                const int step = std::max (1, (s1 - s0) / 8);
+                for (int s = s0; s < s1 && s < sd->numSamples; s += step)
+                    maxV = std::max (maxV, std::abs (sd->ch0[(size_t) s]));
 
-                juce::Path wavePath;
-                wavePath.preallocateSpace (pixW * 2 + 4);
-
-                for (int px = 0; px < pixW; ++px)
-                {
-                    const int s0 = (px * sd->numSamples) / pixW;
-                    const int s1 = std::max (s0 + 1, ((px + 1) * sd->numSamples) / pixW);
-                    float maxV = 0.0f;
-                    const int step = std::max (1, (s1 - s0) / 8);
-                    for (int s = s0; s < s1 && s < sd->numSamples; s += step)
-                        maxV = std::max (maxV, std::abs (sd->ch0[(size_t) s]));
-
-                    const float x = wX + (float) px;
-                    const float dy = std::min (maxHalfH, maxV * ampH);
-                    if (px == 0) wavePath.startNewSubPath (x, midY - dy);
-                    else         wavePath.lineTo (x, midY - dy);
-                }
-                for (int px = pixW - 1; px >= 0; --px)
-                {
-                    const int s0 = (px * sd->numSamples) / pixW;
-                    const int s1 = std::max (s0 + 1, ((px + 1) * sd->numSamples) / pixW);
-                    float maxV = 0.0f;
-                    const int step = std::max (1, (s1 - s0) / 8);
-                    for (int s = s0; s < s1 && s < sd->numSamples; s += step)
-                        maxV = std::max (maxV, std::abs (sd->ch0[(size_t) s]));
-
-                    const float x = wX + (float) px;
-                    const float dy = std::min (maxHalfH, maxV * ampH);
-                    wavePath.lineTo (x, midY + dy);
-                }
-                wavePath.closeSubPath();
-
-                g.setColour (juce::Colours::white.withAlpha (0.28f));
-                g.fillPath (wavePath);
-                g.setColour (juce::Colours::white.withAlpha (0.62f));
-                g.strokePath (wavePath, juce::PathStrokeType (1.0f));
+                const float x = wX + (float) px;
+                const float dy = std::min (maxHalfH, maxV * ampH);
+                if (px == 0) wavePath.startNewSubPath (x, midY - dy);
+                else         wavePath.lineTo (x, midY - dy);
             }
+            for (int px = pixW - 1; px >= 0; --px)
+            {
+                const int s0 = (px * sd->numSamples) / pixW;
+                const int s1 = std::max (s0 + 1, ((px + 1) * sd->numSamples) / pixW);
+                float maxV = 0.0f;
+                const int step = std::max (1, (s1 - s0) / 8);
+                for (int s = s0; s < s1 && s < sd->numSamples; s += step)
+                    maxV = std::max (maxV, std::abs (sd->ch0[(size_t) s]));
+
+                const float x = wX + (float) px;
+                const float dy = std::min (maxHalfH, maxV * ampH);
+                wavePath.lineTo (x, midY + dy);
+            }
+            wavePath.closeSubPath();
+
+            g.setColour (juce::Colours::white.withAlpha (0.28f));
+            g.fillPath (wavePath);
+            g.setColour (juce::Colours::white.withAlpha (0.62f));
+            g.strokePath (wavePath, juce::PathStrokeType (1.0f));
+        }
+        else if (store->getNodes().empty())
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.38f));
+            g.setFont (juce::Font (juce::FontOptions (bigMode ? 12.5f : 10.0f, juce::Font::bold)));
+            g.drawText ("EMPTY  -  DROP AUDIO OR .KLDGRAIN", waveArea.toNearestInt(), juce::Justification::centred);
         }
 
-        g.setColour (juce::Colours::white.withAlpha (0.65f));
-        g.setFont (juce::Font (juce::FontOptions (bigMode ? 11.0f : 9.5f, juce::Font::bold)));
-        g.drawText (store->getSampleName().isNotEmpty() ? store->getSampleName() : "DROP AUDIO SAMPLE",
-                    waveArea.toNearestInt().reduced (6, 3), juce::Justification::topRight);
+        if (store->getSampleName().isNotEmpty())
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.65f));
+            g.setFont (juce::Font (juce::FontOptions (bigMode ? 11.0f : 9.5f, juce::Font::bold)));
+            g.drawText (store->getSampleName(), waveArea.toNearestInt().reduced (6, 3), juce::Justification::topRight);
+        }
 
         g.setColour (juce::Colour (0xff070a11));
         g.fillRoundedRectangle (timelineArea, 5.0f);
@@ -262,7 +272,7 @@ public:
         {
             g.setColour (juce::Colours::white.withAlpha (0.4f));
             g.setFont (juce::Font (juce::FontOptions (bigMode ? 11.5f : 9.5f)));
-            g.drawText ("DRAG SLICES HERE TO MORPH", timelineArea.toNearestInt(), juce::Justification::centred);
+            g.drawText ("DRAG SLICES OR .KLDGRAIN HERE", timelineArea.toNearestInt(), juce::Justification::centred);
         }
         else
         {
@@ -354,20 +364,23 @@ public:
             return;
 
         const auto box = decayPopupBounds.toFloat();
-        g.setColour (juce::Colour (0xf20b1220));
-        g.fillRoundedRectangle (box, 7.0f);
+        g.setColour (juce::Colour (0xff152238));
+        g.fillRoundedRectangle (box, 8.0f);
         g.setColour (juce::Colour (0xff38bdf8));
-        g.drawRoundedRectangle (box, 7.0f, 1.5f);
+        g.drawRoundedRectangle (box, 8.0f, 1.8f);
+
+        g.setColour (juce::Colour (0xff1f3354));
+        g.fillRoundedRectangle (box.withHeight (22.0f), 8.0f);
 
         const auto& nodes = store->getNodes();
-        juce::String title = "GRAIN DECAY";
+        juce::String title = "DECAY";
         if (decayEditNodeIdx >= 0 && decayEditNodeIdx < (int) nodes.size())
             title += "  -  " + nodes[(size_t) decayEditNodeIdx].name.toUpperCase();
 
-        g.setColour (juce::Colours::white.withAlpha (0.90f));
-        g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
-        g.drawText (title, decayPopupBounds.getX() + 10, decayPopupBounds.getY() + 4,
-                    decayPopupBounds.getWidth() - 48, 16, juce::Justification::left);
+        g.setColour (juce::Colours::white);
+        g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+        g.drawText (title, decayPopupBounds.getX() + 10, decayPopupBounds.getY() + 3,
+                    decayPopupBounds.getWidth() - 52, 16, juce::Justification::left);
     }
 
     void mouseMove (const juce::MouseEvent& e) override
@@ -541,19 +554,26 @@ private:
         if (nodeIdx < 0 || nodeIdx >= (int) nodes.size()) return;
 
         decayEditNodeIdx = nodeIdx;
-        const int popW = std::min (260, std::max (190, getWidth() - 16));
-        const int popH = 52;
-        const int px = juce::jlimit (8, std::max (8, getWidth() - popW - 8), clickPt.x - popW / 2);
-        const int py = juce::jlimit (8, std::max (8, getHeight() - popH - 8), clickPt.y - popH - 8);
+        const int popW = std::min (286, std::max (226, getWidth() - 12));
+        const int popH = 56;
+        const int px = juce::jlimit (6, std::max (6, getWidth() - popW - 6), clickPt.x - popW / 2);
+        const int py = juce::jlimit (6, std::max (6, getHeight() - popH - 6), clickPt.y - popH - 8);
         decayPopupBounds = { px, py, popW, popH };
 
-        decayPopupSlider.setValue (nodes[(size_t) nodeIdx].decayMs, juce::dontSendNotification);
-        decayPopupSlider.setBounds (px + 8, py + 22, popW - 16, 24);
-        decayCloseBtn.setBounds (px + popW - 38, py + 4, 30, 16);
+        const float curDecay = nodes[(size_t) nodeIdx].decayMs;
+        decayPopupSlider.setValue (curDecay, juce::dontSendNotification);
+        decayValueLabel.setText (juce::String (juce::roundToInt (curDecay)) + " ms", juce::dontSendNotification);
+
+        const int valW = 64;
+        decayPopupSlider.setBounds (px + 8, py + 26, popW - valW - 20, 22);
+        decayValueLabel.setBounds  (px + popW - valW - 8, py + 26, valW, 22);
+        decayCloseBtn.setBounds    (px + popW - 40, py + 3, 32, 16);
 
         decayPopupSlider.setVisible (true);
+        decayValueLabel.setVisible (true);
         decayCloseBtn.setVisible (true);
         decayPopupSlider.toFront (true);
+        decayValueLabel.toFront (true);
         decayCloseBtn.toFront (true);
         repaint();
     }
@@ -686,6 +706,7 @@ private:
     juce::Point<float> dragPos;
 
     juce::Slider decayPopupSlider;
+    juce::Label decayValueLabel;
     juce::TextButton decayCloseBtn;
     juce::Rectangle<int> decayPopupBounds;
     int decayEditNodeIdx = -1;
@@ -694,4 +715,5 @@ private:
     float lastPlayhead = -2.0f;
     float lastBasePos = -1.0f;
 };
+
 
