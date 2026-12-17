@@ -1,121 +1,123 @@
-    // --- Controles del oscilador ESPECTRAL ---
-    SpectralDisplay spDisplay;
-    SpectralBigView spBig;
-    FlatPillButton spLoopBtn   { "LOOP",   juce::Colour (0xffffd24a), juce::Colour (0xff1c1606) };
-    FlatPillButton spExpandBtn { "EXPAND", juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> spLoopA;
-    Knob spGain, spStereo;
-    FlatPillButton spABtn   { "A",   juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
-    FlatPillButton spBBtn   { "B",   juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
-    FlatPillButton spRndBtn { "RND", juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
-    FlatPillButton spAudioBtn { "AUDIO", juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> spAudioA;
-    juce::ComboBox spPresetBox;
-    juce::ComboBox spModeBox, spFTypeBox;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> spModeA, spFTypeA;
-    FlatPillButton spLoadBtn { "LOAD AUDIO", juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
-    Knob spRPos, spRSpeed, spRCoh, spRTilt, spRBlur, spRShift, spFCut, spFWid;
-    Knob spScan, spMorph, spTilt, spFormPos, spFormAmt, spComb, spBlur, spShift, spPhase;
-    int spEditSlot = 0;
+#include "PluginEditor.h"
+#include "Wavetable/WTParams.h"
 
-    // --- Controles del oscilador FRAKMENTS ---
-    FrakmentsDisplay frkDisplay;
-    FrakmentsBigView frkBig;
-    FlatPillButton frkLoadBtn   { "LOAD",   juce::Colour (0xff2ee6a6), juce::Colour (0xff081814) };
-    FlatPillButton frkAutoBtn   { "AUTO 4", juce::Colour (0xff2ee6a6), juce::Colour (0xff081814) };
-    FlatPillButton frkRndBtn    { "RND",    juce::Colour (0xff2ee6a6), juce::Colour (0xff081814) };
-    FlatPillButton frkExpandBtn { "EXPAND", juce::Colour (0xff2ee6a6), juce::Colour (0xff081814) };
-    juce::Label frkGrainLabel;
-    Knob frkPos, frkStraight, frkDetail, frkNoise, frkOrganic, frkSpread, frkFmAmt, frkFmRatio;
-    Knob frkNodeLevel, frkNodePitch, frkNodePan;
-    bool frkSyncingKnobs = false;
+namespace
+{
+    constexpr int kDesignW = 1000;
+    constexpr int kDesignH = 656;
+    constexpr int kSubTop  = 76;
+    constexpr int kKnobW   = 78;
+    constexpr int kDialH   = 92;
 
-    // --- Controles del oscilador KLOUDS ---
-    KloudsDisplay kldDisplay;
-    KloudsBigView kldBig;
-    FlatPillButton kldLoadBtn       { "LOAD",   juce::Colour (0xff38bdf8), juce::Colour (0xff07131d) };
-    FlatPillButton kldSliceMinusBtn { "SL -",   juce::Colour (0xff38bdf8), juce::Colour (0xff07131d) };
-    FlatPillButton kldSlicePlusBtn  { "SL +",   juce::Colour (0xff38bdf8), juce::Colour (0xff07131d) };
-    FlatPillButton kldAutoBtn       { "AUTO",   juce::Colour (0xff38bdf8), juce::Colour (0xff07131d) };
-    FlatPillButton kldExpandBtn     { "EXPAND", juce::Colour (0xff38bdf8), juce::Colour (0xff07131d) };
-    juce::Label kldGrainLabel;
-    Knob kldPos;
-    Knob kldNodePitch, kldNodeSize, kldNodeDensity, kldNodeSpray, kldNodeSpread;
-    Knob kldNodeDetail, kldNodeNoise, kldNodePan, kldNodeLevel;
-    bool kldSyncingKnobs = false;
+    constexpr int kMidY      = 244;
+    constexpr int kBottomY   = 412;
+    constexpr int kLfoTop    = 78;
+    constexpr int kLfoBlockH = 236;
+    constexpr float kStartScale = 0.85f;
 
-    // --- Pagina OSC comun ---
-    WaveformDisplay waveDisplay;
-    FilterResponseDisplay filterDisplay;
-    juce::Slider oscVolSlider;
-    juce::Label oscVolLabel;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> oscVolAttach;
+    const juce::Colour kAmber  (0xfff2ba49);
+    const juce::Colour kOrange (0xfff5842a);
+    const juce::Colour kCyan   (0xff36d8e6);
+    const juce::Colour kGreen  (0xff89eb36);
+    const juce::Colour kPink   (0xffe85ca8);
+    const juce::Colour kBlue   (0xff1e7bf0);
 
-    FlatPillButton syncBtn  { "SYNC",  juce::Colour (0xfff5842a), juce::Colour (0xff1a1006) };
-    FlatPillButton resetBtn { "RESET", juce::Colour (0xfff5842a), juce::Colour (0xff1a1006) };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> syncA, resetA;
-    Knob pulseWidth, syncFreq;
+    void fillCombo (juce::AudioProcessorValueTreeState& apvts, juce::ComboBox& box, const juce::String& paramID)
+    {
+        if (auto* choice = dynamic_cast<juce::AudioParameterChoice*> (apvts.getParameter (paramID)))
+            box.addItemList (choice->choices, 1);
+    }
 
-    Knob octave, semi, fine, drift, glide;
+    void drawDiffraktLogo (juce::Graphics& g, float rightX, float y, float h)
+    {
+        const float fontH = h * 0.92f;
+        juce::Font logoFont (juce::FontOptions (fontH, juce::Font::bold));
+        g.setFont (logoFont);
 
-    Knob wtPos, wtInterp, wtWarpAmt;
-    FlatPillButton wtWarpModeBtn { "OFF",  juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
-    FlatPillButton wtMorphBtn    { "SPEC", juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
-    FlatPillButton wtHqBtn       { "HQ",   juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
-    RoundLedButton wtOneShotBtn  { "1-SHOT" };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> wtOneShotAttach, wtHqAttach;
-    juce::RangedAudioParameter* wtMorphParam = nullptr;
-    juce::RangedAudioParameter* wtWarpParam  = nullptr;
+        const juce::String leftPart  ("DIFFRA");
+        const juce::String rightPart ("T");
+        const float leftW  = logoFont.getStringWidthFloat (leftPart);
+        const float kW     = fontH * 0.68f;
+        const float rightW = logoFont.getStringWidthFloat (rightPart);
+        const float totalW = leftW + kW + rightW + 4.0f;
+        const float startX = rightX - totalW;
 
-    Knob unisonVoices, unisonDetune, unisonSpread, harmTilt;
-    juce::TextButton captureBtn, loadChordBtn;
-    juce::Label chordLabel;
-    juce::ComboBox unisonModeBox;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> unisonModeAttach;
+        juce::ColourGradient metal (juce::Colour (0xfff4f7ff), startX, y,
+                                    juce::Colour (0xff97a4bc), startX, y + h, false);
+        g.setGradientFill (metal);
+        g.drawText (leftPart, juce::roundToInt (startX), juce::roundToInt (y),
+                    juce::roundToInt (leftW + 4.0f), juce::roundToInt (h), juce::Justification::centredLeft);
+        g.drawText (rightPart, juce::roundToInt (startX + leftW + kW + 1.0f), juce::roundToInt (y),
+                    juce::roundToInt (rightW + 4.0f), juce::roundToInt (h), juce::Justification::centredLeft);
 
-    juce::ComboBox filterBox;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> filterAttach;
-    Knob cutoff, reso, envAmt, keyTrack, filterDrive, fAttack, fDecay, fSustain, fRelease;
-    Knob attack, decay, sustain, release;
+        const float kx = startX + leftW + 1.5f;
+        const float ky = y + h * 0.16f;
+        const float kh = h * 0.68f;
+        const float kw = kW * 0.78f;
 
-    RoundLedButton softClipBtn { "LIMITER", juce::Colour (0xff89eb36) };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> softClipAttach;
-    juce::ComboBox polyBox;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> polyAttach;
-    juce::Label polyLabel;
+        g.setGradientFill (metal);
+        g.fillRoundedRectangle (kx, ky, 3.0f, kh, 1.0f);
 
-    LfoUI lfoUI[kNumLfos];
-    EffectsPage effectsPage;
-    juce::Label placeholderLabel;
+        const float cx = kx + kw * 0.35f;
+        const float cy = ky + kh * 0.50f;
+        g.setColour (juce::Colour (0xff38e8ff).withAlpha (0.28f));
+        g.fillEllipse (cx - 9.0f, cy - 9.0f, 18.0f, 18.0f);
+        g.setColour (juce::Colour (0xffff4fd8).withAlpha (0.24f));
+        g.fillEllipse (cx - 5.0f, cy - 7.0f, 16.0f, 14.0f);
 
-    KeyboardBar keyboardBar;
+        juce::Path upperLeg;
+        upperLeg.startNewSubPath (kx + 2.8f, cy);
+        upperLeg.lineTo (kx + kw, ky);
+        juce::ColourGradient prismUp (juce::Colour (0xff38e8ff), kx + 3.0f, cy,
+                                      juce::Colour (0xffffffff), kx + kw, ky, false);
+        g.setGradientFill (prismUp);
+        g.strokePath (upperLeg, juce::PathStrokeType (2.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-    std::atomic<float>* unitOnRaw = nullptr;
-    std::atomic<float>* waveRaw = nullptr;
-    std::atomic<float>* syncRaw = nullptr;
-    std::atomic<float>* modeRaw = nullptr;
-    std::atomic<float>* wtMorphRaw = nullptr;
-    std::atomic<float>* wtWarpRaw = nullptr;
-    std::atomic<float>* noiseTypeRaw = nullptr;
-    std::atomic<float>* noiseOnRaw = nullptr;
-    std::atomic<float>* smpOnRaw = nullptr;
-    std::atomic<float>* smpWarpRaw = nullptr;
-    std::atomic<float>* smpWarpModeRaw = nullptr;
-    std::atomic<float>* graSyncRaw = nullptr;
+        juce::Path lowerLeg;
+        lowerLeg.startNewSubPath (kx + 2.8f, cy);
+        lowerLeg.lineTo (kx + kw, ky + kh);
+        juce::ColourGradient prismDown (juce::Colour (0xffff4fd8), kx + 3.0f, cy,
+                                        juce::Colour (0xffc9d6f0), kx + kw, ky + kh, false);
+        g.setGradientFill (prismDown);
+        g.strokePath (lowerLeg, juce::PathStrokeType (2.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+}
 
-    std::array<std::atomic<float>*, kNumLfos> lfoSyncRaw {};
-    std::array<bool, kNumLfos> cachedLfoSync {};
-
-    std::array<std::array<std::atomic<float>*, diffrakt::kNumOscKinds>, diffrakt::kNumLayers> allOnRaws {};
-    int lastMidiPulse = 0;
-    float midiLedAlpha = 0.0f;
-    float outMeterLevel = 0.0f;
-
-    int cachedWave = -1, cachedMode = -1, cachedWtMorph = -1, cachedWtWarp = -1, cachedNoiseType = -1, cachedChordVersion = -1;
-    int cachedSmpWarpMode = -1;
-    bool cachedSync = false, cachedUnitOn = true, cachedNoiseOn = false, cachedSmpOn = false, cachedValid = false, cachedGraSync = false, cachedSmpWarp = false;
-    juce::String cachedWtName;
-};
+MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
+    : AudioProcessorEditor (&p), proc (p),
+      samplerDisplay (p.apvts,
+                      p.getSamplerPlayheadPtr(),
+                      [this] { return proc.getSamplerData(); },
+                      [this] (const juce::File& f) { loadSamplerFile (f); }),
+      granDisplay (p.apvts,
+                   [this] (int l) { return proc.getGranularData (l); },
+                   [this] (int l) -> const granular::GranularDisplayState& { return proc.getGranularDisplay (l); },
+                   [this] (int l, const juce::File& f) { loadGranularFile (l, f); }),
+      fmAlgoPanel (p.apvts, [this] (int opIdx) { selectFmOperator (opIdx); }),
+      fmOperatorsPanel (p.apvts, [this] (int opIdx) { selectFmOperator (opIdx); }),
+      spDisplay (p.apvts),
+      spBig (p, [this] { return activeLayer; }, [this] { closeSpectralEditor(); }),
+      frkDisplay (p.apvts),
+      frkBig (p.apvts,
+              [this] { return activeLayer; },
+              [this] (int l) { return &proc.getFrakmentsStore (l); },
+              [this] { chooseFrakmentsFile(); },
+              [this] { closeFrakmentsEditor(); }),
+      kldDisplay (p.apvts),
+      kldBig (p.apvts,
+              [this] { return activeLayer; },
+              [this] (int l) { return &proc.getKloudsStore (l); },
+              [this] { chooseKloudsFile(); },
+              [this] { closeKloudsEditor(); }),
+      waveDisplay (p.apvts,
+                   [this] (int layer) -> const WtDisplayState& { return proc.getWtDisplay (layer); },
+                   [this] (int layer) { return proc.getWavetable (layer); },
+                   [this] (int layer, const juce::File& f) { loadWavetableFile (layer, f); }),
+      filterDisplay (p.apvts, p.getFilterDisplays()),
+      effectsPage (p.apvts, p.getEffectChain()),
+      keyboardBar (p.getKeyboardState())
+{
+    setLookAndFeel (&lookAndFeel);
 
     for (int l = 0; l < diffrakt::kNumLayers; ++l)
         for (int o = 0; o < diffrakt::kNumOscKinds; ++o)
