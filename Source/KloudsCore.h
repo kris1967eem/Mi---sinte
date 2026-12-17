@@ -1,919 +1,394 @@
+// === Source/KloudsBigView.h - PARTE 1 DE 2 ===
 #pragma once
-// ============================================================================
-//  KloudsCore.h  -  Motor de Porciones Granulares Estereo + Ruido Afinado
-//  Modulo 100% independiente en namespace klouds (no toca ningun otro oscilador)
-// ============================================================================
-#include <juce_audio_basics/juce_audio_basics.h>
-#include <juce_dsp/juce_dsp.h>
-#include <juce_graphics/juce_graphics.h>
-#include <algorithm>
-#include <array>
-#include <atomic>
-#include <cmath>
-#include <cstdint>
-#include <cstring>
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_gui_basics/juce_gui_basics.h>
+#include "DiffraktParams.h"
+#include "KloudsCore.h"
+#include "KloudsDisplay.h"
 #include <functional>
 #include <memory>
-#include <vector>
-#include "NoiseSamplerEngine.h"
 
-namespace klouds
+class KloudsBigView final : public juce::Component,
+                            public juce::FileDragAndDropTarget
 {
-    inline constexpr int kMaxSlices        = 24;
-    inline constexpr int kMaxTimelineNodes = 24;
-    inline constexpr int kGrainsPerNode    = 12;   // 12 granos estereo por nodo activo (24 max simultaneos -> CPU muy baja)
-    inline constexpr int kWindowSize       = 1024;
-    inline constexpr int kPanSteps         = 256;
-    inline constexpr float kC4Hz           = 261.625565f;
-    inline constexpr double kTwoPiD        = 6.2831853071795864769;
-
-    // Porcion sobre la forma de onda del sample (ajustable manualmente con start01 y end01)
-    struct SliceRegion
+public:
+    KloudsBigView (juce::AudioProcessorValueTreeState& state,
+                   std::function<int()> layerFn,
+                   std::function<klouds::KloudsStore* (int)> storeFn,
+                   std::function<void()> loadFileFn,
+                   std::function<void()> closeFn)
+        : apvts (state),
+          getLayer (std::move (layerFn)),
+          getStore (std::move (storeFn)),
+          onLoadFile (std::move (loadFileFn)),
+          onClose (std::move (closeFn)),
+          display (state)
     {
-        int id = 0;
-        juce::String name;
-        juce::Colour colour { 0xff38bdf8 };
-        float start01 = 0.0f;      // 0..1 inicio de la porcion en el sample
-        float end01   = 0.1f;      // 0..1 fin de la porcion en el sample
-        float brightness = 0.5f;   // 0..1 brillo espectral estimado para colorear
-        float energy     = 0.5f;   // 0..1 energia RMS
-    };
-
-    // Nodo colocado en la linea de tiempo de morphing con sus 9 controles 100% individuales
-    struct KloudNode
-    {
-        int sliceIndex    = 0;
-        float timelinePos = 0.0f;  // 0..1 posicion en la barra de morphing
-        float level       = 1.0f;  // 0..1.5 volumen individual
-        float pitchSemis  = 0.0f;  // -24..+24 st
-        float sizeMs      = 140.0f;// 15..600 ms duracion de cada micro-grano
-        float densityHz   = 22.0f; // 1..80 Hz frecuencia de disparo
-        float spray       = 0.25f; // 0..1 aleatoriedad dentro de la porcion [start01..end01]
-        float spread      = 0.50f; // 0..1 dispersion estereo L/R
-        float detail      = 1.0f;  // 0..1 filtro armonico (1 = brillo completo, 0 = cuerpo calido)
-        float noise       = 0.0f;  // 0..1 disolucion progresiva del grano en aire/ruido afinado
-        float pan         = 0.0f;  // -1..+1 panorama individual
-        juce::Colour colour { 0xff38bdf8 };
-        juce::String name;
-    };
-
-    struct BakedKloudNode
-    {
-        float timelinePos = 0.0f;
-        float start01     = 0.0f;
-        float end01       = 0.1f;
-        float level       = 1.0f;
-        float pitchRatio  = 1.0f;
-        float sizeMs      = 140.0f;
-        float densityHz   = 22.0f;
-        float spray       = 0.25f;
-        float spread      = 0.50f;
-        float detail      = 1.0f;
-        float noise       = 0.0f;
-        float panL        = 1.0f;
-        float panR        = 1.0f;
-    };
-
-    struct KloudsSnapshot
-    {
-        uint64_t generation = 0;
-        std::shared_ptr<const SamplerData> sampleData;
-        std::vector<BakedKloudNode> nodes;
-    };
-
-    struct KloudsDisplayState
-    {
-        std::atomic<float> playhead01 { -1.0f };
-        std::atomic<int>   activeVoices { 0 };
-        std::atomic<int>   previewSlice { -1 };
-    };
-
-    // Tablas pre-calculadas (ventanas Hann y paneo de potencia constante)
-    struct KloudsTables
-    {
-        float winHann[kWindowSize + 1] {};
-        float panL[kPanSteps] {};
-        float panR[kPanSteps] {};
-
-        KloudsTables()
+        setWantsKeyboardFocus (true);
+        display.onSelectionChanged = [this]
         {
-            const double pi = std::acos (-1.0);
-            for (int i = 0; i <= kWindowSize; ++i)
-            {
-                const double x = (double) i / (double) kWindowSize;
-                winHann[i] = (float) (0.5 * (1.0 - std::cos (2.0 * pi * x)));
-            }
-            winHann[0] = 0.0f;
-            winHann[kWindowSize] = 0.0f;
+            syncNodeKnobsFromStore();
+            if (onNodeEditedFromBig)
+                onNodeEditedFromBig();
+        };
+        addAndMakeVisible (display);
 
-            for (int i = 0; i < kPanSteps; ++i)
-            {
-                const double pan = (double) i / (double) (kPanSteps - 1);
-                const double ang = pan * pi * 0.5;
-                panL[i] = (float) (std::cos (ang) * 1.41421356);
-                panR[i] = (float) (std::sin (ang) * 1.41421356);
-            }
-        }
+        const juce::Colour accent (0xff38bdf8);
+        const juce::Colour dark   (0xff07131d);
 
-        static const KloudsTables& get()
+        auto setupBtn = [&] (FlatPillButton& b, const juce::String& text, std::function<void()> fn)
         {
-            static const KloudsTables t;
-            return t;
-        }
-    };
+            b.setButtonText (text);
+            b.setOnColour (accent, dark);
+            b.onClick = std::move (fn);
+            addAndMakeVisible (b);
+        };
 
-    // Divide un SamplerData en numSlices porciones iguales y calcula su color segun brillo/energia
-    inline std::vector<SliceRegion> sliceSampleData (const SamplerData& data, int numSlices)
-    {
-        const int count = juce::jlimit (2, kMaxSlices, numSlices);
-        std::vector<SliceRegion> slices;
-        slices.reserve ((size_t) count);
+        setupBtn (loadBtn,       "LOAD SAMPLE", [this] { if (onLoadFile) onLoadFile(); });
+        setupBtn (saveGrainBtn,  "SAVE GRAIN",  [this] { saveSelectedGrainPreset(); });
+        setupBtn (grainsDirBtn,  "GRAINS DIR",  [this] { klouds::getDefaultGrainsFolder().revealToUser(); });
+        setupBtn (sliceMinusBtn, "SLICES -",    [this] { changeSliceCount (-2); });
+        setupBtn (slicePlusBtn,  "SLICES +",    [this] { changeSliceCount (+2); });
+        setupBtn (autoBtn,       "AUTO FILL",   [this] { if (auto* s = activeStore()) { s->autoPopulateAllSlices(); syncNodeKnobsFromStore(); } });
+        setupBtn (delBtn,        "DEL GRAIN",   [this] { if (auto* s = activeStore()) { s->removeNode (s->getSelectedNodeIndex()); syncNodeKnobsFromStore(); } });
+        setupBtn (closeBtn,      "CLOSE",       [this] { if (onClose) onClose(); });
 
-        const int total = std::max (1, data.numSamples);
-        const bool hasStereo = (data.numChannels > 1 && (int) data.ch1.size() >= total);
-
-        for (int i = 0; i < count; ++i)
+        auto setupNodeKnob = [&] (NodeKnob& k, const juce::String& name, double minV, double maxV, double defV,
+                                  double step, bool bipolar, juce::Colour col,
+                                  std::function<juce::String (double)> fmtFn = nullptr)
         {
-            SliceRegion s;
-            s.id      = i;
-            s.start01 = (float) i / (float) count;
-            s.end01   = (float) (i + 1) / (float) count;
-            s.name    = "Slice " + juce::String (i + 1);
+            k.label.setText (name, juce::dontSendNotification);
+            k.label.setJustificationType (juce::Justification::centred);
+            k.label.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.78f));
+            k.label.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
+            addAndMakeVisible (k.label);
 
-            const int i0 = juce::jlimit (0, total - 1, (int) (s.start01 * (float) total));
-            const int i1 = juce::jlimit (i0 + 1, total, (int) (s.end01 * (float) total));
+            k.slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
+            k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 16);
+            k.slider.setRange (minV, maxV, step);
+            k.slider.setValue (defV, juce::dontSendNotification);
+            k.slider.setDoubleClickReturnValue (true, defV);
+            k.slider.setColour (juce::Slider::rotarySliderFillColourId, col);
+            k.slider.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff23293a));
+            k.slider.setColour (juce::Slider::thumbColourId, col.brighter (0.5f));
+            k.slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+            k.slider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white.withAlpha (0.88f));
+            if (bipolar)
+                k.slider.getProperties().set ("bipolarArc", true);
+            if (fmtFn)
+                k.slider.textFromValueFunction = std::move (fmtFn);
+            else
+                k.slider.textFromValueFunction = [&s = k.slider] (double v)
+                {
+                    return juce::String (juce::roundToInt (s.valueToProportionOfLength (v) * 100.0)) + "%";
+                };
 
-            double sumSq = 0.0;
-            double diffSq = 0.0;
-            float prev = 0.0f;
-            int cnt = 0;
+            k.slider.onValueChange = [this] { pushNodeKnobsToStore(); };
+            addAndMakeVisible (k.slider);
+        };
 
-            for (int idx = i0; idx < i1; idx += 2)
-            {
-                float v = data.ch0[(size_t) idx];
-                if (hasStereo)
-                    v = 0.5f * (v + data.ch1[(size_t) idx]);
-                sumSq += (double) v * (double) v;
-                const double d = (double) (v - prev);
-                diffSq += d * d;
-                prev = v;
-                ++cnt;
-            }
+        kPos.label.setText ("POS", juce::dontSendNotification);
+        kPos.label.setJustificationType (juce::Justification::centred);
+        kPos.label.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.85f));
+        kPos.label.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
+        addAndMakeVisible (kPos.label);
+        kPos.slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
+        kPos.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 16);
+        kPos.slider.setColour (juce::Slider::rotarySliderFillColourId, accent);
+        kPos.slider.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff23293a));
+        kPos.slider.setColour (juce::Slider::thumbColourId, accent.brighter (0.5f));
+        kPos.slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+        kPos.slider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white.withAlpha (0.88f));
+        kPos.slider.textFromValueFunction = [&s = kPos.slider] (double v)
+        {
+            return juce::String (juce::roundToInt (s.valueToProportionOfLength (v) * 100.0)) + "%";
+        };
+        addAndMakeVisible (kPos.slider);
 
-            const float rms = (float) std::sqrt (sumSq / (double) std::max (1, cnt));
-            const float zcrProxy = (sumSq > 1.0e-9) ? std::clamp ((float) std::sqrt (diffSq / sumSq) * 0.65f, 0.0f, 1.0f) : 0.3f;
+        setupNodeKnob (kPitch,   "PITCH",  -24.0,  24.0,   0.0, 1.0,  true,  juce::Colour (0xfff2ba49),
+                       [] (double v) { const int st = juce::roundToInt (v); return (st > 0 ? "+" : "") + juce::String (st) + " st"; });
 
-            s.energy     = std::clamp (rms * 2.5f, 0.2f, 1.0f);
-            s.brightness = zcrProxy;
+        setupNodeKnob (kSize,    "SIZE",    15.0, 600.0, 150.0, 1.0,  false, juce::Colour (0xff36d8e6),
+                       [] (double v) { return juce::String (juce::roundToInt (v)) + " ms"; });
 
-            const float hue = std::fmod (0.52f + (float) i / (float) count * 0.44f + s.brightness * 0.12f, 1.0f);
-            s.colour = juce::Colour::fromHSV (hue, 0.82f, std::clamp (0.76f + s.energy * 0.24f, 0.72f, 1.0f), 1.0f);
-            slices.push_back (std::move (s));
-        }
+        setupNodeKnob (kDensity, "DENSITY",  1.0,  80.0,  22.0, 0.5,  false, juce::Colour (0xff2ee6a6),
+                       [] (double v) { return juce::String (v, 1) + " Hz"; });
 
-        return slices;
+        setupNodeKnob (kSpray,   "SPRAY",    0.0,   1.0,  0.20, 0.01, false, juce::Colour (0xfff5842a));
+        setupNodeKnob (kSpread,  "SPREAD",   0.0,   1.0,  0.45, 0.01, false, juce::Colour (0xff56b4ff));
+        setupNodeKnob (kDetail,  "DETAIL",   0.0,   1.0,  1.00, 0.01, false, juce::Colour (0xff8be04e));
+        setupNodeKnob (kNoise,   "NOISE",    0.0,   1.0,  0.00, 0.01, false, juce::Colour (0xffe85ca8));
+
+        setupNodeKnob (kPan,     "PAN",     -1.0,   1.0,  0.00, 0.01, true,  juce::Colour (0xffb48cff),
+                       [] (double v)
+                       {
+                           if (std::abs (v) < 0.015) return juce::String ("C");
+                           return (v < 0.0 ? "L" : "R") + juce::String (juce::roundToInt (std::abs (v) * 100.0));
+                       });
+
+        setupNodeKnob (kLevel,   "LEVEL",    0.0,   1.5,  1.00, 0.01, false, accent);
+
+        grainInfoLabel.setJustificationType (juce::Justification::centredLeft);
+        grainInfoLabel.setColour (juce::Label::textColourId, accent);
+        grainInfoLabel.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
+        addAndMakeVisible (grainInfoLabel);
     }
-    // Almacena el sample cargado, las porciones ajustables y los nodos de la linea de tiempo
-    class KloudsStore
+
+    std::function<void()> onNodeEditedFromBig;
+
+    void setAudioDropCallback (std::function<void (const juce::File&)> fn)
     {
-    public:
-        std::function<void (std::shared_ptr<const KloudsSnapshot>)> onSnapshotReady;
+        dropAudioFn = std::move (fn);
+        display.onAudioFile = dropAudioFn;
+    }
 
-        KloudsStore()
+    bool isInterestedInFileDrag (const juce::StringArray& files) override
+    {
+        for (const auto& f : files)
+            if (KloudsDisplay::isSupportedAudioFile (f) || KloudsDisplay::isGrainPresetFile (f))
+                return true;
+        return false;
+    }
+
+    void filesDropped (const juce::StringArray& files, int x, int) override
+    {
+        for (const auto& f : files)
         {
-            resetToDefault();
+            if (KloudsDisplay::isGrainPresetFile (f))
+            {
+                if (auto* s = activeStore())
+                {
+                    const float normX = juce::jlimit (0.0f, 1.0f, (float) (x - display.getX()) / (float) std::max (1, display.getWidth()));
+                    if (s->loadGrainFileAtPos (juce::File (f), normX) >= 0)
+                    {
+                        syncNodeKnobsFromStore();
+                        if (onNodeEditedFromBig)
+                            onNodeEditedFromBig();
+                    }
+                }
+                break;
+            }
+            if (KloudsDisplay::isSupportedAudioFile (f))
+            {
+                if (dropAudioFn)
+                    dropAudioFn (juce::File (f));
+                break;
+            }
         }
-
-        void resetToDefault()
+    }
+// === FIN PARTE 1 DE 2 ===
+// === Source/KloudsBigView.h - PARTE 2 DE 2 ===
+    void setUnitPrefix (const juce::String& prefix)
+    {
+        display.setStore (activeStore(), prefix, true);
+        if (boundPrefix != prefix)
         {
-            sampleData = granular::makeDefaultSample();
-            sampleName = "Default Pluck Chord";
-            samplePath.clear();
-            desiredSliceCount = 12;
-            reslice (12);
+            boundPrefix = prefix;
+            posA = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, prefix + "kld_pos", kPos.slider);
         }
+        syncNodeKnobsFromStore();
+        repaint();
+    }
 
-        bool loadFromSamplerData (std::shared_ptr<const SamplerData> data, const juce::String& fullPath)
+    void syncNodeKnobsFromStore()
+    {
+        auto* s = activeStore();
+        if (s == nullptr) return;
+        if (const auto* n = s->getSelectedNode())
         {
-            if (data == nullptr || data->numSamples < 32 || data->ch0.empty())
-                return false;
+            updatingFromStore = true;
+            kLevel.slider.setValue   (n->level,      juce::dontSendNotification);
+            kPitch.slider.setValue   (n->pitchSemis, juce::dontSendNotification);
+            kSize.slider.setValue    (n->sizeMs,     juce::dontSendNotification);
+            kDensity.slider.setValue (n->densityHz,  juce::dontSendNotification);
+            kSpray.slider.setValue   (n->spray,      juce::dontSendNotification);
+            kSpread.slider.setValue  (n->spread,     juce::dontSendNotification);
+            kDetail.slider.setValue  (n->detail,     juce::dontSendNotification);
+            kNoise.slider.setValue   (n->noise,      juce::dontSendNotification);
+            kPan.slider.setValue     (n->pan,        juce::dontSendNotification);
+            updatingFromStore = false;
 
-            ++dataGeneration;
-            sampleData = std::move (data);
-            sampleName = sampleData->name.isNotEmpty() ? sampleData->name : juce::File (fullPath).getFileNameWithoutExtension();
-            samplePath = fullPath;
-            reslice (desiredSliceCount);
+            const juce::String srcTag = (n->customSample != nullptr)
+                                            ? "CUSTOM .KLDGRAIN"
+                                            : (juce::String (s->getSliceCount()) + " slices");
+
+            grainInfoLabel.setText ("SELECTED NODE #" + juce::String (s->getSelectedNodeIndex() + 1)
+                                    + "  (" + n->name + " / " + srcTag + ")  @  "
+                                    + juce::String (juce::roundToInt (n->timelinePos * 100.0f)) + "%   |   DECAY: "
+                                    + juce::String (juce::roundToInt (n->decayMs)) + " ms (double-click slice/node to edit)",
+                                    juce::dontSendNotification);
+            grainInfoLabel.setColour (juce::Label::textColourId, n->colour);
+        }
+        else
+        {
+            grainInfoLabel.setText ("NO GRAIN SELECTED", juce::dontSendNotification);
+        }
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colour (0xf4070a11));
+        g.setColour (juce::Colour (0xff38bdf8));
+        g.setFont (juce::Font (juce::FontOptions (15.0f, juce::Font::bold)));
+        g.drawText ("KLOUDS OSC  -  LAYER " + juce::String (getLayer() == 0 ? "A" : "B"),
+                    16, 10, 260, 22, juce::Justification::left);
+
+        g.setColour (juce::Colours::white.withAlpha (0.45f));
+        g.setFont (juce::Font (juce::FontOptions (10.5f)));
+        g.drawText ("Double-click slice/node = edit Decay  |  Drag .kldgrain onto timeline  |  Right-click node = delete  |  Esc = close",
+                    16, getHeight() - 22, getWidth() - 32, 16, juce::Justification::left);
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (14, 10);
+        auto top = r.removeFromTop (24);
+        top.removeFromLeft (230);
+        closeBtn.setBounds      (top.removeFromRight (64));  top.removeFromRight (6);
+        delBtn.setBounds        (top.removeFromRight (78));  top.removeFromRight (5);
+        autoBtn.setBounds       (top.removeFromRight (76));  top.removeFromRight (5);
+        slicePlusBtn.setBounds  (top.removeFromRight (68));  top.removeFromRight (4);
+        sliceMinusBtn.setBounds (top.removeFromRight (68));  top.removeFromRight (6);
+        grainsDirBtn.setBounds  (top.removeFromRight (84));  top.removeFromRight (5);
+        saveGrainBtn.setBounds  (top.removeFromRight (84));  top.removeFromRight (5);
+        loadBtn.setBounds       (top.removeFromRight (94));
+
+        r.removeFromBottom (18);
+        auto knobsRow = r.removeFromBottom (104);
+        auto infoRow  = r.removeFromBottom (22);
+        grainInfoLabel.setBounds (infoRow);
+
+        r.removeFromTop (6);
+        r.removeFromBottom (6);
+        display.setBounds (r);
+
+        NodeKnob* allKnobs[10] = { &kPos, &kPitch, &kSize, &kDensity, &kSpray,
+                                   &kSpread, &kDetail, &kNoise, &kPan, &kLevel };
+        const int colW = knobsRow.getWidth() / 10;
+        for (int i = 0; i < 10; ++i)
+        {
+            auto cell = knobsRow.removeFromLeft (colW);
+            allKnobs[i]->label.setBounds  (cell.removeFromTop (18));
+            allKnobs[i]->slider.setBounds (cell);
+        }
+    }
+
+    bool keyPressed (const juce::KeyPress& key) override
+    {
+        if (key == juce::KeyPress::escapeKey)
+        {
+            if (onClose) onClose();
             return true;
         }
+        return false;
+    }
 
-        // Cambia el numero de porciones (2..24) y puebla la linea de tiempo automaticamente
-        void reslice (int newCount)
-        {
-            desiredSliceCount = juce::jlimit (2, kMaxSlices, newCount);
-            if (sampleData == nullptr)
-                return;
-
-            slices = sliceSampleData (*sampleData, desiredSliceCount);
-            autoPopulateAllSlices();
-        }
-
-        // Permite ajustar manualmente los bordes [start01, end01] de cualquier porcion sobre la forma de onda
-        void updateSliceBounds (int sliceIdx, float newStart01, float newEnd01)
-        {
-            if (sliceIdx < 0 || sliceIdx >= (int) slices.size())
-                return;
-
-            float s0 = juce::jlimit (0.0f, 0.99f, std::min (newStart01, newEnd01));
-            float s1 = juce::jlimit (s0 + 0.005f, 1.0f, std::max (newStart01, newEnd01));
-            slices[(size_t) sliceIdx].start01 = s0;
-            slices[(size_t) sliceIdx].end01   = s1;
-            rebake();
-        }
-
-        void autoPopulateAllSlices()
-        {
-            nodes.clear();
-            if (slices.empty())
-            {
-                rebake();
-                return;
-            }
-
-            const int n = std::min (kMaxTimelineNodes, (int) slices.size());
-            for (int i = 0; i < n; ++i)
-            {
-                KloudNode node;
-                node.sliceIndex  = i;
-                node.timelinePos = (n == 1) ? 0.5f : (0.02f + 0.96f * ((float) i / (float) (n - 1)));
-                node.level       = 1.0f;
-                node.pitchSemis  = 0.0f;
-                node.sizeMs      = 150.0f;
-                node.densityHz   = 22.0f;
-                node.spray       = 0.20f;
-                node.spread      = 0.45f;
-                node.detail      = 1.0f;
-                node.noise       = 0.0f;
-                node.pan         = 0.0f;
-                node.colour      = slices[(size_t) i].colour;
-                node.name        = slices[(size_t) i].name;
-                nodes.push_back (std::move (node));
-            }
-            selectedNode = 0;
-            rebake();
-        }
-
-        int addNode (int sliceIdx, float pos01)
-        {
-            if (slices.empty() || (int) nodes.size() >= kMaxTimelineNodes)
-                return selectedNode;
-
-            const int si = juce::jlimit (0, (int) slices.size() - 1, sliceIdx);
-            KloudNode node;
-            node.sliceIndex  = si;
-            node.timelinePos = juce::jlimit (0.0f, 1.0f, pos01);
-            node.colour      = slices[(size_t) si].colour;
-            node.name        = slices[(size_t) si].name;
-            nodes.push_back (std::move (node));
-            sortAndTrack ((int) nodes.size() - 1);
-            rebake();
-            return selectedNode;
-        }
-
-        void moveNode (int idx, float newPos01)
-        {
-            if (idx < 0 || idx >= (int) nodes.size())
-                return;
-            nodes[(size_t) idx].timelinePos = juce::jlimit (0.0f, 1.0f, newPos01);
-            sortAndTrack (idx);
-            rebake();
-        }
-
-        void removeNode (int idx)
-        {
-            if (idx < 0 || idx >= (int) nodes.size() || nodes.size() <= 1)
-                return;
-            nodes.erase (nodes.begin() + idx);
-            selectedNode = juce::jlimit (0, (int) nodes.size() - 1, selectedNode);
-            rebake();
-        }
-
-        void updateSelectedNode (float level, float pitchSemis, float sizeMs, float densityHz,
-                                 float spray, float spread, float detail, float noise, float pan)
-        {
-            if (selectedNode < 0 || selectedNode >= (int) nodes.size())
-                return;
-            auto& n = nodes[(size_t) selectedNode];
-            n.level      = juce::jlimit (0.0f, 1.5f, level);
-            n.pitchSemis = juce::jlimit (-24.0f, 24.0f, pitchSemis);
-            n.sizeMs     = juce::jlimit (15.0f, 600.0f, sizeMs);
-            n.densityHz  = juce::jlimit (1.0f, 80.0f, densityHz);
-            n.spray      = juce::jlimit (0.0f, 1.0f, spray);
-            n.spread     = juce::jlimit (0.0f, 1.0f, spread);
-            n.detail     = juce::jlimit (0.0f, 1.0f, detail);
-            n.noise      = juce::jlimit (0.0f, 1.0f, noise);
-            n.pan        = juce::jlimit (-1.0f, 1.0f, pan);
-            rebake();
-        }
-
-        void selectNode (int idx)
-        {
-            if (nodes.empty()) { selectedNode = -1; return; }
-            selectedNode = juce::jlimit (0, (int) nodes.size() - 1, idx);
-            uiRev.fetch_add (1, std::memory_order_relaxed);
-        }
-
-        int getSelectedNodeIndex() const { return selectedNode; }
-        const KloudNode* getSelectedNode() const
-        {
-            if (selectedNode >= 0 && selectedNode < (int) nodes.size())
-                return &nodes[(size_t) selectedNode];
-            return nullptr;
-        }
-
-        juce::String serialiseState() const
-        {
-            juce::String out;
-            out << "S:";
-            for (int i = 0; i < (int) slices.size(); ++i)
-            {
-                if (i > 0) out << ",";
-                out << juce::String (slices[(size_t) i].start01, 5) << ":"
-                    << juce::String (slices[(size_t) i].end01, 5);
-            }
-            out << "|N:";
-            for (int i = 0; i < (int) nodes.size(); ++i)
-            {
-                if (i > 0) out << ";";
-                const auto& n = nodes[(size_t) i];
-                out << n.sliceIndex << ","
-                    << juce::String (n.timelinePos, 5) << ","
-                    << juce::String (n.level, 4) << ","
-                    << juce::String (n.pitchSemis, 3) << ","
-                    << juce::String (n.sizeMs, 2) << ","
-                    << juce::String (n.densityHz, 2) << ","
-                    << juce::String (n.spray, 4) << ","
-                    << juce::String (n.spread, 4) << ","
-                    << juce::String (n.detail, 4) << ","
-                    << juce::String (n.noise, 4) << ","
-                    << juce::String (n.pan, 4);
-            }
-            return out;
-        }
-
-        void deserialiseState (const juce::String& text)
-        {
-            const int nPos = text.indexOf ("|N:");
-            if (! text.startsWith ("S:") || nPos < 0 || sampleData == nullptr)
-                return;
-
-            const auto sPart = text.substring (2, nPos);
-            const auto nPart = text.substring (nPos + 3);
-
-            juce::StringArray sTokens;
-            sTokens.addTokens (sPart, ",", "");
-            if (sTokens.size() >= 2)
-            {
-                const int count = juce::jlimit (2, kMaxSlices, sTokens.size());
-                desiredSliceCount = count;
-                slices = sliceSampleData (*sampleData, count);
-                for (int i = 0; i < count && i < (int) slices.size(); ++i)
-                {
-                    juce::StringArray bounds;
-                    bounds.addTokens (sTokens[i], ":", "");
-                    if (bounds.size() == 2)
-                    {
-                        float s0 = juce::jlimit (0.0f, 0.99f, bounds[0].getFloatValue());
-                        float s1 = juce::jlimit (s0 + 0.005f, 1.0f, bounds[1].getFloatValue());
-                        slices[(size_t) i].start01 = s0;
-                        slices[(size_t) i].end01   = s1;
-                    }
-                }
-            }
-
-            if (slices.empty())
-                return;
-
-            std::vector<KloudNode> parsed;
-            juce::StringArray nTokens;
-            nTokens.addTokens (nPart, ";", "");
-            for (const auto& tok : nTokens)
-            {
-                if (tok.isEmpty() || (int) parsed.size() >= kMaxTimelineNodes)
-                    continue;
-                juce::StringArray fields;
-                fields.addTokens (tok, ",", "");
-                if (fields.size() >= 11)
-                {
-                    KloudNode n;
-                    n.sliceIndex  = juce::jlimit (0, (int) slices.size() - 1, fields[0].getIntValue());
-                    n.timelinePos = juce::jlimit (0.0f, 1.0f, fields[1].getFloatValue());
-                    n.level       = juce::jlimit (0.0f, 1.5f, fields[2].getFloatValue());
-                    n.pitchSemis  = juce::jlimit (-24.0f, 24.0f, fields[3].getFloatValue());
-                    n.sizeMs      = juce::jlimit (15.0f, 600.0f, fields[4].getFloatValue());
-                    n.densityHz   = juce::jlimit (1.0f, 80.0f, fields[5].getFloatValue());
-                    n.spray       = juce::jlimit (0.0f, 1.0f, fields[6].getFloatValue());
-                    n.spread      = juce::jlimit (0.0f, 1.0f, fields[7].getFloatValue());
-                    n.detail      = juce::jlimit (0.0f, 1.0f, fields[8].getFloatValue());
-                    n.noise       = juce::jlimit (0.0f, 1.0f, fields[9].getFloatValue());
-                    n.pan         = juce::jlimit (-1.0f, 1.0f, fields[10].getFloatValue());
-                    n.colour      = slices[(size_t) n.sliceIndex].colour;
-                    n.name        = slices[(size_t) n.sliceIndex].name;
-                    parsed.push_back (std::move (n));
-                }
-            }
-
-            if (! parsed.empty())
-            {
-                nodes = std::move (parsed);
-                sortAndTrack (0);
-                rebake();
-            }
-        }
-
-        std::shared_ptr<const SamplerData> getSampleData() const { return sampleData; }
-        const std::vector<SliceRegion>& getSlices() const { return slices; }
-        const std::vector<KloudNode>& getNodes() const { return nodes; }
-        int getSliceCount() const { return (int) slices.size(); }
-        const juce::String& getSampleName() const { return sampleName; }
-        const juce::String& getSamplePath() const { return samplePath; }
-        std::shared_ptr<const KloudsSnapshot> getSnapshot() const { return snapshot; }
-        uint32_t getUiRevision() const { return uiRev.load (std::memory_order_relaxed); }
-
-        KloudsDisplayState display;
-
-    private:
-        void sortAndTrack (int trackIdx)
-        {
-            if (nodes.empty()) { selectedNode = -1; return; }
-            const float targetPos = nodes[(size_t) juce::jlimit (0, (int) nodes.size() - 1, trackIdx)].timelinePos;
-            const int targetSlice = nodes[(size_t) juce::jlimit (0, (int) nodes.size() - 1, trackIdx)].sliceIndex;
-
-            std::sort (nodes.begin(), nodes.end(), [] (const KloudNode& a, const KloudNode& b)
-            {
-                return a.timelinePos < b.timelinePos;
-            });
-
-            selectedNode = 0;
-            for (int i = 0; i < (int) nodes.size(); ++i)
-            {
-                if (std::abs (nodes[(size_t) i].timelinePos - targetPos) < 1.0e-5f
-                    && nodes[(size_t) i].sliceIndex == targetSlice)
-                {
-                    selectedNode = i;
-                    break;
-                }
-            }
-        }
-
-        void rebake()
-        {
-            auto next = std::make_shared<KloudsSnapshot>();
-            next->generation = ++snapshotSeq;
-            next->sampleData = sampleData;
-            next->nodes.reserve (nodes.size());
-
-            for (const auto& n : nodes)
-            {
-                if (slices.empty()) break;
-                const int si = juce::jlimit (0, (int) slices.size() - 1, n.sliceIndex);
-                const auto& sl = slices[(size_t) si];
-
-                BakedKloudNode bn;
-                bn.timelinePos = n.timelinePos;
-                bn.start01     = sl.start01;
-                bn.end01       = sl.end01;
-                bn.level       = n.level;
-                bn.pitchRatio  = std::exp2 (n.pitchSemis / 12.0f);
-                bn.sizeMs      = n.sizeMs;
-                bn.densityHz   = n.densityHz;
-                bn.spray       = n.spray;
-                bn.spread      = n.spread;
-                bn.detail      = n.detail;
-                bn.noise       = n.noise;
-
-                const float panAng = (std::clamp (n.pan, -1.0f, 1.0f) + 1.0f) * 0.78539816f;
-                bn.panL = std::cos (panAng) * 1.41421356f;
-                bn.panR = std::sin (panAng) * 1.41421356f;
-
-                next->nodes.push_back (bn);
-            }
-
-            snapshot = next;
-            uiRev.fetch_add (1, std::memory_order_relaxed);
-            if (onSnapshotReady)
-                onSnapshotReady (next);
-        }
-
-        std::shared_ptr<const SamplerData> sampleData;
-        std::vector<SliceRegion> slices;
-        std::vector<KloudNode> nodes;
-        int desiredSliceCount = 12;
-        int selectedNode = 0;
-        uint64_t dataGeneration = 0;
-        uint64_t snapshotSeq = 0;
-        juce::String sampleName;
-        juce::String samplePath;
-        std::shared_ptr<const KloudsSnapshot> snapshot;
-        std::atomic<uint32_t> uiRev { 1 };
-    };
-
-    // ========================================================================
-    //  KloudsOscillator: Motor DSP de Doble Banco Granular Estereo + Ruido Afinado
-    //  - Procesa estrictamente los 2 nodos adyacentes (idxA e idxB) con fundido de potencia constante.
-    //  - Cada nodo tiene su propio pool de 12 granos estereo dentro de [start01, end01].
-    //  - DETAIL esculpe los armonicos con un filtro resonante suave por nodo.
-    //  - NOISE disuelve el propio grano en aire/ruido afinado al pitch de la nota tocada.
-    // ========================================================================
-    class KloudsOscillator
+private:
+    struct NodeKnob
     {
-    public:
-        static constexpr int kCtrlInterval = 32;
-
-        KloudsOscillator() noexcept
-        {
-            tables = &KloudsTables::get();
-            rng = 0x9e3779b9u;
-        }
-
-        void prepare (double sampleRate)
-        {
-            sr = sampleRate > 0.0 ? sampleRate : 44100.0;
-            juce::dsp::ProcessSpec spec;
-            spec.sampleRate = sr;
-            spec.maximumBlockSize = 512;
-            spec.numChannels = 1;
-
-            for (int s = 0; s < 2; ++s)
-            {
-                detailFilterL[s].prepare (spec);
-                detailFilterR[s].prepare (spec);
-                detailFilterL[s].setType (juce::dsp::StateVariableTPTFilterType::lowpass);
-                detailFilterR[s].setType (juce::dsp::StateVariableTPTFilterType::lowpass);
-
-                tunedNoiseFilterL[s].prepare (spec);
-                tunedNoiseFilterR[s].prepare (spec);
-                tunedNoiseFilterL[s].setType (juce::dsp::StateVariableTPTFilterType::bandpass);
-                tunedNoiseFilterR[s].setType (juce::dsp::StateVariableTPTFilterType::bandpass);
-            }
-
-            smoothPos.reset (sr, 0.015);
-            reset (0.0f);
-        }
-
-        void reset (float startPhase01)
-        {
-            const uint32_t seedOff = (uint32_t) ((startPhase01 - std::floor (startPhase01)) * 65535.0f);
-            rng = (0x9e3779b9u ^ (seedOff + 1u)) | 1u;
-
-            for (int s = 0; s < 2; ++s)
-            {
-                banks[s].killAll();
-                banks[s].nodeIdx = -1;
-                banks[s].gridCounter = 0.0;
-                detailFilterL[s].reset();
-                detailFilterR[s].reset();
-                tunedNoiseFilterL[s].reset();
-                tunedNoiseFilterR[s].reset();
-                cachedDetail[s] = -1.0f;
-                cachedPitchHz[s] = -1.0f;
-            }
-            lastSnapGen = 0;
-            ctrlCounter = 0;
-            hasInit = false;
-        }
-
-        void processStereoSample (const KloudsSnapshot* snap, float pos01, double baseDt,
-                                  float& outL, float& outR) noexcept
-        {
-            outL = 0.0f;
-            outR = 0.0f;
-
-            if (snap == nullptr || snap->nodes.empty() || snap->sampleData == nullptr || baseDt <= 0.0)
-                return;
-
-            const auto& sd = *snap->sampleData;
-            if (sd.numSamples < 16 || sd.ch0.empty())
-                return;
-
-            if (snap->generation != lastSnapGen)
-            {
-                lastSnapGen = snap->generation;
-                hasInit = false;
-                for (int s = 0; s < 2; ++s)
-                {
-                    banks[s].killAll();
-                    banks[s].nodeIdx = -1;
-                    banks[s].gridCounter = 0.0;
-                }
-            }
-
-            smoothPos.setTargetValue (std::clamp (pos01, 0.0f, 1.0f));
-            const float curPos = smoothPos.getNextValue();
-
-            if (! hasInit || --ctrlCounter <= 0)
-            {
-                updateControl (snap, curPos, baseDt);
-                ctrlCounter = kCtrlInterval;
-            }
-
-            const float* c0 = sd.ch0.data();
-            const float* c1 = (sd.numChannels > 1 && (int) sd.ch1.size() >= sd.numSamples) ? sd.ch1.data() : nullptr;
-            const int nSamples = sd.numSamples;
-            const double srcRate = sd.sampleRate > 0.0 ? sd.sampleRate : 44100.0;
-
-            float accL = 0.0f, accR = 0.0f;
-
-            for (int s = 0; s < 2; ++s)
-            {
-                GrainBank& bank = banks[s];
-                if (bank.nodeIdx < 0 || bank.nodeIdx >= (int) snap->nodes.size() || bank.weight <= 1.0e-4f)
-                    continue;
-
-                const BakedKloudNode& bn = snap->nodes[(size_t) bank.nodeIdx];
-
-                bank.gridCounter -= 1.0;
-                if (bank.gridCounter <= 0.0)
-                {
-                    spawnGrainInSlice (bank, bn, nSamples, srcRate, baseDt);
-                    bank.gridCounter += bank.spawnInterval;
-                    if (bank.gridCounter < 1.0)
-                        bank.gridCounter = 1.0;
-                }
-
-                float bL = 0.0f, bR = 0.0f;
-                const double minSamp = (double) bn.start01 * (double) (nSamples - 1);
-                const double maxSamp = std::max (minSamp + 2.0, (double) bn.end01 * (double) (nSamples - 1) - 1.0e-3);
-
-                const float noiseAmt = std::clamp (bn.noise, 0.0f, 1.0f);
-                const double jitterSpan = (double) (noiseAmt * noiseAmt) * 18.0;
-
-                for (int g = 0; g < kGrainsPerNode; ++g)
-                {
-                    MicroGrain& gr = bank.grains[(size_t) g];
-                    if (! gr.active)
-                        continue;
-
-                    double readPos = gr.pos;
-                    if (jitterSpan > 0.001)
-                        readPos = std::clamp (readPos + (double) (rand01() * 2.0f - 1.0f) * jitterSpan, minSamp, maxSamp);
-
-                    const int i0 = std::clamp ((int) readPos, 0, nSamples - 2);
-                    const float fr = (float) (readPos - (double) i0);
-                    const int i1 = i0 + 1;
-
-                    const float aL = c0[i0];
-                    const float sL = aL + (c0[i1] - aL) * fr;
-                    float sR = sL;
-                    if (c1 != nullptr)
-                    {
-                        const float aR = c1[i0];
-                        sR = aR + (c1[i1] - aR) * fr;
-                    }
-
-                    const float wp = gr.phase * (float) kWindowSize;
-                    const int wi = std::clamp ((int) wp, 0, kWindowSize - 1);
-                    const float win = tables->winHann[wi] + (tables->winHann[wi + 1] - tables->winHann[wi]) * (wp - (float) wi);
-
-                    bL += sL * win * gr.gl;
-                    bR += sR * win * gr.gr;
-
-                    gr.pos += gr.inc;
-                    if (gr.pos >= maxSamp)
-                    {
-                        gr.pos = std::max (minSamp, 2.0 * maxSamp - gr.pos);
-                        gr.inc = -gr.inc;
-                    }
-                    else if (gr.pos <= minSamp)
-                    {
-                        gr.pos = std::min (maxSamp, 2.0 * minSamp - gr.pos);
-                        gr.inc = -gr.inc;
-                    }
-
-                    gr.phase += gr.phaseInc;
-                    if (gr.phase >= 1.0f)
-                    {
-                        gr.active = false;
-                        --bank.activeCount;
-                    }
-                }
-
-                bL *= bank.normGain;
-                bR *= bank.normGain;
-
-                if (bn.detail < 0.995f)
-                {
-                    bL = detailFilterL[s].processSample (0, bL);
-                    bR = detailFilterR[s].processSample (0, bR);
-                }
-
-                if (noiseAmt > 0.005f)
-                {
-                    const float excitL = bL * (0.45f + 0.55f * (rand01() * 2.0f - 1.0f))
-                                       + (rand01() * 2.0f - 1.0f) * 0.14f * std::abs (bL);
-                    const float excitR = bR * (0.45f + 0.55f * (rand01() * 2.0f - 1.0f))
-                                       + (rand01() * 2.0f - 1.0f) * 0.14f * std::abs (bR);
-
-                    const float resL = tunedNoiseFilterL[s].processSample (0, excitL) * 2.8f;
-                    const float resR = tunedNoiseFilterR[s].processSample (0, excitR) * 2.8f;
-
-                    const float dryW = std::cos (noiseAmt * 1.5707963f);
-                    const float wetW = std::sin (noiseAmt * 1.5707963f);
-                    bL = bL * dryW + resL * wetW;
-                    bR = bR * dryW + resR * wetW;
-                }
-
-                const float nodeGain = bank.weight * bn.level;
-                accL += bL * nodeGain * bn.panL;
-                accR += bR * nodeGain * bn.panR;
-            }
-
-            outL = accL;
-            outR = accR;
-        }
-    private:
-        struct MicroGrain
-        {
-            bool   active = false;
-            double pos = 0.0;
-            double inc = 1.0;
-            float  phase = 0.0f;
-            float  phaseInc = 0.0f;
-            float  gl = 1.0f;
-            float  gr = 1.0f;
-        };
-
-        struct GrainBank
-        {
-            int nodeIdx = -1;
-            float weight = 0.0f;
-            float normGain = 1.0f;
-            double spawnInterval = 2000.0;
-            double gridCounter = 0.0;
-            int activeCount = 0;
-            std::array<MicroGrain, kGrainsPerNode> grains {};
-
-            void killAll() noexcept
-            {
-                for (auto& g : grains)
-                    g.active = false;
-                activeCount = 0;
-            }
-        };
-
-        float rand01() noexcept
-        {
-            rng ^= rng << 13;
-            rng ^= rng >> 17;
-            rng ^= rng << 5;
-            return (float) (rng >> 8) * (1.0f / 16777216.0f);
-        }
-
-        void spawnGrainInSlice (GrainBank& bank, const BakedKloudNode& bn,
-                                int nSamples, double srcRate, double baseDt) noexcept
-        {
-            if (bank.activeCount >= kGrainsPerNode)
-                return;
-
-            int slot = -1;
-            for (int i = 0; i < kGrainsPerNode; ++i)
-            {
-                if (! bank.grains[(size_t) i].active)
-                {
-                    slot = i;
-                    break;
-                }
-            }
-            if (slot < 0)
-                return;
-
-            MicroGrain& gr = bank.grains[(size_t) slot];
-
-            const double minSamp = (double) bn.start01 * (double) (nSamples - 1);
-            const double maxSamp = std::max (minSamp + 2.0, (double) bn.end01 * (double) (nSamples - 1) - 1.0e-3);
-            const double span = maxSamp - minSamp;
-
-            const double center = minSamp + span * 0.25;
-            const double offset = (double) rand01() * span * std::clamp ((double) bn.spray, 0.05, 1.0);
-            gr.pos = std::clamp (center + offset, minSamp, maxSamp);
-
-            const double noteRatio = (baseDt * sr) / (double) kC4Hz;
-            const double totalRatio = std::clamp (noteRatio * (double) bn.pitchRatio, 0.0625, 16.0);
-            gr.inc = totalRatio * (srcRate / sr);
-
-            const double sizeSamples = std::max (32.0, (double) bn.sizeMs * 0.001 * sr);
-            gr.phase = 0.0f;
-            gr.phaseInc = (float) (1.0 / sizeSamples);
-
-            const float pan = (rand01() * 2.0f - 1.0f) * std::clamp (bn.spread, 0.0f, 1.0f);
-            const int pi = std::clamp ((int) ((pan * 0.5f + 0.5f) * (float) (kPanSteps - 1) + 0.5f), 0, kPanSteps - 1);
-            gr.gl = tables->panL[pi];
-            gr.gr = tables->panR[pi];
-
-            gr.active = true;
-            ++bank.activeCount;
-        }
-
-        void updateControl (const KloudsSnapshot* snap, float pos01, double baseDt) noexcept
-        {
-            const auto& nodes = snap->nodes;
-            const int count = (int) nodes.size();
-
-            int idxA = 0, idxB = 0;
-            float t = 0.0f;
-
-            if (count == 1 || pos01 <= nodes[0].timelinePos)
-            {
-                idxA = idxB = 0;
-                t = 0.0f;
-            }
-            else if (pos01 >= nodes[(size_t) (count - 1)].timelinePos)
-            {
-                idxA = idxB = count - 1;
-                t = 0.0f;
-            }
-            else
-            {
-                for (int i = 0; i < count - 1; ++i)
-                {
-                    if (pos01 >= nodes[(size_t) i].timelinePos && pos01 <= nodes[(size_t) (i + 1)].timelinePos)
-                    {
-                        idxA = i;
-                        idxB = i + 1;
-                        const float span = std::max (1.0e-5f, nodes[(size_t) idxB].timelinePos - nodes[(size_t) idxA].timelinePos);
-                        t = std::clamp ((pos01 - nodes[(size_t) idxA].timelinePos) / span, 0.0f, 1.0f);
-                        break;
-                    }
-                }
-            }
-
-            const int targetIdx[2] = { idxA, (idxB != idxA) ? idxB : -1 };
-            const float targetW[2] = { (idxA == idxB) ? 1.0f : std::cos (t * 1.5707963f),
-                                       (idxA == idxB) ? 0.0f : std::sin (t * 1.5707963f) };
-
-            for (int s = 0; s < 2; ++s)
-            {
-                GrainBank& bank = banks[s];
-                if (bank.nodeIdx != targetIdx[s])
-                {
-                    bank.nodeIdx = targetIdx[s];
-                    bank.killAll();
-                    bank.gridCounter = 0.0;
-                    cachedDetail[s] = -1.0f;
-                    cachedPitchHz[s] = -1.0f;
-                }
-
-                bank.weight = targetW[s];
-                if (bank.nodeIdx < 0 || bank.nodeIdx >= count)
-                    continue;
-
-                const BakedKloudNode& bn = nodes[(size_t) bank.nodeIdx];
-                const double dens = std::clamp ((double) bn.densityHz, 1.0, 80.0);
-                bank.spawnInterval = sr / dens;
-
-                const double overlap = std::min ((double) kGrainsPerNode, dens * (double) bn.sizeMs * 0.001);
-                bank.normGain = (float) (1.35 / std::sqrt (std::max (1.0, overlap)));
-
-                if (std::abs (bn.detail - cachedDetail[s]) > 0.005f)
-                {
-                    cachedDetail[s] = bn.detail;
-                    const float cutoff = 180.0f * std::pow (18000.0f / 180.0f, std::clamp (bn.detail, 0.0f, 1.0f));
-                    detailFilterL[s].setCutoffFrequency (cutoff);
-                    detailFilterR[s].setCutoffFrequency (cutoff);
-                    detailFilterL[s].setResonance (0.75f);
-                    detailFilterR[s].setResonance (0.75f);
-                }
-
-                const float targetHz = std::clamp ((float) (baseDt * sr) * bn.pitchRatio, 40.0f, (float) (sr * 0.42));
-                if (std::abs (targetHz - cachedPitchHz[s]) > 1.0f)
-                {
-                    cachedPitchHz[s] = targetHz;
-                    tunedNoiseFilterL[s].setCutoffFrequency (targetHz);
-                    tunedNoiseFilterR[s].setCutoffFrequency (targetHz);
-                    tunedNoiseFilterL[s].setResonance (6.5f);
-                    tunedNoiseFilterR[s].setResonance (6.5f);
-                }
-            }
-
-            hasInit = true;
-        }
-
-        const KloudsTables* tables = nullptr;
-        double sr = 44100.0;
-        uint64_t lastSnapGen = 0;
-        int ctrlCounter = 0;
-        bool hasInit = false;
-        uint32_t rng = 1u;
-
-        juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothPos;
-        std::array<GrainBank, 2> banks {};
-
-        std::array<juce::dsp::StateVariableTPTFilter<float>, 2> detailFilterL {};
-        std::array<juce::dsp::StateVariableTPTFilter<float>, 2> detailFilterR {};
-        std::array<juce::dsp::StateVariableTPTFilter<float>, 2> tunedNoiseFilterL {};
-        std::array<juce::dsp::StateVariableTPTFilter<float>, 2> tunedNoiseFilterR {};
-        std::array<float, 2> cachedDetail { -1.0f, -1.0f };
-        std::array<float, 2> cachedPitchHz { -1.0f, -1.0f };
+        juce::Slider slider;
+        juce::Label label;
     };
-}
+
+    klouds::KloudsStore* activeStore() const
+    {
+        return getStore ? getStore (getLayer()) : nullptr;
+    }
+
+    void saveSelectedGrainPreset()
+    {
+        auto* s = activeStore();
+        if (s == nullptr)
+            return;
+
+        const int idx = s->getSelectedNodeIndex();
+        const auto* node = s->getSelectedNode();
+        if (idx < 0 || node == nullptr)
+            return;
+
+        const auto folder = klouds::getDefaultGrainsFolder();
+        const auto baseName = juce::File::createLegalFileName (
+            (s->getSampleName().isNotEmpty() ? s->getSampleName() + "_" : "")
+            + (node->name.isNotEmpty() ? node->name : "Grain"));
+
+        grainChooser = std::make_unique<juce::FileChooser> (
+            "Save KLOUDS Grain (.kldgrain)",
+            folder.getNonexistentChildFile (baseName, ".kldgrain", false),
+            "*.kldgrain");
+
+        grainChooser->launchAsync (juce::FileBrowserComponent::saveMode
+                                   | juce::FileBrowserComponent::canSelectFiles
+                                   | juce::FileBrowserComponent::warnAboutOverwriting,
+                                   [this, idx] (const juce::FileChooser& fc)
+                                   {
+                                       auto file = fc.getResult();
+                                       if (file == juce::File())
+                                           return;
+                                       if (! file.hasFileExtension (".kldgrain"))
+                                           file = file.withFileExtension (".kldgrain");
+
+                                       if (auto* st = activeStore())
+                                       {
+                                           if (st->saveNodeToGrainFile (idx, file))
+                                           {
+                                               grainInfoLabel.setText ("SAVED GRAIN: " + file.getFileName() + "  ->  " + file.getParentDirectory().getFullPathName(),
+                                                                       juce::dontSendNotification);
+                                           }
+                                       }
+                                   });
+    }
+
+    void changeSliceCount (int delta)
+    {
+        if (auto* s = activeStore())
+        {
+            const int next = juce::jlimit (2, klouds::kMaxSlices, s->getSliceCount() + delta);
+            s->reslice (next);
+            syncNodeKnobsFromStore();
+            if (onNodeEditedFromBig)
+                onNodeEditedFromBig();
+        }
+    }
+
+    void pushNodeKnobsToStore()
+    {
+        if (updatingFromStore)
+            return;
+        if (auto* s = activeStore())
+        {
+            s->updateSelectedNode (static_cast<float> (kLevel.slider.getValue()),
+                                   static_cast<float> (kPitch.slider.getValue()),
+                                   static_cast<float> (kSize.slider.getValue()),
+                                   static_cast<float> (kDensity.slider.getValue()),
+                                   static_cast<float> (kSpray.slider.getValue()),
+                                   static_cast<float> (kSpread.slider.getValue()),
+                                   static_cast<float> (kDetail.slider.getValue()),
+                                   static_cast<float> (kNoise.slider.getValue()),
+                                   static_cast<float> (kPan.slider.getValue()));
+            if (onNodeEditedFromBig)
+                onNodeEditedFromBig();
+        }
+    }
+
+    juce::AudioProcessorValueTreeState& apvts;
+    std::function<int()> getLayer;
+    std::function<klouds::KloudsStore* (int)> getStore;
+    std::function<void()> onLoadFile;
+    std::function<void()> onClose;
+    std::function<void (const juce::File&)> dropAudioFn;
+
+    KloudsDisplay display;
+    FlatPillButton loadBtn, saveGrainBtn, grainsDirBtn, sliceMinusBtn, slicePlusBtn, autoBtn, delBtn, closeBtn;
+    NodeKnob kPos, kPitch, kSize, kDensity, kSpray, kSpread, kDetail, kNoise, kPan, kLevel;
+    juce::Label grainInfoLabel;
+
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> posA;
+    std::unique_ptr<juce::FileChooser> grainChooser;
+    juce::String boundPrefix;
+    bool updatingFromStore = false;
+};
+// === FIN PARTE 2 DE 2 ===
+
+
 
 
