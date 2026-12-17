@@ -204,6 +204,18 @@ namespace klouds
             reslice (12);
         }
 
+        void clearAll()
+        {
+            ++dataGeneration;
+            sampleData.reset();
+            sampleName.clear();
+            samplePath.clear();
+            slices.clear();
+            nodes.clear();
+            selectedNode = -1;
+            rebake();
+        }
+
         void setMasterGain (float newGain)
         {
             const float clamped = juce::jlimit (0.0f, 4.0f, newGain);
@@ -253,7 +265,7 @@ namespace klouds
         void autoPopulateAllSlices()
         {
             nodes.clear();
-            if (slices.empty()) { rebake(); return; }
+            if (slices.empty()) { selectedNode = -1; rebake(); return; }
 
             const int n = std::min (kMaxTimelineNodes, (int) slices.size());
             for (int i = 0; i < n; ++i)
@@ -306,9 +318,9 @@ namespace klouds
 
         void removeNode (int idx)
         {
-            if (idx < 0 || idx >= (int) nodes.size() || nodes.size() <= 1) return;
+            if (idx < 0 || idx >= (int) nodes.size()) return;
             nodes.erase (nodes.begin() + idx);
-            selectedNode = juce::jlimit (0, (int) nodes.size() - 1, selectedNode);
+            selectedNode = nodes.empty() ? -1 : juce::jlimit (0, (int) nodes.size() - 1, selectedNode);
             rebake();
         }
 
@@ -498,7 +510,6 @@ namespace klouds
 
         void deserialiseState (const juce::String& text)
         {
-            if (sampleData == nullptr) return;
             juce::String body = text;
             if (body.startsWith ("G:"))
             {
@@ -515,27 +526,34 @@ namespace klouds
 
             const auto sPart = body.substring (2, nPos);
             const auto nPart = body.substring (nPos + 3);
-            juce::StringArray sTokens;
-            sTokens.addTokens (sPart, ",", "");
-            if (sTokens.size() >= 2)
+            if (sPart.isEmpty() && nPart.isEmpty())
             {
-                const int count = juce::jlimit (2, kMaxSlices, sTokens.size());
-                desiredSliceCount = count;
-                slices = sliceSampleData (*sampleData, count);
-                for (int i = 0; i < count && i < (int) slices.size(); ++i)
+                clearAll();
+                return;
+            }
+            if (sampleData != nullptr)
+            {
+                juce::StringArray sTokens;
+                sTokens.addTokens (sPart, ",", "");
+                if (sTokens.size() >= 2)
                 {
-                    juce::StringArray bounds;
-                    bounds.addTokens (sTokens[i], ":", "");
-                    if (bounds.size() == 2)
+                    const int count = juce::jlimit (2, kMaxSlices, sTokens.size());
+                    desiredSliceCount = count;
+                    slices = sliceSampleData (*sampleData, count);
+                    for (int i = 0; i < count && i < (int) slices.size(); ++i)
                     {
-                        float s0 = juce::jlimit (0.0f, 0.99f, bounds[0].getFloatValue());
-                        float s1 = juce::jlimit (s0 + 0.005f, 1.0f, bounds[1].getFloatValue());
-                        slices[(size_t) i].start01 = s0;
-                        slices[(size_t) i].end01   = s1;
+                        juce::StringArray bounds;
+                        bounds.addTokens (sTokens[i], ":", "");
+                        if (bounds.size() == 2)
+                        {
+                            float s0 = juce::jlimit (0.0f, 0.99f, bounds[0].getFloatValue());
+                            float s1 = juce::jlimit (s0 + 0.005f, 1.0f, bounds[1].getFloatValue());
+                            slices[(size_t) i].start01 = s0;
+                            slices[(size_t) i].end01   = s1;
+                        }
                     }
                 }
             }
-            if (slices.empty()) return;
 
             std::vector<KloudNode> parsed;
             juce::StringArray nTokens;
@@ -583,17 +601,25 @@ namespace klouds
                         continue;
                     }
 
-                    KloudNode n;
-                    n.sliceIndex  = juce::jlimit (0, (int) slices.size() - 1, rawSliceIdx);
-                    n.timelinePos = pos; n.level = lvl; n.pitchSemis = pitch; n.sizeMs = sz;
-                    n.densityHz = dens; n.spray = spray; n.spread = spread; n.detail = detail;
-                    n.noise = noise; n.pan = pan; n.decayMs = decay;
-                    n.colour = slices[(size_t) n.sliceIndex].colour;
-                    n.name   = slices[(size_t) n.sliceIndex].name;
-                    parsed.push_back (std::move (n));
+                    if (! slices.empty() && rawSliceIdx >= 0)
+                    {
+                        KloudNode n;
+                        n.sliceIndex  = juce::jlimit (0, (int) slices.size() - 1, rawSliceIdx);
+                        n.timelinePos = pos; n.level = lvl; n.pitchSemis = pitch; n.sizeMs = sz;
+                        n.densityHz = dens; n.spray = spray; n.spread = spread; n.detail = detail;
+                        n.noise = noise; n.pan = pan; n.decayMs = decay;
+                        n.colour = slices[(size_t) n.sliceIndex].colour;
+                        n.name   = slices[(size_t) n.sliceIndex].name;
+                        parsed.push_back (std::move (n));
+                    }
                 }
             }
-            if (! parsed.empty()) { nodes = std::move (parsed); sortAndTrack (0); rebake(); }
+            nodes = std::move (parsed);
+            if (! nodes.empty())
+                sortAndTrack (0);
+            else
+                selectedNode = -1;
+            rebake();
         }
         std::shared_ptr<const SamplerData> getSampleData() const { return sampleData; }
         const std::vector<SliceRegion>& getSlices() const { return slices; }
@@ -650,7 +676,7 @@ namespace klouds
                 }
                 else
                 {
-                    if (slices.empty()) break;
+                    if (slices.empty()) continue;
                     const int si = juce::jlimit (0, (int) slices.size() - 1, n.sliceIndex);
                     bn.start01 = slices[(size_t) si].start01;
                     bn.end01   = slices[(size_t) si].end01;
@@ -822,9 +848,8 @@ namespace klouds
                 else
                 {
                     const float relU = std::clamp ((gr.phase - gr.decayStart) / std::max (1.0e-5f, 1.0f - gr.decayStart), 0.0f, 1.0f);
-                    const float wp = (0.5f + relU * 0.5f) * (float) kWindowSize;
-                    const int wi = std::clamp ((int) wp, 0, kWindowSize - 1);
-                    env = tables->winHann[wi] + (tables->winHann[wi + 1] - tables->winHann[wi]) * (wp - (float) wi);
+                    const float rem = 1.0f - relU;
+                    env = rem * rem * std::pow (rem, gr.decayCurve);
                 }
 
                 accL += sL * env * gr.gl;
@@ -901,6 +926,7 @@ namespace klouds
             float phaseInc = 0.0f;
             float attackEnd = 0.25f;
             float decayStart = 0.50f;
+            float decayCurve = 0.6f;
             float gl = 1.0f;
             float gr = 1.0f;
             float noiseAmt = 0.0f;
@@ -948,21 +974,26 @@ namespace klouds
             const double totalRatio = std::clamp (noteRatio * (double) bn.pitchRatio, 0.0625, 16.0);
             gr.inc = totalRatio * (srcRate / sr);
 
-            const double bodyMs  = std::clamp ((double) bn.sizeMs, 15.0, 600.0);
-            const double decayMs = std::clamp ((double) bn.decayMs, 10.0, 3000.0);
-            const double attackMs = std::min (bodyMs * 0.45, 35.0);
-            const double totalMs = std::max (20.0, bodyMs * 0.5 + decayMs);
+            const double bodyMs   = std::clamp ((double) bn.sizeMs, 15.0, 600.0);
+            const double decayMs  = std::clamp ((double) bn.decayMs, 10.0, 3000.0);
+            const double adsrScale = std::clamp (decayMs / 140.0, 0.12, 1.0);
+            const double effBodyMs = bodyMs * adsrScale;
+            const double attackMs  = std::clamp (std::min (effBodyMs * 0.25, decayMs * 0.25), 2.0, 28.0);
+            const double sustainMs = effBodyMs * 0.25;
+            const double totalMs   = std::max (12.0, attackMs + sustainMs + decayMs);
 
-            const double totalSamples = std::max (64.0, totalMs * 0.001 * sr);
+            const double totalSamples = std::max (48.0, totalMs * 0.001 * sr);
             gr.phase = 0.0f;
             gr.phaseInc = (float) (1.0 / totalSamples);
-            gr.attackEnd  = (float) std::clamp (attackMs / totalMs, 0.02, 0.45);
-            gr.decayStart = (float) std::clamp ((totalMs - decayMs) / totalMs, (double) gr.attackEnd, 0.95);
+            gr.attackEnd  = (float) std::clamp (attackMs / totalMs, 0.01, 0.35);
+            gr.decayStart = (float) std::clamp ((attackMs + sustainMs) / totalMs, (double) gr.attackEnd, 0.65);
+            gr.decayCurve = (decayMs < 160.0) ? 1.4f : 0.4f;
 
             const float spreadPan = (rand01() * 2.0f - 1.0f) * std::clamp (bn.spread, 0.0f, 1.0f);
             const int pi = std::clamp ((int) ((spreadPan * 0.5f + 0.5f) * (float) (kPanSteps - 1) + 0.5f), 0, kPanSteps - 1);
 
-            const float gain = bn.level * currentNormGain;
+            const float envGainComp = (decayMs < 90.0) ? (float) std::clamp (decayMs / 90.0, 0.25, 1.0) : 1.0f;
+            const float gain = bn.level * currentNormGain * envGainComp;
             gr.gl = tables->panL[pi] * bn.panL * gain;
             gr.gr = tables->panR[pi] * bn.panR * gain;
             gr.noiseAmt = std::clamp (bn.noise, 0.0f, 1.0f);
@@ -1013,7 +1044,7 @@ namespace klouds
 
             const double avgBody  = (double) (bA.sizeMs * (1.0f - weightB) + bB.sizeMs * weightB);
             const double avgDecay = (double) (bA.decayMs * (1.0f - weightB) + bB.decayMs * weightB);
-            const double effectiveDurSec = (avgBody * 0.5 + avgDecay) * 0.001;
+            const double effectiveDurSec = (avgBody * 0.25 + avgDecay) * 0.001;
             const double overlap = std::min ((double) kMaxPoolGrains, std::max (1.0, dens * effectiveDurSec));
             const float mGain = std::clamp (snap->masterGain, 0.0f, 4.0f);
             currentNormGain = (float) (2.1 / std::sqrt (overlap)) * mGain;
@@ -1059,3 +1090,5 @@ namespace klouds
         juce::dsp::StateVariableTPTFilter<float> tunedNoiseFilterL, tunedNoiseFilterR;
     };
 }
+
+
