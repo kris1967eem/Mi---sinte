@@ -34,6 +34,7 @@ public:
 
         const juce::Colour accent (0xff38bdf8);
         const juce::Colour warm   (0xfff59e0b);
+        const juce::Colour danger (0xfff43f5e);
         const juce::Colour dark   (0xff07131d);
 
         auto setupBtn = [&] (FlatPillButton& b, const juce::String& text, juce::Colour col, std::function<void()> fn)
@@ -44,14 +45,15 @@ public:
             addAndMakeVisible (b);
         };
 
-        setupBtn (loadBtn,      "LOAD SAMPLE", accent, [this] { if (onLoadFile) onLoadFile(); });
-        setupBtn (saveGrainBtn, "SAVE GRAIN",  warm,   [this] { saveSelectedGrainPreset(); });
-        setupBtn (grainsDirBtn, "GRAINS DIR",  warm,   [this] { klouds::getDefaultGrainsFolder().revealToUser(); });
-        setupBtn (sliceMinusBtn,"SLICES -",    accent, [this] { changeSliceCount (-2); });
-        setupBtn (slicePlusBtn, "SLICES +",    accent, [this] { changeSliceCount (+2); });
-        setupBtn (autoBtn,      "AUTO FILL",   accent, [this] { if (auto* s = activeStore()) { s->autoPopulateAllSlices(); syncNodeKnobsFromStore(); } });
-        setupBtn (delBtn,       "DEL GRAIN",   accent, [this] { if (auto* s = activeStore()) { s->removeNode (s->getSelectedNodeIndex()); syncNodeKnobsFromStore(); } });
-        setupBtn (closeBtn,     "CLOSE",       accent, [this] { if (onClose) onClose(); });
+        setupBtn (loadBtn,      "LOAD",       accent, [this] { if (onLoadFile) onLoadFile(); });
+        setupBtn (saveGrainBtn, "SAVE GRAIN", warm,   [this] { saveSelectedGrainPreset(); });
+        setupBtn (grainsDirBtn, "GRAINS DIR", warm,   [this] { klouds::getDefaultGrainsFolder().revealToUser(); });
+        setupBtn (sliceMinusBtn,"SL -",       accent, [this] { changeSliceCount (-2); });
+        setupBtn (slicePlusBtn, "SL +",       accent, [this] { changeSliceCount (+2); });
+        setupBtn (autoBtn,      "AUTO",       accent, [this] { if (auto* s = activeStore()) { s->autoPopulateAllSlices(); syncNodeKnobsFromStore(); } });
+        setupBtn (delBtn,       "DEL",        accent, [this] { if (auto* s = activeStore()) { s->removeNode (s->getSelectedNodeIndex()); syncNodeKnobsFromStore(); } });
+        setupBtn (resetBtn,     "RESET",      danger, [this] { if (auto* s = activeStore()) { s->clearAll(); syncNodeKnobsFromStore(); if (onNodeEditedFromBig) onNodeEditedFromBig(); } });
+        setupBtn (closeBtn,     "CLOSE",      accent, [this] { if (onClose) onClose(); });
 
         auto setupNodeKnob = [&] (NodeKnob& k, const juce::String& name, double minV, double maxV, double defV,
                                   double step, bool bipolar, juce::Colour col,
@@ -232,7 +234,8 @@ public:
         else
         {
             updatingFromStore = false;
-            grainInfoLabel.setText ("NO GRAIN SELECTED", juce::dontSendNotification);
+            grainInfoLabel.setText ("EMPTY  -  LOAD AUDIO SAMPLE OR .KLDGRAIN", juce::dontSendNotification);
+            grainInfoLabel.setColour (juce::Label::textColourId, juce::Colour (0xff38bdf8));
         }
     }
 
@@ -242,7 +245,7 @@ public:
         g.setColour (juce::Colour (0xff38bdf8));
         g.setFont (juce::Font (juce::FontOptions (14.5f, juce::Font::bold)));
         g.drawText ("KLOUDS SLICER - LAYER " + juce::String (getLayer() == 0 ? "A" : "B"),
-                    16, 10, 240, 22, juce::Justification::left);
+                    16, 10, 220, 22, juce::Justification::left);
 
         g.setColour (juce::Colours::white.withAlpha (0.45f));
         g.setFont (juce::Font (juce::FontOptions (10.5f)));
@@ -254,16 +257,17 @@ public:
     {
         auto r = getLocalBounds().reduced (14, 10);
         auto top = r.removeFromTop (24);
-        top.removeFromLeft (242);
+        top.removeFromLeft (222);
 
-        closeBtn.setBounds      (top.removeFromRight (58));  top.removeFromRight (5);
-        delBtn.setBounds        (top.removeFromRight (76));  top.removeFromRight (5);
-        autoBtn.setBounds       (top.removeFromRight (74));  top.removeFromRight (5);
-        slicePlusBtn.setBounds  (top.removeFromRight (66));  top.removeFromRight (4);
-        sliceMinusBtn.setBounds (top.removeFromRight (66));  top.removeFromRight (5);
-        grainsDirBtn.setBounds  (top.removeFromRight (80));  top.removeFromRight (5);
-        saveGrainBtn.setBounds  (top.removeFromRight (82));  top.removeFromRight (5);
-        loadBtn.setBounds       (top.removeFromRight (92));
+        closeBtn.setBounds      (top.removeFromRight (56));  top.removeFromRight (4);
+        resetBtn.setBounds      (top.removeFromRight (56));  top.removeFromRight (4);
+        delBtn.setBounds        (top.removeFromRight (46));  top.removeFromRight (4);
+        autoBtn.setBounds       (top.removeFromRight (52));  top.removeFromRight (4);
+        slicePlusBtn.setBounds  (top.removeFromRight (46));  top.removeFromRight (3);
+        sliceMinusBtn.setBounds (top.removeFromRight (46));  top.removeFromRight (4);
+        grainsDirBtn.setBounds  (top.removeFromRight (78));  top.removeFromRight (4);
+        saveGrainBtn.setBounds  (top.removeFromRight (80));  top.removeFromRight (4);
+        loadBtn.setBounds       (top.removeFromRight (54));
 
         r.removeFromBottom (18);
         auto knobsRow = r.removeFromBottom (104);
@@ -372,7 +376,7 @@ private:
     std::function<void (const juce::File&)> dropAudioFn;
 
     KloudsDisplay display;
-    FlatPillButton loadBtn, saveGrainBtn, grainsDirBtn, sliceMinusBtn, slicePlusBtn, autoBtn, delBtn, closeBtn;
+    FlatPillButton loadBtn, saveGrainBtn, grainsDirBtn, sliceMinusBtn, slicePlusBtn, autoBtn, delBtn, resetBtn, closeBtn;
     NodeKnob kPos, kPitch, kSize, kDensity, kSpray, kSpread, kDetail, kNoise, kPan, kLevel, kGain;
     juce::Label grainInfoLabel;
 
@@ -381,4 +385,5 @@ private:
     juce::String boundPrefix;
     bool updatingFromStore = false;
 };
+
 
