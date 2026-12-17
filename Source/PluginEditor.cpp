@@ -956,8 +956,9 @@ void MiSinteEditor::closeKloudsEditor()
 void MiSinteEditor::chooseKloudsFile()
 {
     chooser = std::make_unique<juce::FileChooser> (
-        "Choose an audio sample for KLOUDS",
-        juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.mp3");
+        "Choose an audio sample or .kldgrain for KLOUDS",
+        klouds::getDefaultGrainsFolder(),
+        "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.kldgrain");
 
     juce::Component::SafePointer<MiSinteEditor> safe (this);
     const int layer = activeLayer;
@@ -970,7 +971,24 @@ void MiSinteEditor::chooseKloudsFile()
             return;
 
         const auto file = fc.getResult();
-        if (file.existsAsFile() && safe->proc.loadKloudsFile (layer, file))
+        if (! file.existsAsFile())
+            return;
+
+        bool loaded = false;
+        if (file.getFileExtension().equalsIgnoreCase (".kldgrain"))
+        {
+            auto& store = safe->proc.getKloudsStore (layer);
+            const float pos01 = store.getNodes().empty()
+                ? 0.5f
+                : juce::jlimit (0.0f, 1.0f, (float) store.getNodes().size() * 0.12f);
+            loaded = (store.loadGrainFileAtPos (file, pos01) >= 0);
+        }
+        else
+        {
+            loaded = safe->proc.loadKloudsFile (layer, file);
+        }
+
+        if (loaded)
         {
             safe->activeLayer = layer;
             safe->activeOscTab = diffrakt::OscKLD;
@@ -2651,4 +2669,3 @@ void MiSinteEditor::resized()
 
     updateOscVisibility();
 }
-
