@@ -14,6 +14,7 @@
 #include "GranularParams.h"
 #include "SpectralParams.h"
 #include "FrakmentsParams.h"
+#include "KloudsParams.h"
 #include "Wavetable/WTParams.h"
 #include "SynthVoice.h"
 
@@ -34,7 +35,7 @@ namespace diffrakt_layout
         layout.add (std::make_unique<AudioParameterInt>    (ParameterID { "pbRange", 1 },   "PB Range", 1, 24, 2));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "bpm", 1 },       "BPM", NormalisableRange<float> (20.0f, 300.0f, 1.0f), 120.0f));
 
-        // 2. Motores independientes (Capas A/B x VA/WT/FM/GRA/SP/FRK)
+        // 2. Motores independientes (Capas A/B x VA/WT/FM/GRA/SP/FRK/KLD)
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
         {
             for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
@@ -130,6 +131,10 @@ namespace diffrakt_layout
                 {
                     frakments::addParameters (layout, p, label);
                 }
+                else if (osc == diffrakt::OscKLD)
+                {
+                    klouds::addParameters (layout, p, label);
+                }
             }
         }
 
@@ -162,7 +167,6 @@ namespace diffrakt_layout
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_fdecay", 1 },    "Noise F Decay", timeRange (10.0f), 0.3f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_fsustain", 1 },  "Noise F Sustain", NormalisableRange<float> (0.0f, 1.0f), 1.0f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_frelease", 1 },  "Noise F Release", timeRange (15.0f), 0.3f));
-
         // 4. SAMPLER
         layout.add (std::make_unique<AudioParameterBool>   (ParameterID { "smp_on", 1 },        "Sampler On", false));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_vol", 1 },       "Sampler Vol", NormalisableRange<float> (0.0f, 1.0f), 0.8f));
@@ -207,7 +211,8 @@ namespace diffrakt_layout
             "Rate 1", "Rate 2", "Rate 3", "Rate 4",
             "WT Pos", "WT Warp", "GRA Pos",
             "SP Morph", "SP Formant", "SP Shift", "SP Scan",
-            "FRK Pos", "FRK Detail", "FRK Noise", "FRK Organic", "FRK Spread", "FRK FM Amt"
+            "FRK Pos", "FRK Detail", "FRK Noise", "FRK Organic", "FRK Spread", "FRK FM Amt",
+            "KLD Pos"
         };
 
         for (int i = 1; i <= kNumLfos; ++i) {
@@ -246,3 +251,4 @@ namespace diffrakt_layout
         return layout;
     }
 }
+
