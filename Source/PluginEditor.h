@@ -13,6 +13,8 @@
 #include "SpectralBigView.h"
 #include "FrakmentsDisplay.h"
 #include "FrakmentsBigView.h"
+#include "KloudsDisplay.h"
+#include "KloudsBigView.h"
 
 class MiSinteEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
@@ -64,6 +66,13 @@ private:
                            bool bipolar, bool isPitch, juce::Colour accent, bool isPan = false);
     void syncFrkNodeKnobs();
     void pushFrkNodeKnobs();
+    void setupKldNodeKnob (Knob& k, const juce::String& text, double minV, double maxV, double defV,
+                           double step, bool bipolar, juce::Colour accent,
+                           std::function<juce::String (double)> fmtFn = nullptr,
+                           std::function<double (const juce::String&)> parseFn = nullptr);
+    void syncKldNodeKnobs();
+    void pushKldNodeKnobs();
+    void changeKldSliceCount (int delta);
     void rebindKnob (Knob& k, const juce::String& paramID);
     void applyKnobFormat (Knob& k);
 
@@ -80,6 +89,9 @@ private:
     void chooseFrakmentsFile();
     void openFrakmentsEditor();
     void closeFrakmentsEditor();
+    void chooseKloudsFile();
+    void openKloudsEditor();
+    void closeKloudsEditor();
     void setGranularParam (const juce::String& idSuffix, float value);
     void applyGranularNatural();
     void updateGranularInfo();
@@ -87,7 +99,6 @@ private:
     void showWarpMenu();
     void placeKnob (Knob& k, int x, int y, int w, int sliderH, float s);
     void layoutLfo (LfoUI& u, int index, float s);
-
     void selectLayer (int layer);
     void selectOscKind (int oscKind);
     void selectNsSubTab (int sub);
@@ -140,6 +151,7 @@ private:
         RoundLedButton ("", juce::Colour (0xfff5842a)),
         RoundLedButton ("", juce::Colour (0xfff5842a)),
         RoundLedButton ("", juce::Colour (0xfff5842a)),
+        RoundLedButton ("", juce::Colour (0xfff5842a)),
         RoundLedButton ("", juce::Colour (0xfff5842a))
     };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> oscOnAttach[diffrakt::kNumOscKinds];
@@ -150,6 +162,7 @@ private:
     FlatPillButton oscGraBtn { "GRA", juce::Colour (0xffe85ca8), juce::Colour (0xff1c0c14) };
     FlatPillButton oscSpBtn  { "SP",  juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
     FlatPillButton oscFrkBtn { "FRK", juce::Colour (0xff2ee6a6), juce::Colour (0xff081814) };
+    FlatPillButton oscKldBtn { "KLD", juce::Colour (0xff38bdf8), juce::Colour (0xff07131d) };
     FlatPillButton oscNsBtn  { "N/S", juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
 
     // --- Sub-conmutador NOISE / SAMPLER dentro de N/S ---
@@ -231,6 +244,20 @@ private:
     Knob frkNodeLevel, frkNodePitch, frkNodePan;
     bool frkSyncingKnobs = false;
 
+    // --- Controles del oscilador KLOUDS ---
+    KloudsDisplay kldDisplay;
+    KloudsBigView kldBig;
+    FlatPillButton kldLoadBtn       { "LOAD",   juce::Colour (0xff38bdf8), juce::Colour (0xff07131d) };
+    FlatPillButton kldSliceMinusBtn { "SL -",   juce::Colour (0xff38bdf8), juce::Colour (0xff07131d) };
+    FlatPillButton kldSlicePlusBtn  { "SL +",   juce::Colour (0xff38bdf8), juce::Colour (0xff07131d) };
+    FlatPillButton kldAutoBtn       { "AUTO",   juce::Colour (0xff38bdf8), juce::Colour (0xff07131d) };
+    FlatPillButton kldExpandBtn     { "EXPAND", juce::Colour (0xff38bdf8), juce::Colour (0xff07131d) };
+    juce::Label kldGrainLabel;
+    Knob kldPos;
+    Knob kldNodePitch, kldNodeSize, kldNodeDensity, kldNodeSpray, kldNodeSpread;
+    Knob kldNodeDetail, kldNodeNoise, kldNodePan, kldNodeLevel;
+    bool kldSyncingKnobs = false;
+
     // --- Pagina OSC comun ---
     WaveformDisplay waveDisplay;
     FilterResponseDisplay filterDisplay;
@@ -303,3 +330,4 @@ private:
     bool cachedSync = false, cachedUnitOn = true, cachedNoiseOn = false, cachedSmpOn = false, cachedValid = false, cachedGraSync = false, cachedSmpWarp = false;
     juce::String cachedWtName;
 };
+
