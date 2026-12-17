@@ -486,7 +486,17 @@ private:
         return best;
     }
 
- // === Source/KloudsDisplay.h - CIERRE FINAL DE CLASE ===
+    void timerCallback() override
+    {
+        if (store == nullptr || ! isVisible()) return;
+        const uint32_t rev = store->getUiRevision();
+        const float ph = store->display.playhead01.load (std::memory_order_relaxed);
+        const float basePos = (posRaw != nullptr) ? posRaw->load (std::memory_order_relaxed) : 0.5f;
+        if (rev != lastRev || std::abs (ph - lastPlayhead) > 0.002f || std::abs (basePos - lastBasePos) > 0.002f)
+        {
+            lastRev = rev;
+            lastPlayhead = ph;
+            lastBasePos = basePos;
             repaint();
         }
     }
@@ -516,4 +526,3 @@ private:
     float lastPlayhead = -2.0f;
     float lastBasePos = -1.0f;
 };
-// === FIN DE Source/KloudsDisplay.h ===

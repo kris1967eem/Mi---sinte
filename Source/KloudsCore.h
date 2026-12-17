@@ -1,4 +1,3 @@
-// === Source/KloudsCore.h - PARTE 1 DE 5 ===
 #pragma once
 // ============================================================================
 //  KloudsCore.h  -  Motor de Porciones Granulares Estereo + Ruido Afinado
@@ -104,8 +103,7 @@ namespace klouds
         std::atomic<int>   activeVoices { 0 };
         std::atomic<int>   previewSlice { -1 };
     };
-// === FIN PARTE 1 DE 5 ===
-// === Source/KloudsCore.h - PARTE 2 DE 5 ===
+
     struct KloudsTables
     {
         float winHann[kWindowSize + 1] {};
@@ -205,8 +203,7 @@ namespace klouds
             desiredSliceCount = 12;
             reslice (12);
         }
-// === FIN PARTE 2 DE 5 ===
-// === Source/KloudsCore.h - PARTE 3 DE 5 ===
+
         bool loadFromSamplerData (std::shared_ptr<const SamplerData> data, const juce::String& fullPath)
         {
             if (data == nullptr || data->numSamples < 32 || data->ch0.empty())
@@ -327,8 +324,7 @@ namespace klouds
             nodes[(size_t) idx].decayMs = juce::jlimit (10.0f, 3000.0f, decayMs);
             rebake();
         }
-// === FIN PARTE 3 DE 5 ===
-// === Source/KloudsCore.h - PARTE 4 DE 5 ===
+
         bool saveNodeToGrainFile (int idx, const juce::File& targetFile) const
         {
             if (idx < 0 || idx >= (int) nodes.size()) return false;
@@ -453,8 +449,7 @@ namespace klouds
             rebake();
             return selectedNode;
         }
-// === FIN PARTE 4 DE 5 ===
-// === Source/KloudsCore.h - PARTE 5 DE 5 ===
+
         void selectNode (int idx)
         {
             if (nodes.empty()) { selectedNode = -1; return; }
@@ -487,7 +482,7 @@ namespace klouds
                     << juce::String (n.pitchSemis, 3) << "," << juce::String (n.sizeMs, 2) << "," << juce::String (n.densityHz, 2) << ","
                     << juce::String (n.spray, 4) << "," << juce::String (n.spread, 4) << "," << juce::String (n.detail, 4) << ","
                     << juce::String (n.noise, 4) << "," << juce::String (n.pan, 4) << "," << juce::String (n.decayMs, 2) << ","
-                    << n.customGrainPath.toBase64();
+                    << (n.customGrainPath.isNotEmpty() ? juce::Base64::toBase64 (n.customGrainPath.toRawUTF8(), n.customGrainPath.getNumBytesAsUTF8()) : juce::String());
             }
             return out;
         }
@@ -589,8 +584,7 @@ namespace klouds
         std::shared_ptr<const KloudsSnapshot> getSnapshot() const { return snapshot; }
         uint32_t getUiRevision() const { return uiRev.load (std::memory_order_relaxed); }
         KloudsDisplayState display;
-// === FIN PARTE 5 DE 5 ===
-// === Source/KloudsCore.h - PARTE 6 DE 8 ===
+
     private:
         void sortAndTrack (int trackIdx)
         {
@@ -676,8 +670,7 @@ namespace klouds
         std::shared_ptr<const KloudsSnapshot> snapshot;
         std::atomic<uint32_t> uiRev { 1 };
     };
-// === FIN PARTE 6 DE 8 ===
-// === Source/KloudsCore.h - PARTE 7 DE 8 ===
+
     class KloudsOscillator
     {
     public:
@@ -874,8 +867,7 @@ namespace klouds
             outL = bL;
             outR = bR;
         }
-// === FIN PARTE 7 DE 8 ===
-// === Source/KloudsCore.h - PARTE 8 DE 8 ===
+
     private:
         struct PoolGrain
         {
@@ -946,7 +938,7 @@ namespace klouds
             gr.phase = 0.0f;
             gr.phaseInc = (float) (1.0 / totalSamples);
             gr.attackEnd  = (float) std::clamp (attackMs / totalMs, 0.02, 0.45);
-            gr.decayStart = (float) std::clamp ((totalMs - decayMs) / totalMs, gr.attackEnd, 0.95);
+            gr.decayStart = (float) std::clamp ((totalMs - decayMs) / totalMs, (double) gr.attackEnd, 0.95);
 
             const float spreadPan = (rand01() * 2.0f - 1.0f) * std::clamp (bn.spread, 0.0f, 1.0f);
             const int pi = std::clamp ((int) ((spreadPan * 0.5f + 0.5f) * (float) (kPanSteps - 1) + 0.5f), 0, kPanSteps - 1);
@@ -1047,7 +1039,3 @@ namespace klouds
         juce::dsp::StateVariableTPTFilter<float> tunedNoiseFilterL, tunedNoiseFilterR;
     };
 }
-// === FIN PARTE 8 DE 8 ===
-
-
-
