@@ -15,6 +15,8 @@
 #include "SpectralParams.h"
 #include "FrakmentsParams.h"
 #include "FrakmentsCore.h"
+#include "KloudsParams.h"
+#include "KloudsCore.h"
 
 constexpr int kLfoTableSize = 2048;
 constexpr int kNumLfos = 4;
@@ -110,10 +112,13 @@ struct OscUnitParams
     std::shared_ptr<const frakments::Snapshot> frkSnapshot;
     frakments::DisplayState* dispFrk = nullptr;
 
+    klouds::KloudsUnitParamPtrs kld;
+    std::shared_ptr<const klouds::KloudsSnapshot> kldSnapshot;
+    klouds::KloudsDisplayState* dispKld = nullptr;
+
     FilterDisplayState* dispFilter = nullptr;
     WtDisplayState*     dispWt     = nullptr;
 };
-
 struct VoiceParams
 {
     OscUnitParams units[diffrakt::kNumLayers][diffrakt::kNumOscKinds];
@@ -274,7 +279,6 @@ private:
     juce::Random random;
     std::array<float, kMaxGlobalSteps> values[kNumLfos] {};
 };
-
 struct SynthSound : public juce::SynthesiserSound
 {
     bool appliesToNote (int) override { return true; }
@@ -385,7 +389,6 @@ private:
     float attack = 0.01f, decay = 0.3f, sustain = 0.7f, release = 0.3f;
     float attackInc = 0.0f, decayCoef = 0.0f, releaseCoef = 0.0f, sustainSmooth = 0.0f;
 };
-
 class SynthVoice : public juce::SynthesiserVoice
 {
 public:
@@ -401,6 +404,14 @@ public:
 
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
             granEngines[(size_t) layer].setData (params.units[layer][diffrakt::OscGRA].granData);
+    }
+
+    void setKloudsSnapshot (int layer, std::shared_ptr<const klouds::KloudsSnapshot> snap)
+    {
+        if (layer < 0 || layer >= diffrakt::kNumLayers)
+            return;
+
+        params.units[layer][diffrakt::OscKLD].kldSnapshot = snap;
     }
 
     void setFrakmentsSnapshot (int layer, std::shared_ptr<const frakments::Snapshot> snap)
@@ -486,6 +497,9 @@ public:
                 for (auto& frk : frkOscs[(size_t) layer])
                     frk.prepare (newRate);
 
+                for (auto& kld : kldOscs[(size_t) layer])
+                    kld.prepare (newRate);
+
                 granEngines[(size_t) layer].prepare (newRate);
                 spStereo[(size_t) layer].prepare (newRate);
             }
@@ -511,7 +525,7 @@ public:
                 const auto& up = params.units[layer][osc];
                 auto& rt = units[(size_t) layer][(size_t) osc];
 
-                const bool isImplemented = (osc == diffrakt::OscVA || osc == diffrakt::OscWT || osc == diffrakt::OscFM || osc == diffrakt::OscGRA || osc == diffrakt::OscSP || osc == diffrakt::OscFRK);
+                const bool isImplemented = (osc == diffrakt::OscVA || osc == diffrakt::OscWT || osc == diffrakt::OscFM || osc == diffrakt::OscGRA || osc == diffrakt::OscSP || osc == diffrakt::OscFRK || osc == diffrakt::OscKLD);
                 const bool isOn = isImplemented && (up.on != nullptr) && (up.on->load (std::memory_order_relaxed) > 0.5f);
 
                 rt.activeInNote = isOn;
@@ -555,6 +569,10 @@ public:
                     else if (osc == diffrakt::OscFRK)
                     {
                         frkOscs[(size_t) layer][(size_t) u].reset (static_cast<float> (rt.phase[u]));
+                    }
+                    else if (osc == diffrakt::OscKLD)
+                    {
+                        kldOscs[(size_t) layer][(size_t) u].reset (static_cast<float> (rt.phase[u]));
                     }
                 }
 
@@ -604,6 +622,8 @@ public:
         lfoSpMorph = lfoSpForm = lfoSpShift = lfoSpScan = 0.0;
         lfoFrkPos = lfoFrkDetail = lfoFrkNoise = lfoFrkOrganic = lfoFrkSpread = lfoFrkFmAmt = 0.0;
         lfoHasFrkPos = false;
+        lfoKldPos = 0.0;
+        lfoHasKldPos = false;
         lfoVol = 1.0f;
     }
 
@@ -741,6 +761,8 @@ public:
                                     wtOscs[(size_t) layer][(size_t) u].resetPhase (0.0f);
                                 else if (osc == diffrakt::OscFRK)
                                     frkOscs[(size_t) layer][(size_t) u].reset (0.0f);
+                                else if (osc == diffrakt::OscKLD)
+                                    kldOscs[(size_t) layer][(size_t) u].reset (0.0f);
                             }
                             if (osc == diffrakt::OscGRA)
                                 granEngines[(size_t) layer].startNote();
@@ -802,7 +824,6 @@ public:
         if (! anyAlive)
             clearCurrentNote();
     }
-
 private:
     static constexpr int kNumModes = 10;
     static constexpr int kModeSub = 7;
@@ -837,13 +858,14 @@ private:
     static constexpr int kDestSpMorph  = 15;
     static constexpr int kDestSpForm   = 16;
     static constexpr int kDestSpShift  = 17;
-    static constexpr int kDestSpScan    = 18;
-    static constexpr int kDestFrkPos    = 19;
+    static constexpr int kDestSpScan   = 18;
+    static constexpr int kDestFrkPos   = 19;
     static constexpr int kDestFrkDetail = 20;
     static constexpr int kDestFrkNoise  = 21;
     static constexpr int kDestFrkOrg    = 22;
     static constexpr int kDestFrkSpread = 23;
     static constexpr int kDestFrkFmAmt  = 24;
+    static constexpr int kDestKldPos    = 25;
 
     struct OscUnitRuntime
     {
@@ -891,7 +913,8 @@ private:
         double reso = 0.0, syncSt = 0.0, wtPosMod = 0.0, wtWarpMod = 0.0, graPosMod = 0.0;
         double spMorphMod = 0.0, spFormMod = 0.0, spShiftMod = 0.0, spScanMod = 0.0;
         double frkPosMod = 0.0, frkDetMod = 0.0, frkNoiMod = 0.0, frkOrgMod = 0.0, frkSprMod = 0.0, frkFmMod = 0.0;
-        bool hasFrkPos = false;
+        double kldPosMod = 0.0;
+        bool hasFrkPos = false, hasKldPos = false;
         double rateNew[kNumLfos] = {};
 
         for (int l = 0; l < kNumLfos; ++l)
@@ -949,6 +972,11 @@ private:
                 case kDestFrkOrg:    frkOrgMod += v * c.amt; break;
                 case kDestFrkSpread: frkSprMod += v * c.amt; break;
                 case kDestFrkFmAmt:  frkFmMod  += v * c.amt; break;
+                case kDestKldPos:
+                    kldPosMod += v * c.amt;
+                    if (std::abs (c.amt) > 1.0e-4)
+                        hasKldPos = true;
+                    break;
                 default:
                     if (c.dest >= kDestLfoRate && c.dest < kDestLfoRate + kNumLfos)
                         rateNew[c.dest - kLfoDestFirstRate] += v * c.amt * 3.0;
@@ -976,11 +1004,12 @@ private:
         lfoFrkSpread = frkSprMod;
         lfoFrkFmAmt = frkFmMod;
         lfoHasFrkPos = hasFrkPos;
+        lfoKldPos = kldPosMod;
+        lfoHasKldPos = hasKldPos;
         for (int l = 0; l < kNumLfos; ++l)
             lfoRateOct[l] = rateNew[l];
         lfoVol = (float) juce::jlimit (0.0, 2.0, 1.0 + vol);
     }
-
     void controlUpdateUnit (const OscUnitParams& up, OscUnitRuntime& rt, double sr, int n, int stepSamples, bool single = false)
     {
         const double glideTime = (double) up.glide->load();
@@ -1075,6 +1104,7 @@ private:
     {
         const bool isGra = (osc == diffrakt::OscGRA);
         const bool isFrk = (osc == diffrakt::OscFRK);
+        const bool isKld = (osc == diffrakt::OscKLD);
         const bool spRes = (osc == diffrakt::OscSP) && up.sp.isResynth();
         const float spWidth = (osc == diffrakt::OscSP) ? up.sp.readWidth() : 0.0f;
         const int n = isGra ? 1 : juce::jlimit (1, spRes ? resynth::kMaxLanes : kMaxUnison, (int) up.unison->load());
@@ -1096,6 +1126,8 @@ private:
         frakments::Controls frkCtl;
         const frakments::Snapshot* frkSnap = nullptr;
 
+        klouds::Controls kldCtl;
+        const klouds::KloudsSnapshot* kldSnap = nullptr;
         if (osc == diffrakt::OscVA)
         {
             const double pwBase   = (up.pw != nullptr) ? (double) up.pw->load() : 0.5;
@@ -1251,7 +1283,25 @@ private:
 
             frkSnap = up.frkSnapshot.get();
         }
+        else if (isKld)
+        {
+            kldCtl = up.kld.read();
+            const double rawPos = static_cast<double> (kldCtl.pos) + lfoKldPos;
 
+            if (lfoHasKldPos || std::abs (lfoKldPos) > 1.0e-5)
+            {
+                double foldedPos = std::fmod (std::abs (rawPos), 2.0);
+                if (foldedPos > 1.0)
+                    foldedPos = 2.0 - foldedPos;
+                kldCtl.pos = static_cast<float> (std::clamp (foldedPos, 0.0, 1.0));
+            }
+            else
+            {
+                kldCtl.pos = std::clamp (static_cast<float> (rawPos), 0.0f, 1.0f);
+            }
+
+            kldSnap = up.kldSnapshot.get();
+        }
         const double resoEff = juce::jlimit (0.0, 1.0, resoBase + lfoReso);
 
         float* outL = out.getWritePointer (0);
@@ -1312,6 +1362,20 @@ private:
                     const double seed = (n > 1) ? ((double) u / (double) (n - 1)) : 0.35;
                     float oL = 0.0f, oR = 0.0f;
                     fOscs[(size_t) u].processStereoSample (frkSnap, frkCtl, rt.dt[u], seed, oL, oR);
+                    sumL += (double) oL * (double) rt.gainL[u];
+                    sumR += (double) oR * (double) rt.gainR[u];
+                }
+            }
+            else if (isKld)
+            {
+                auto& kOscs = kldOscs[(size_t) layer];
+                for (int u = 0; u < n; ++u)
+                {
+                    if (rt.dt[u] <= 0.0)
+                        continue;
+
+                    float oL = 0.0f, oR = 0.0f;
+                    kOscs[(size_t) u].processStereoSample (kldSnap, kldCtl.pos, rt.dt[u], oL, oR);
                     sumL += (double) oL * (double) rt.gainL[u];
                     sumR += (double) oR * (double) rt.gainR[u];
                 }
@@ -1424,8 +1488,10 @@ private:
 
         if (isFrk && publishDisplay && up.dispFrk != nullptr)
             up.dispFrk->playhead01.store (frkCtl.pos, std::memory_order_relaxed);
-    }
 
+        if (isKld && publishDisplay && up.dispKld != nullptr)
+            up.dispKld->playhead01.store (kldCtl.pos, std::memory_order_relaxed);
+    }
     static float polyBlep (float t, float dt)
     {
         if (t < dt)
@@ -1492,6 +1558,7 @@ private:
     std::array<std::array<wavetable::WTOscillator, kMaxUnison>, diffrakt::kNumLayers> wtOscs;
     std::array<std::array<fm_synth::FMOscillator, kMaxUnison>, diffrakt::kNumLayers> fmOscs;
     std::array<std::array<frakments::FrakmentsOscillator, kMaxUnison>, diffrakt::kNumLayers> frkOscs;
+    std::array<std::array<klouds::KloudsOscillator, kMaxUnison>, diffrakt::kNumLayers> kldOscs;
     std::array<granular::GranularEngine, diffrakt::kNumLayers> granEngines;
     std::array<spectral::Table, diffrakt::kNumLayers> spTables;
     std::array<spectral::FakeStereo, diffrakt::kNumLayers> spStereo;
@@ -1512,6 +1579,8 @@ private:
     double lfoSpMorph = 0.0, lfoSpForm = 0.0, lfoSpShift = 0.0, lfoSpScan = 0.0;
     double lfoFrkPos = 0.0, lfoFrkDetail = 0.0, lfoFrkNoise = 0.0, lfoFrkOrganic = 0.0, lfoFrkSpread = 0.0, lfoFrkFmAmt = 0.0;
     bool lfoHasFrkPos = false;
+    double lfoKldPos = 0.0;
+    bool lfoHasKldPos = false;
     float lfoVol = 1.0f;
     double bpm = 120.0;
 
