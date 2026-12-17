@@ -101,11 +101,16 @@ MiSinteProcessor::MiSinteProcessor()
                 u.frkSnapshot = frakmentsStores[(size_t) layer].getSnapshot();
                 u.dispFrk     = &frakmentsStores[(size_t) layer].display;
             }
+            else if (osc == diffrakt::OscKLD)
+            {
+                u.kld.bind (apvts, p);
+                u.kldSnapshot = kloudsStores[(size_t) layer].getSnapshot();
+                u.dispKld     = &kloudsStores[(size_t) layer].display;
+            }
 
             u.dispFilter = &filterDisplays[(size_t) layer][(size_t) osc];
         }
     }
-
     noiseParams.on         = apvts.getRawParameterValue ("noise_on");
     noiseParams.vol        = apvts.getRawParameterValue ("noise_vol");
     noiseParams.type       = apvts.getRawParameterValue ("noise_type");
@@ -212,6 +217,16 @@ MiSinteProcessor::MiSinteProcessor()
         frakmentsStores[(size_t) layer].onPreviewStop = [this]
         {
             frkPreview.release();
+        };
+
+        kloudsStores[(size_t) layer].onSnapshotReady = [this, layer] (std::shared_ptr<const klouds::KloudsSnapshot> snap)
+        {
+            const juce::ScopedLock sl (getCallbackLock());
+            for (int i = 0; i < synth.getNumVoices(); ++i)
+            {
+                if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
+                    voice->setKloudsSnapshot (layer, snap);
+            }
         };
     }
 
@@ -331,8 +346,12 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
     {
         frakmentsStores[(size_t) layer].display.activeVoices.store (activeAfter, std::memory_order_relaxed);
+        kloudsStores[(size_t) layer].display.activeVoices.store (activeAfter, std::memory_order_relaxed);
         if (activeAfter == 0)
+        {
             frakmentsStores[(size_t) layer].display.playhead01.store (-1.0f, std::memory_order_relaxed);
+            kloudsStores[(size_t) layer].display.playhead01.store (-1.0f, std::memory_order_relaxed);
+        }
     }
 
     effectChain.process (buffer, static_cast<double> (currentBpm));
@@ -362,7 +381,6 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 }
 
 juce::AudioProcessorEditor* MiSinteProcessor::createEditor() { return new MiSinteEditor (*this); }
-
 void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData) {
     auto state = apvts.copyState();
     // Mark the compact filter-choice layout so future sessions are not migrated twice.
@@ -393,6 +411,13 @@ void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData) {
         state.setProperty ("frakmentsNodes" + juce::String (layer), frakmentsStores[(size_t) layer].serialiseNodes(), nullptr);
     }
 
+    // Estado de KLOUDS (sample, porciones y nodos en la linea temporal por capa)
+    for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+    {
+        state.setProperty ("kloudsPath" + juce::String (layer),  kloudsStores[(size_t) layer].getSamplePath(), nullptr);
+        state.setProperty ("kloudsState" + juce::String (layer), kloudsStores[(size_t) layer].serialiseState(), nullptr);
+    }
+
     std::unique_ptr<juce::XmlElement> xml (state.createXml());
     copyXmlToBinary (*xml, destData);
 }
@@ -403,9 +428,6 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
     {
         auto restored = juce::ValueTree::fromXml (*xml);
 
-        // Older builds exposed All-Pass / Dual Notch / Modal in the choice list.
-        // Translate their stored indices to the new compact list, preserving the
-        // remaining filters (notably Flanger, DJ Filter and Lo-Fi S&H).
         if (! restored.hasProperty ("filterSchemaVersion"))
         {
             for (int i = 0; i < restored.getNumChildren(); ++i)
@@ -422,12 +444,12 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
                 int newIndex = oldIndex;
                 switch (oldIndex)
                 {
-                    case 11: newIndex = 0;  break; // removed All-Pass -> LP12
-                    case 12: newIndex = 11; break; // Flanger
-                    case 13: newIndex = 12; break; // DJ Filter
-                    case 14: newIndex = 0;  break; // removed Dual Notch -> LP12
-                    case 15: newIndex = 0;  break; // removed Modal -> LP12
-                    case 16: newIndex = 13; break; // Lo-Fi S&H
+                    case 11: newIndex = 0;  break;
+                    case 12: newIndex = 11; break;
+                    case 13: newIndex = 12; break;
+                    case 14: newIndex = 0;  break;
+                    case 15: newIndex = 0;  break;
+                    case 16: newIndex = 13; break;
                     default: break;
                 }
                 parameter.setProperty ("value", newIndex, nullptr);
@@ -437,14 +459,13 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
 
         apvts.replaceState (restored);
 
-        // Espectros del oscilador espectral (si faltan, vuelven a los de fabrica)
+        // Espectros del oscilador espectral
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
         {
             const auto hex = restored.getProperty ("spectra" + juce::String (layer)).toString();
             if (! spectra[(size_t) layer].fromHex (hex.toRawUTF8(), (int) hex.getNumBytesAsUTF8()))
                 spectra[(size_t) layer].reset();
 
-            // Audio analizado (si el archivo ya no existe, el espectro A vuelve a ser el dibujado)
             clearSpectralAudio (layer);
             const auto audioPath = restored.getProperty ("spectralPath" + juce::String (layer)).toString();
             if (audioPath.isNotEmpty())
@@ -452,7 +473,6 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
                 const juce::File audioFile (audioPath);
                 if (audioFile.existsAsFile() && loadSpectralFile (layer, audioFile, false))
                 {
-                    // Se reaplican las ediciones espectrales guardadas con el proyecto
                     const auto editsText = restored.getProperty ("spectralEdits" + juce::String (layer)).toString();
                     auto ops = resynth::parse (editsText.toStdString());
                     if (! ops.empty() && spectralOriginal[(size_t) layer] != nullptr)
@@ -465,7 +485,7 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
             }
         }
 
-        // Recarga los samples del oscilador granular (si el archivo ya no existe se queda vacio)
+        // Recarga los samples del oscilador granular
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
         {
             const auto path = restored.getProperty ("granularPath" + juce::String (layer)).toString();
@@ -477,7 +497,7 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
             }
         }
 
-        // Restaura el oscilador FRAKMENTS (sample + nodos en linea temporal)
+        // Restaura el oscilador FRAKMENTS
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
         {
             frakmentsStores[(size_t) layer].resetToDefault();
@@ -492,9 +512,24 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
             if (frkNodes.isNotEmpty())
                 frakmentsStores[(size_t) layer].deserialiseNodes (frkNodes);
         }
+
+        // Restaura el oscilador KLOUDS
+        for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+        {
+            kloudsStores[(size_t) layer].resetToDefault();
+            const auto kldPath = restored.getProperty ("kloudsPath" + juce::String (layer)).toString();
+            if (kldPath.isNotEmpty())
+            {
+                const juce::File f (kldPath);
+                if (f.existsAsFile())
+                    loadKloudsFile (layer, f, false);
+            }
+            const auto kldState = restored.getProperty ("kloudsState" + juce::String (layer)).toString();
+            if (kldState.isNotEmpty())
+                kloudsStores[(size_t) layer].deserialiseState (kldState);
+        }
     }
 }
-
 void MiSinteProcessor::initPatch()
 {
     undoManager.beginNewTransaction ("Init Patch");
@@ -505,7 +540,10 @@ void MiSinteProcessor::initPatch()
     }
 
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+    {
         frakmentsStores[(size_t) layer].resetToDefault();
+        kloudsStores[(size_t) layer].resetToDefault();
+    }
 
     const juce::ScopedLock sl (getCallbackLock());
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
@@ -525,6 +563,7 @@ void MiSinteProcessor::initPatch()
                 voice->setWavetable (layer, nullptr);
                 voice->setGranularData (layer, nullptr);
                 voice->setFrakmentsSnapshot (layer, frakmentsStores[(size_t) layer].getSnapshot());
+                voice->setKloudsSnapshot (layer, kloudsStores[(size_t) layer].getSnapshot());
             }
         }
     }
@@ -572,7 +611,6 @@ bool MiSinteProcessor::loadGranularFile (int layer, const juce::File& file, bool
     if (layer < 0 || layer >= diffrakt::kNumLayers)
         return false;
 
-    // La carga, el calculo de picos y el analisis de tempo se hacen aqui, fuera del hilo de audio
     SamplerLoader loader;
     auto loaded = loader.loadFromFile (file);
     if (loaded == nullptr)
@@ -605,7 +643,6 @@ bool MiSinteProcessor::loadGranularFile (int layer, const juce::File& file, bool
     }
     return true;
 }
-
 bool MiSinteProcessor::loadFrakmentsFile (int layer, const juce::File& file, bool enableUnit)
 {
     if (layer < 0 || layer >= diffrakt::kNumLayers)
@@ -632,12 +669,37 @@ bool MiSinteProcessor::loadFrakmentsFile (int layer, const juce::File& file, boo
     return true;
 }
 
+bool MiSinteProcessor::loadKloudsFile (int layer, const juce::File& file, bool enableUnit)
+{
+    if (layer < 0 || layer >= diffrakt::kNumLayers)
+        return false;
+
+    SamplerLoader loader;
+    auto loaded = loader.loadFromFile (file);
+    if (loaded == nullptr)
+        return false;
+
+    if (! kloudsStores[(size_t) layer].loadFromSamplerData (loaded, file.getFullPathName()))
+        return false;
+
+    if (enableUnit)
+    {
+        const auto pId = diffrakt::unitPrefix (layer, diffrakt::OscKLD) + "on";
+        if (auto* p = apvts.getParameter (pId))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (1.0f);
+            p->endChangeGesture();
+        }
+    }
+    return true;
+}
+
 bool MiSinteProcessor::loadSpectralFile (int layer, const juce::File& file, bool enableUnit)
 {
     if (layer < 0 || layer >= diffrakt::kNumLayers)
         return false;
 
-    // Carga y analisis fuera del hilo de audio
     SamplerLoader loader;
     auto loaded = loader.loadFromFile (file);
     if (loaded == nullptr)
@@ -654,7 +716,6 @@ bool MiSinteProcessor::loadSpectralFile (int layer, const juce::File& file, bool
     if (! spectral::analyseAudio (mono.data(), (int) mono.size(), loaded->sampleRate, frames, numFrames, rootHz))
         return false;
 
-    // Analisis completo para el modo RESYNTH (STFT de toda la muestra, hasta 20 s)
     std::shared_ptr<const resynth::Analysis> analysis = resynth::analyse (mono.data(), (int) mono.size(), loaded->sampleRate);
 
     {
@@ -670,7 +731,6 @@ bool MiSinteProcessor::loadSpectralFile (int layer, const juce::File& file, bool
                 voice->setSpectralData (layer, analysis);
     }
 
-    // Al cargar un audio a mano se activa el oscilador y el modo RESYNTH
     if (enableUnit)
     {
         const auto prefix = diffrakt::unitPrefix (layer, diffrakt::OscSP);
@@ -704,7 +764,6 @@ bool MiSinteProcessor::applySpectralEdit (int layer, const resynth::EditOp& op)
     if (ops.size() >= 400)
         return false;
 
-    // Una edicion nueva descarta lo que se habia deshecho
     ops.resize (applied);
     ops.push_back (op);
     ++applied;
