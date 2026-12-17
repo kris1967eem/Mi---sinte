@@ -486,19 +486,7 @@ private:
         return best;
     }
 
-    void timerCallback() override
-    {
-        if (store == nullptr || ! isVisible())
-            return;
-
-        const uint32_t rev = store->getUiRevision();
-        const float ph = store->display.playhead01.load (std::memory_order_relaxed);
-        const float basePos = (posRaw != nullptr) ? posRaw->load (std::memory_order_relaxed) : 0.5f;
-        if (rev != lastRev || std::abs (ph - lastPlayhead) > 0.002f || std::abs (basePos - lastBasePos) > 0.002f)
-        {
-            lastRev = rev;
-            lastPlayhead = ph;
-            lastBasePos = basePos;
+ // === Source/KloudsDisplay.h - CIERRE FINAL DE CLASE ===
             repaint();
         }
     }
@@ -510,6 +498,7 @@ private:
 
     bool bigMode = false;
     bool fileDragOver = false;
+    bool draggingGrainPreset = false;
     int hoveredSliceIdx = -1;
     int hoveredEdgeSlice = -1;
     int draggingSliceIdx = -1;
@@ -518,7 +507,13 @@ private:
     bool resizingStartEdge = false;
     juce::Point<float> dragPos;
 
+    juce::Slider decayPopupSlider;
+    juce::TextButton decayCloseBtn;
+    juce::Rectangle<int> decayPopupBounds;
+    int decayEditNodeIdx = -1;
+
     uint32_t lastRev = 0;
     float lastPlayhead = -2.0f;
     float lastBasePos = -1.0f;
 };
+// === FIN DE Source/KloudsDisplay.h ===
