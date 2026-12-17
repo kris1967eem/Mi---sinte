@@ -13,6 +13,7 @@
 #include "SpectralCore.h"
 #include "SpectralEdit.h"
 #include "FrakmentsCore.h"
+#include "KloudsCore.h"
 #include "SynthVoice.h"
 
 class MiSinteProcessor : public juce::AudioProcessor
@@ -104,7 +105,6 @@ public:
     {
         return granInfo[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
     }
-
     // --- Oscilador espectral (espectros A y B por capa) ---
     spectral::SpectrumStore& getSpectrumStore (int layer)
     {
@@ -117,6 +117,13 @@ public:
         return frakmentsStores[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
     }
     bool loadFrakmentsFile (int layer, const juce::File& file, bool enableUnit = true);
+
+    // --- Oscilador KLOUDS (porciones granulares estereo + ruido afinado por capa) ---
+    klouds::KloudsStore& getKloudsStore (int layer)
+    {
+        return kloudsStores[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
+    }
+    bool loadKloudsFile (int layer, const juce::File& file, bool enableUnit = true);
 
     // --- Sampler ---
     std::shared_ptr<const SamplerData> getSamplerData() const
@@ -176,6 +183,8 @@ private:
     std::array<frakments::FrakmentsStore, diffrakt::kNumLayers> frakmentsStores;
     frakments::FrakmentsPreviewPlayer frkPreview;
 
+    std::array<klouds::KloudsStore, diffrakt::kNumLayers> kloudsStores;
+
     NoiseEngine noiseEngine;
     NoiseParams noiseParams;
     FilterDisplayState noiseFilterDisplay;
@@ -205,3 +214,4 @@ private:
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MiSinteProcessor)
 };
+
