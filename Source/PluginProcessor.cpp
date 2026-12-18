@@ -219,9 +219,11 @@ MiSinteProcessor::MiSinteProcessor()
             frkPreview.release();
         };
 
+        kldSnapshots[(size_t) layer] = kloudsStores[(size_t) layer].getSnapshot();
         kloudsStores[(size_t) layer].onSnapshotReady = [this, layer] (std::shared_ptr<const klouds::KloudsSnapshot> snap)
         {
             const juce::ScopedLock sl (getCallbackLock());
+            kldSnapshots[(size_t) layer] = snap;
             for (int i = 0; i < synth.getNumVoices(); ++i)
             {
                 if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
@@ -244,6 +246,7 @@ void MiSinteProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     synth.setCurrentPlaybackSampleRate (sampleRate);
     noiseEngine.prepare (sampleRate);
     frkPreview.prepare (sampleRate);
+    kldPreview.prepare (sampleRate);
 
     for (auto& row : filterDisplays)
         for (auto& d : row)
@@ -356,6 +359,10 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     effectChain.process (buffer, static_cast<double> (currentBpm));
     frkPreview.process (buffer);
+    kldPreview.process (buffer,
+                        kldSnapshots[0], kloudsStores[0].display.previewSlice.load (std::memory_order_relaxed),
+                        diffrakt::kNumLayers > 1 ? kldSnapshots[1] : nullptr,
+                        diffrakt::kNumLayers > 1 ? kloudsStores[1].display.previewSlice.load (std::memory_order_relaxed) : -1);
 
     const float gain = apvts.getRawParameterValue ("volume")->load();
     buffer.applyGainRamp (0, buffer.getNumSamples(), lastGain, gain);

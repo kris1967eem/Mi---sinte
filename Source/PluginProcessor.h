@@ -184,6 +184,8 @@ private:
     frakments::FrakmentsPreviewPlayer frkPreview;
 
     std::array<klouds::KloudsStore, diffrakt::kNumLayers> kloudsStores;
+    std::array<std::shared_ptr<const klouds::KloudsSnapshot>, diffrakt::kNumLayers> kldSnapshots;
+    klouds::KloudsPreviewPlayer kldPreview;
 
     NoiseEngine noiseEngine;
     NoiseParams noiseParams;
@@ -214,4 +216,3 @@ private:
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MiSinteProcessor)
 };
-

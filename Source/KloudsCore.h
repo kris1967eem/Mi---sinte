@@ -14,6 +14,7 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 #include "NoiseSamplerEngine.h"
 
@@ -100,6 +101,7 @@ namespace klouds
         float masterGain = 3.0f;
         std::shared_ptr<const SamplerData> sampleData;
         std::vector<BakedKloudNode> nodes;
+        std::vector<std::pair<float, float>> sliceBounds;
     };
 
     struct KloudsDisplayState
@@ -715,6 +717,9 @@ namespace klouds
             next->masterGain = masterGain;
             next->sampleData = sampleData;
             next->nodes.reserve (nodes.size());
+            next->sliceBounds.reserve (slices.size());
+            for (const auto& s : slices)
+                next->sliceBounds.emplace_back (s.start01, s.end01);
 
             for (const auto& n : nodes)
             {
@@ -1166,5 +1171,159 @@ namespace klouds
         juce::dsp::StateVariableTPTFilter<float> detailFilterL, detailFilterR;
         juce::dsp::StateVariableTPTFilter<float> tunedNoiseFilterL, tunedNoiseFilterR;
     };
-}
 
+    class KloudsPreviewPlayer
+    {
+    public:
+        void prepare (double sampleRate)
+        {
+            sr = sampleRate > 0.0 ? sampleRate : 44100.0;
+            pos = 0.0;
+            env = 0.0f;
+            active = false;
+            lastSnap.reset();
+            lastSlice = -1;
+            lastSource = 0;
+        }
+
+        void process (juce::AudioBuffer<float>& buffer,
+                      std::shared_ptr<const KloudsSnapshot> snapA, int sliceA,
+                      std::shared_ptr<const KloudsSnapshot> snapB, int sliceB) noexcept
+        {
+            std::shared_ptr<const KloudsSnapshot> snap;
+            int sliceIdx = -1;
+            int sourceId = 0;
+
+            if (sliceA >= 0 && snapA != nullptr && snapA->sampleData != nullptr)
+            {
+                snap = std::move (snapA);
+                sliceIdx = sliceA;
+                sourceId = 1;
+            }
+            else if (sliceB >= 0 && snapB != nullptr && snapB->sampleData != nullptr)
+            {
+                snap = std::move (snapB);
+                sliceIdx = sliceB;
+                sourceId = 2;
+            }
+
+            const bool wantPlay = (snap != nullptr && sliceIdx >= 0);
+            if (! wantPlay && ! active && env <= 1.0e-5f)
+                return;
+
+            if (wantPlay)
+            {
+                const bool sliceChanged = (! active || sliceIdx != lastSlice || sourceId != lastSource);
+                if (sliceChanged || snap != lastSnap)
+                {
+                    lastSnap = snap;
+                    lastSlice = sliceIdx;
+                    lastSource = sourceId;
+
+                    if (sliceChanged)
+                    {
+                        const auto& sd = *snap->sampleData;
+                        const double maxIdx = (double) std::max (1, sd.numSamples - 1);
+                        float s0 = 0.0f;
+
+                        if (sliceIdx < (int) snap->sliceBounds.size())
+                            s0 = snap->sliceBounds[(size_t) sliceIdx].first;
+                        else
+                        {
+                            const int count = std::max (1, (int) snap->nodes.size());
+                            s0 = (float) sliceIdx / (float) count;
+                        }
+
+                        pos = std::clamp ((double) s0 * maxIdx, 0.0, maxIdx);
+                        active = true;
+                    }
+                }
+            }
+
+            const int numSamples = buffer.getNumSamples();
+            if (numSamples <= 0) return;
+
+            const auto sd = (lastSnap != nullptr) ? lastSnap->sampleData : nullptr;
+            if (sd == nullptr || sd->numSamples < 4 || sd->ch0.empty())
+            {
+                active = false;
+                env = 0.0f;
+                lastSnap.reset();
+                lastSlice = -1;
+                lastSource = 0;
+                return;
+            }
+
+            const double maxPlayable = (double) (sd->numSamples - 2);
+            double startSamp = 0.0;
+            double endSamp   = maxPlayable;
+
+            if (lastSlice >= 0 && lastSlice < (int) lastSnap->sliceBounds.size())
+            {
+                const auto& b = lastSnap->sliceBounds[(size_t) lastSlice];
+                const double scale = (double) (sd->numSamples - 1);
+                startSamp = std::clamp ((double) b.first * scale, 0.0, maxPlayable);
+                endSamp   = std::clamp ((double) b.second * scale, std::min (maxPlayable, startSamp + 1.0), maxPlayable);
+            }
+            else if (lastSlice >= 0)
+            {
+                const int count = std::max (1, (int) lastSnap->nodes.size());
+                const double scale = (double) (sd->numSamples - 1);
+                startSamp = std::clamp (((double) lastSlice / (double) count) * scale, 0.0, maxPlayable);
+                endSamp   = std::clamp (((double) (lastSlice + 1) / (double) count) * scale, std::min (maxPlayable, startSamp + 1.0), maxPlayable);
+            }
+
+            if (pos < startSamp || pos >= endSamp)
+                pos = startSamp;
+
+            const float* c0 = sd->ch0.data();
+            const float* c1 = (sd->numChannels > 1 && (int) sd->ch1.size() >= sd->numSamples) ? sd->ch1.data() : nullptr;
+            const double inc = (sd->sampleRate > 0.0 ? sd->sampleRate : 44100.0) / sr;
+            const float targetEnv = wantPlay ? 1.0f : 0.0f;
+            const float envStep = (float) (1.0 / (0.012 * sr));
+            const float gain = std::clamp ((lastSnap != nullptr ? lastSnap->masterGain : 2.2f) * 0.45f, 0.0f, 3.5f);
+
+            float* outL = buffer.getWritePointer (0);
+            float* outR = buffer.getNumChannels() > 1 ? buffer.getWritePointer (1) : nullptr;
+
+            for (int n = 0; n < numSamples; ++n)
+            {
+                if (env < targetEnv) env = std::min (targetEnv, env + envStep);
+                else if (env > targetEnv) env = std::max (targetEnv, env - envStep);
+
+                if (env <= 1.0e-5f && ! wantPlay)
+                {
+                    active = false;
+                    lastSnap.reset();
+                    lastSlice = -1;
+                    lastSource = 0;
+                    break;
+                }
+
+                const int i0 = std::clamp ((int) pos, 0, sd->numSamples - 2);
+                const float fr = (float) (pos - (double) i0);
+                const float sL = (c0[i0] + (c0[i0 + 1] - c0[i0]) * fr) * env * gain;
+                const float sR = (c1 != nullptr)
+                    ? ((c1[i0] + (c1[i0 + 1] - c1[i0]) * fr) * env * gain)
+                    : sL;
+
+                outL[n] += sL;
+                if (outR != nullptr)
+                    outR[n] += sR;
+
+                pos += inc;
+                if (pos >= endSamp)
+                    pos = startSamp;
+            }
+        }
+
+    private:
+        double sr = 44100.0;
+        double pos = 0.0;
+        float env = 0.0f;
+        bool active = false;
+        std::shared_ptr<const KloudsSnapshot> lastSnap;
+        int lastSlice = -1;
+        int lastSource = 0;
+    };
+}
