@@ -1307,6 +1307,64 @@ private:
         float* outL = out.getWritePointer (0);
         float* outR = (out.getNumChannels() > 1) ? out.getWritePointer (1) : nullptr;
 
+        if (isKld)
+        {
+            auto& kOscs = kldOscs[(size_t) layer];
+            const int kldVoices = std::min (n, 2);
+            const int voicesPlaying = (up.dispKld != nullptr) ? std::max (1, up.dispKld->activeVoices.load (std::memory_order_relaxed)) : 1;
+            const int dynamicCap = std::clamp (64 / voicesPlaying, 16, klouds::kMaxPoolGrains);
+
+            float kldBufL[kLfoControlRate] {};
+            float kldBufR[kLfoControlRate] {};
+            float tmpL[kLfoControlRate] {};
+            float tmpR[kLfoControlRate] {};
+
+            for (int u = 0; u < kldVoices; ++u)
+            {
+                if (rt.dt[u] <= 0.0) continue;
+                kOscs[(size_t) u].processStereoBlock (kldSnap, kldCtl.pos, rt.dt[u], tmpL, tmpR, chunk, dynamicCap);
+                const float gL = rt.gainL[u] * (kldVoices < n ? 1.35f : 1.0f);
+                const float gR = rt.gainR[u] * (kldVoices < n ? 1.35f : 1.0f);
+                for (int s = 0; s < chunk; ++s)
+                {
+                    kldBufL[s] += tmpL[s] * gL;
+                    kldBufR[s] += tmpR[s] * gR;
+                }
+            }
+
+            for (int i = 0; i < chunk; ++i)
+            {
+                const float env  = rt.adsr.getNextSample();
+                const float fenv = rt.filterAdsr.getNextSample();
+                if (! rt.adsr.isActive()) break;
+
+                if (i == 0)
+                {
+                    const double mod = std::pow (2.0, envAmt * 7.0 * (double) fenv + lfoCut);
+                    const double keyOctaves = ((rt.glideNote - 60.0) / 12.0) * keyTrack;
+                    const double fc = juce::jlimit (20.0, 0.45 * sr, cutoffBase * mod * std::exp2 (keyOctaves));
+                    rt.filter.setParams (filterType, fc, resoEff);
+
+                    if (up.dispFilter != nullptr && noteId == params.noteCounter->load (std::memory_order_relaxed))
+                    {
+                        up.dispFilter->cutoff.store ((float) fc, std::memory_order_relaxed);
+                        up.dispFilter->reso.store ((float) resoEff, std::memory_order_relaxed);
+                        up.dispFilter->writes.fetch_add (1, std::memory_order_relaxed);
+                    }
+                }
+
+                float sampleL = 0.0f, sampleR = 0.0f;
+                rt.filter.processStereo ((double) kldBufL[i] * unitVol, (double) kldBufR[i] * unitVol, sampleL, sampleR);
+                const float amp = env * level * lfoVol;
+                outL[startPos + i] += sampleL * amp;
+                if (outR != nullptr) outR[startPos + i] += sampleR * amp;
+            }
+
+            if (publishDisplay && up.dispKld != nullptr)
+                up.dispKld->playhead01.store (kldCtl.pos, std::memory_order_relaxed);
+            return;
+        }
+
         for (int i = 0; i < chunk; ++i)
         {
             const float env  = (osc == diffrakt::OscFM) ? 1.0f : rt.adsr.getNextSample();
@@ -1362,20 +1420,6 @@ private:
                     const double seed = (n > 1) ? ((double) u / (double) (n - 1)) : 0.35;
                     float oL = 0.0f, oR = 0.0f;
                     fOscs[(size_t) u].processStereoSample (frkSnap, frkCtl, rt.dt[u], seed, oL, oR);
-                    sumL += (double) oL * (double) rt.gainL[u];
-                    sumR += (double) oR * (double) rt.gainR[u];
-                }
-            }
-            else if (isKld)
-            {
-                auto& kOscs = kldOscs[(size_t) layer];
-                for (int u = 0; u < n; ++u)
-                {
-                    if (rt.dt[u] <= 0.0)
-                        continue;
-
-                    float oL = 0.0f, oR = 0.0f;
-                    kOscs[(size_t) u].processStereoSample (kldSnap, kldCtl.pos, rt.dt[u], oL, oR);
                     sumL += (double) oL * (double) rt.gainL[u];
                     sumR += (double) oR * (double) rt.gainR[u];
                 }
@@ -1488,9 +1532,6 @@ private:
 
         if (isFrk && publishDisplay && up.dispFrk != nullptr)
             up.dispFrk->playhead01.store (frkCtl.pos, std::memory_order_relaxed);
-
-        if (isKld && publishDisplay && up.dispKld != nullptr)
-            up.dispKld->playhead01.store (kldCtl.pos, std::memory_order_relaxed);
     }
     static float polyBlep (float t, float dt)
     {
