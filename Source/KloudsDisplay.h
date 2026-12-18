@@ -52,6 +52,7 @@ public:
     {
         return juce::File (path).getFileExtension().toLowerCase() == ".kldgrain";
     }
+
     bool isInterestedInFileDrag (const juce::StringArray& files) override
     {
         for (const auto& f : files)
@@ -102,6 +103,7 @@ public:
         lastRev = 0;
         repaint();
     }
+
     void paint (juce::Graphics& g) override
     {
         const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
@@ -151,13 +153,14 @@ public:
                             juce::roundToInt (x1 - x0 - 4.0f), 13, juce::Justification::left);
             }
         }
+
         const auto sd = store->getSampleData();
         if (sd != nullptr && sd->numSamples > 8 && ! sd->ch0.empty())
         {
             const float midY = wY + wH * 0.5f;
-            const float gainVis = std::clamp (store->getMasterGain() / 2.2f, 0.05f, 1.85f);
-            const float maxHalfH = wH * 0.47f;
-            const float ampH = wH * 0.42f * gainVis;
+            const float gainVis = std::clamp (store->getMasterGain(), 0.05f, 8.0f);
+            const float maxHalfH = wH * 0.48f;
+            const float ampH = wH * 0.24f * gainVis;
             const int pixW = std::max (16, juce::roundToInt (wW));
 
             juce::Path wavePath;
@@ -206,6 +209,7 @@ public:
             g.setFont (juce::Font (juce::FontOptions (bigMode ? 12.5f : 10.0f, juce::Font::bold)));
             g.drawText ("EMPTY  -  DROP AUDIO OR .KLDGRAIN", waveArea.toNearestInt(), juce::Justification::centred);
         }
+
         if (store->getSampleName().isNotEmpty())
         {
             g.setColour (juce::Colours::white.withAlpha (0.68f));
@@ -272,6 +276,7 @@ public:
                 }
             }
         }
+
         float livePos = store->display.playhead01.load (std::memory_order_relaxed);
         const bool playing = livePos >= 0.0f;
         if (! playing)
@@ -657,4 +662,6 @@ private:
     float lastPlayhead = -2.0f;
     float lastBasePos = -1.0f;
 };
+
+
 
