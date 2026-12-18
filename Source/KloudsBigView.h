@@ -110,10 +110,10 @@ public:
         setupNodeKnob (kPitch,   "PITCH",  -24.0,  24.0,   0.0, 1.0,  true,  juce::Colour (0xfff2ba49),
                        [] (double v) { const int st = juce::roundToInt (v); return (st > 0 ? "+" : "") + juce::String (st) + " st"; });
 
-        setupNodeKnob (kSize,    "SIZE",    15.0, 600.0, 150.0, 1.0,  false, juce::Colour (0xff36d8e6),
+        setupNodeKnob (kSize,    "SIZE",    15.0, 600.0, 180.0, 1.0,  false, juce::Colour (0xff36d8e6),
                        [] (double v) { return juce::String (juce::roundToInt (v)) + " ms"; });
 
-        setupNodeKnob (kDensity, "DENSITY",  1.0,  80.0,  22.0, 0.5,  false, juce::Colour (0xff2ee6a6),
+        setupNodeKnob (kDensity, "DENSITY",  1.0,  80.0,  24.0, 0.5,  false, juce::Colour (0xff2ee6a6),
                        [] (double v) { return juce::String (v, 1) + " Hz"; });
 
         setupNodeKnob (kSpray,   "SPRAY",    0.0,   1.0,  0.20, 0.01, false, juce::Colour (0xfff5842a));
@@ -130,7 +130,7 @@ public:
 
         setupNodeKnob (kLevel,   "LEVEL",    0.0,   1.5,  1.00, 0.01, false, accent);
 
-        setupNodeKnob (kGain,    "GAIN",     0.0,   4.0,  2.20, 0.01, false, warm,
+        setupNodeKnob (kGain,    "GAIN",     0.0,   8.0,  3.00, 0.01, false, warm,
                        [] (double v) { return juce::String (v, 2) + "x"; });
         kGain.slider.onValueChange = [this]
         {
@@ -224,10 +224,12 @@ public:
             kPan.slider.setValue     (n->pan,        juce::dontSendNotification);
             updatingFromStore = false;
 
+            const int inPct  = juce::roundToInt ((n->timelinePos - n->regionStart01) * 100.0f);
+            const int outPct = juce::roundToInt ((n->regionEnd01 - n->timelinePos) * 100.0f);
             grainInfoLabel.setText ("SELECTED NODE #" + juce::String (s->getSelectedNodeIndex() + 1)
                                     + "  (" + n->name + " / " + juce::String (s->getSliceCount()) + " slices)  @  "
                                     + juce::String (juce::roundToInt (n->timelinePos * 100.0f))
-                                    + "%  |  DECAY " + juce::String (juce::roundToInt (n->decayMs)) + " ms",
+                                    + "%  |  IN " + juce::String (inPct) + "%  /  OUT " + juce::String (outPct) + "%",
                                     juce::dontSendNotification);
             grainInfoLabel.setColour (juce::Label::textColourId, n->colour);
         }
@@ -249,7 +251,7 @@ public:
 
         g.setColour (juce::Colours::white.withAlpha (0.45f));
         g.setFont (juce::Font (juce::FontOptions (10.5f)));
-        g.drawText ("Double-click node/slice = Decay  |  Drag slice edges = resize  |  Right-click node = delete  |  Esc = close",
+        g.drawText ("Hold slice = audition  |  Drag region handles = In/Out envelope  |  Right-click node = delete  |  Esc = close",
                     16, getHeight() - 22, getWidth() - 32, 16, juce::Justification::left);
     }
 
@@ -385,5 +387,7 @@ private:
     juce::String boundPrefix;
     bool updatingFromStore = false;
 };
+
+
 
 
