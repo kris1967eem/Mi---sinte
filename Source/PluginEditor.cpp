@@ -2411,7 +2411,11 @@ void MiSinteEditor::paintOverChildren (juce::Graphics& g)
     drawX (pulseWidth);
     drawX (syncFreq);
     drawX (wtWarpAmt);
-    drawX (harmTilt);
+    if (activeOscTab != diffrakt::OscKLD && activeOscTab != diffrakt::OscFRK && activeOscTab != diffrakt::OscSP)
+    {
+        if (harmTilt.slider.isVisible() && ! harmTilt.slider.isEnabled())
+            drawX (harmTilt);
+    }
     drawX (noiseRate);
     drawX (smpFormants);
 }

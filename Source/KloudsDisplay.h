@@ -496,6 +496,15 @@ public:
             }
             store->selectNode (nodeIdx);
             draggingTimelineNode = nodeIdx;
+            if (onSelectionChanged) onSelectionChanged();
+            repaint();
+            return;
+        }
+
+        const int interiorNode = findRegionInteriorAt (e.position);
+        if (interiorNode >= 0)
+        {
+            store->selectNode (interiorNode);
             adsrOverlayOpen = true;
             if (onSelectionChanged) onSelectionChanged();
             repaint();
@@ -795,6 +804,38 @@ private:
         {
             if (i == selIdx) continue;
             if (const int hit = checkNode (i); hit >= 0) return hit;
+        }
+        return -1;
+    }
+
+    int findRegionInteriorAt (juce::Point<float> pos) const
+    {
+        if (store == nullptr) return -1;
+        const auto tl = getTimelineArea();
+        if (! tl.expanded (0.0f, 4.0f).contains (pos)) return -1;
+
+        const float padX = bigMode ? 14.0f : 9.0f;
+        const float x0 = tl.getX() + padX;
+        const float w  = std::max (8.0f, tl.getWidth() - padX * 2.0f);
+        const float tol = bigMode ? 6.5f : 5.0f;
+
+        const auto& nodes = store->getNodes();
+        const int selIdx = store->getSelectedNodeIndex();
+
+        auto insideNode = [&] (int i) -> bool
+        {
+            if (i < 0 || i >= (int) nodes.size()) return false;
+            const auto& n = nodes[(size_t) i];
+            const float rx0 = x0 + n.regionStart01 * w;
+            const float rx1 = x0 + n.regionEnd01   * w;
+            return (pos.x > rx0 + tol && pos.x < rx1 - tol);
+        };
+
+        if (insideNode (selIdx)) return selIdx;
+        for (int i = 0; i < (int) nodes.size(); ++i)
+        {
+            if (i == selIdx) continue;
+            if (insideNode (i)) return i;
         }
         return -1;
     }
