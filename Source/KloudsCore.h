@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-//  KloudsCore.h  -  Motor de Porciones Granulares Estereo + ADSR por Nodo
+//  KloudsCore.h  -  Motor de Porciones Granulares Estereo (64 granos + 4 nodos)
 // ============================================================================
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -21,7 +21,7 @@ namespace klouds
 {
     inline constexpr int kMaxSlices        = 24;
     inline constexpr int kMaxTimelineNodes = 24;
-    inline constexpr int kMaxPoolGrains    = 32;
+    inline constexpr int kMaxPoolGrains    = 64;
     inline constexpr int kWindowSize       = 1024;
     inline constexpr int kPanSteps         = 256;
     inline constexpr float kC4Hz           = 261.625565f;
@@ -64,9 +64,9 @@ namespace klouds
         float noise         = 0.0f;
         float pan           = 0.0f;
         float decayMs       = 180.0f;
-        float envAttackMs   = 40.0f;
+        float envAttackMs   = 25.0f;
         float envDecayMs    = 180.0f;
-        float envSustain    = 0.85f;
+        float envSustain    = 0.90f;
         float envReleaseMs  = 220.0f;
         juce::Colour colour { 0xff38bdf8 };
         juce::String name;
@@ -93,9 +93,9 @@ namespace klouds
         float detail        = 1.0f;
         float noise         = 0.0f;
         float decayMs       = 180.0f;
-        float envAttackMs   = 40.0f;
+        float envAttackMs   = 25.0f;
         float envDecayMs    = 180.0f;
-        float envSustain    = 0.85f;
+        float envSustain    = 0.90f;
         float envReleaseMs  = 220.0f;
         float panL          = 1.0f;
         float panR          = 1.0f;
@@ -306,9 +306,9 @@ namespace klouds
                 node.noise         = 0.0f;
                 node.pan           = 0.0f;
                 node.decayMs       = 180.0f;
-                node.envAttackMs   = 40.0f;
+                node.envAttackMs   = 25.0f;
                 node.envDecayMs    = 180.0f;
-                node.envSustain    = 0.85f;
+                node.envSustain    = 0.90f;
                 node.envReleaseMs  = 220.0f;
                 node.colour        = slices[(size_t) i].colour;
                 node.name          = slices[(size_t) i].name;
@@ -518,9 +518,9 @@ namespace klouds
             node.detail          = (float) vt.getProperty ("detail", 1.0f);
             node.noise           = (float) vt.getProperty ("noise", 0.0f);
             node.pan             = (float) vt.getProperty ("pan", 0.0f);
-            node.envAttackMs     = (float) vt.getProperty ("envAttackMs", 40.0f);
+            node.envAttackMs     = (float) vt.getProperty ("envAttackMs", 25.0f);
             node.envDecayMs      = (float) vt.getProperty ("envDecayMs", 180.0f);
-            node.envSustain      = (float) vt.getProperty ("envSustain", 0.85f);
+            node.envSustain      = (float) vt.getProperty ("envSustain", 0.90f);
             node.envReleaseMs    = (float) vt.getProperty ("envReleaseMs", 220.0f);
             node.colour          = juce::Colour ((juce::uint32) (int) vt.getProperty ("colour", (int) 0xfff59e0b));
             node.name            = sd->name;
@@ -645,9 +645,9 @@ namespace klouds
                     const float decay     = (fields.size() >= 12) ? juce::jlimit (10.0f, 3000.0f, fields[11].getFloatValue()) : 180.0f;
                     const float rStart    = (fields.size() >= 14) ? juce::jlimit (0.0f, pos, fields[13].getFloatValue()) : std::max (0.0f, pos - 0.08f);
                     const float rEnd      = (fields.size() >= 15) ? juce::jlimit (pos, 1.0f, fields[14].getFloatValue()) : std::min (1.0f, pos + 0.08f);
-                    const float envA      = (fields.size() >= 16) ? juce::jlimit (5.0f, 2000.0f, fields[15].getFloatValue()) : 40.0f;
+                    const float envA      = (fields.size() >= 16) ? juce::jlimit (5.0f, 2000.0f, fields[15].getFloatValue()) : 25.0f;
                     const float envD      = (fields.size() >= 17) ? juce::jlimit (10.0f, 2000.0f, fields[16].getFloatValue()) : 180.0f;
-                    const float envS      = (fields.size() >= 18) ? juce::jlimit (0.0f, 1.0f, fields[17].getFloatValue()) : 0.85f;
+                    const float envS      = (fields.size() >= 18) ? juce::jlimit (0.0f, 1.0f, fields[17].getFloatValue()) : 0.90f;
                     const float envR      = (fields.size() >= 19) ? juce::jlimit (10.0f, 3000.0f, fields[18].getFloatValue()) : 220.0f;
                     juce::String grainPath;
                     if (fields.size() >= 13 && fields[12].isNotEmpty())
@@ -805,6 +805,7 @@ namespace klouds
     {
     public:
         static constexpr int kCtrlInterval = 32;
+        static constexpr int kMaxActiveMix = 4;
 
         KloudsOscillator() noexcept
         {
@@ -890,7 +891,7 @@ namespace klouds
             spawnCounter -= 1.0;
             if (spawnCounter <= 0.0)
             {
-                if (regionEnvGain > 0.002f)
+                if (activeMixCount > 0 && regionEnvGain > 0.001f)
                     spawnNextGrain (snap, baseDt);
                 spawnCounter += spawnInterval;
                 if (spawnCounter < 1.0)
@@ -1052,6 +1053,8 @@ namespace klouds
 
         void spawnNextGrain (const KloudsSnapshot* snap, double baseDt) noexcept
         {
+            if (activeMixCount <= 0) return;
+
             int slot = -1;
             for (int i = 0; i < kMaxPoolGrains; ++i)
             {
@@ -1059,7 +1062,17 @@ namespace klouds
             }
             if (slot < 0) return;
 
-            const int chosenIdx = (rand01() < weightB) ? nodeIdxB : nodeIdxA;
+            const float rPick = rand01();
+            int chosenIdx = activeNodeIndices[0];
+            for (int k = 0; k < activeMixCount; ++k)
+            {
+                if (rPick <= activeNodeCumWeights[(size_t) k])
+                {
+                    chosenIdx = activeNodeIndices[(size_t) k];
+                    break;
+                }
+            }
+
             if (chosenIdx < 0 || chosenIdx >= (int) snap->nodes.size()) return;
             if (chosenIdx < kMaxTimelineNodes && nodeEnvs[(size_t) chosenIdx].level <= 1.0e-4f) return;
 
@@ -1116,8 +1129,9 @@ namespace klouds
             const int count = std::min (kMaxTimelineNodes, (int) nodes.size());
             const double ctrlDt = (double) kCtrlInterval / std::max (1.0, sr);
 
-            int bestA = -1, bestB = -1;
-            float wA = 0.0f, wB = 0.0f;
+            activeMixCount = 0;
+            float sumWeights = 0.0f;
+            float maxLevel   = 0.0f;
 
             for (int i = 0; i < count; ++i)
             {
@@ -1161,47 +1175,55 @@ namespace klouds
 
                 if (ne.level > 1.0e-4f)
                 {
-                    if (ne.level > wA)
+                    maxLevel = std::max (maxLevel, ne.level);
+                    if (activeMixCount < kMaxActiveMix)
                     {
-                        bestB = bestA; wB = wA;
-                        bestA = i;     wA = ne.level;
-                    }
-                    else if (ne.level > wB)
-                    {
-                        bestB = i; wB = ne.level;
+                        activeNodeIndices[(size_t) activeMixCount] = i;
+                        activeNodeWeights[(size_t) activeMixCount] = ne.level;
+                        sumWeights += ne.level;
+                        ++activeMixCount;
                     }
                 }
             }
 
-            const float sumW = wA + wB;
-            if (sumW <= 1.0e-4f || bestA < 0)
+            if (activeMixCount == 0 || sumWeights <= 1.0e-4f)
             {
                 regionEnvGain = 0.0f;
                 return;
             }
 
-            regionEnvGain = std::clamp (std::max (wA, std::min (1.0f, sumW)), 0.0f, 1.0f);
-            nodeIdxA = bestA;
-            nodeIdxB = (bestB >= 0 && wB > 1.0e-4f) ? bestB : bestA;
-            weightB  = (nodeIdxA == nodeIdxB) ? 0.0f : (wB / sumW);
+            regionEnvGain = std::clamp (maxLevel, 0.0f, 1.0f);
 
-            const BakedKloudNode& bA = nodes[(size_t) nodeIdxA];
-            const BakedKloudNode& bB = nodes[(size_t) nodeIdxB];
+            double avgDens = 0.0;
+            double avgBody = 0.0;
+            float avgDetail = 0.0f;
+            float avgPitchRatio = 0.0f;
+            float accCum = 0.0f;
 
-            const double dens = std::clamp ((double) (bA.densityHz * (1.0f - weightB) + bB.densityHz * weightB), 1.0, 80.0);
-            spawnInterval = sr / dens;
+            for (int k = 0; k < activeMixCount; ++k)
+            {
+                const float w = activeNodeWeights[(size_t) k] / sumWeights;
+                accCum += w;
+                activeNodeCumWeights[(size_t) k] = (k == activeMixCount - 1) ? 1.0f : accCum;
 
-            const double avgBody = (double) (bA.sizeMs * (1.0f - weightB) + bB.sizeMs * weightB);
+                const BakedKloudNode& bn = nodes[(size_t) activeNodeIndices[(size_t) k]];
+                avgDens       += (double) bn.densityHz * (double) w;
+                avgBody       += (double) bn.sizeMs * (double) w;
+                avgDetail     += bn.detail * w;
+                avgPitchRatio += bn.pitchRatio * w;
+            }
+
+            const double totalDens = std::clamp (avgDens * (double) std::min (2, activeMixCount), 1.0, 120.0);
+            spawnInterval = sr / totalDens;
+
             const double effectiveDurSec = std::max (0.04, avgBody * 0.001);
-            const double overlap = std::min ((double) kMaxPoolGrains, std::max (1.0, dens * effectiveDurSec));
+            const double overlap = std::min ((double) kMaxPoolGrains, std::max (1.0, totalDens * effectiveDurSec));
             const float mGain = std::clamp (snap->masterGain, 0.0f, 8.0f);
             currentNormGain = (float) (3.6 / std::sqrt (overlap)) * mGain;
 
-            const float avgDetail = std::clamp (bA.detail * (1.0f - weightB) + bB.detail * weightB, 0.0f, 1.0f);
-            const float cutoff = 180.0f * std::pow (18000.0f / 180.0f, avgDetail);
+            const float cutoff = 180.0f * std::pow (18000.0f / 180.0f, std::clamp (avgDetail, 0.0f, 1.0f));
             smoothDetailCutoff.setTargetValue (cutoff);
 
-            const float avgPitchRatio = bA.pitchRatio * (1.0f - weightB) + bB.pitchRatio * weightB;
             const float targetHz = std::clamp ((float) (baseDt * sr) * avgPitchRatio, 40.0f, (float) (sr * 0.42));
             smoothNoiseHz.setTargetValue (targetHz);
 
@@ -1223,8 +1245,10 @@ namespace klouds
         bool hasInit = false;
         uint32_t rng = 1u;
 
-        int nodeIdxA = 0, nodeIdxB = 0;
-        float weightB = 0.0f;
+        int activeMixCount = 0;
+        std::array<int, kMaxActiveMix> activeNodeIndices {};
+        std::array<float, kMaxActiveMix> activeNodeWeights {};
+        std::array<float, kMaxActiveMix> activeNodeCumWeights {};
         float regionEnvGain = 0.0f;
         double spawnInterval = 2000.0, spawnCounter = 0.0;
         float currentNormGain = 1.0f;
