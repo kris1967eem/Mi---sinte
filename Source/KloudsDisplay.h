@@ -38,6 +38,9 @@ public:
         hoveredRegionLeftEdge = false;
         resizingRegionNode = -1;
         resizingRegionLeftEdge = false;
+        adsrPopupOpen = false;
+        draggingAdsrPoint = -1;
+        hoveredAdsrPoint = -1;
         lastRev = 0;
         repaint();
     }
@@ -88,8 +91,11 @@ public:
                 if (store != nullptr)
                 {
                     const float pos01 = xToTimelinePos ((float) x);
-                    if (store->loadGrainFileAtPos (juce::File (f), pos01) >= 0 && onSelectionChanged)
-                        onSelectionChanged();
+                    if (store->loadGrainFileAtPos (juce::File (f), pos01) >= 0)
+                    {
+                        adsrPopupOpen = true;
+                        if (onSelectionChanged) onSelectionChanged();
+                    }
                 }
                 break;
             }
@@ -324,9 +330,113 @@ public:
         }
     }
 
+    void paintOverChildren (juce::Graphics& g) override
+    {
+        if (! adsrPopupOpen || store == nullptr)
+            return;
+
+        const auto* node = store->getSelectedNode();
+        if (node == nullptr)
+            return;
+
+        const auto box = getAdsrBox();
+        if (box.isEmpty())
+            return;
+
+        g.setColour (juce::Colour (0xe60c1322));
+        g.fillRoundedRectangle (box, 7.0f);
+        g.setColour (node->colour.withAlpha (0.85f));
+        g.drawRoundedRectangle (box, 7.0f, 1.4f);
+
+        const auto closeR = getAdsrCloseRect();
+        g.setColour (juce::Colour (0xff1d2b44));
+        g.fillRoundedRectangle (closeR, 3.5f);
+        g.setColour (juce::Colours::white.withAlpha (0.85f));
+        g.setFont (juce::Font (juce::FontOptions (9.5f, juce::Font::bold)));
+        g.drawText ("X", closeR.toNearestInt(), juce::Justification::centred);
+
+        g.setColour (node->colour.brighter (0.25f));
+        g.setFont (juce::Font (juce::FontOptions (9.5f, juce::Font::bold)));
+        g.drawText ("ADSR  -  " + node->name.toUpperCase(),
+                    juce::roundToInt (box.getX() + 8.0f), juce::roundToInt (box.getY() + 3.0f),
+                    juce::roundToInt (box.getWidth() - 28.0f), 14, juce::Justification::left);
+
+        const auto graph = getAdsrGraphRect();
+        g.setColour (juce::Colour (0xff070b14));
+        g.fillRoundedRectangle (graph, 4.0f);
+        g.setColour (juce::Colour (0xff1d2e4a));
+        g.drawRoundedRectangle (graph, 4.0f, 0.8f);
+
+        const auto pts = getAdsrPoints (*node, graph);
+        const float baseY = graph.getBottom();
+
+        juce::Path fillP;
+        fillP.startNewSubPath (graph.getX(), baseY);
+        fillP.lineTo (pts[0]);
+        fillP.lineTo (pts[1]);
+        fillP.lineTo (pts[2]);
+        fillP.lineTo (pts[3]);
+        fillP.lineTo (pts[3].x, baseY);
+        fillP.closeSubPath();
+
+        g.setColour (node->colour.withAlpha (0.22f));
+        g.fillPath (fillP);
+
+        juce::Path strokeP;
+        strokeP.startNewSubPath (graph.getX(), baseY);
+        strokeP.lineTo (pts[0]);
+        strokeP.lineTo (pts[1]);
+        strokeP.lineTo (pts[2]);
+        strokeP.lineTo (pts[3]);
+        g.setColour (node->colour.brighter (0.25f));
+        g.strokePath (strokeP, juce::PathStrokeType (1.8f));
+
+        const char* labels[4] = { "A", "D", "S", "R" };
+        for (int i = 0; i < 4; ++i)
+        {
+            const bool active = (draggingAdsrPoint == i || hoveredAdsrPoint == i);
+            const float r = active ? 5.2f : 4.0f;
+            g.setColour (active ? juce::Colours::white : node->colour);
+            g.fillEllipse (pts[i].x - r, pts[i].y - r, r * 2.0f, r * 2.0f);
+            g.setColour (juce::Colour (0xff070b14));
+            g.drawEllipse (pts[i].x - r, pts[i].y - r, r * 2.0f, r * 2.0f, 1.2f);
+
+            g.setColour (juce::Colours::white.withAlpha (0.78f));
+            g.setFont (juce::Font (juce::FontOptions (8.5f, juce::Font::bold)));
+            g.drawText (labels[i], juce::roundToInt (pts[i].x - 7.0f), juce::roundToInt (pts[i].y - 14.0f),
+                        14, 11, juce::Justification::centred);
+        }
+
+        const juce::String info = "A:" + juce::String (juce::roundToInt (node->envAttackMs)) + "ms  "
+                                + "D:" + juce::String (juce::roundToInt (node->envDecayMs)) + "ms  "
+                                + "S:" + juce::String (juce::roundToInt (node->envSustain * 100.0f)) + "%  "
+                                + "R:" + juce::String (juce::roundToInt (node->envReleaseMs)) + "ms";
+        g.setColour (juce::Colours::white.withAlpha (0.75f));
+        g.setFont (juce::Font (juce::FontOptions (8.8f)));
+        g.drawText (info, juce::roundToInt (box.getX() + 6.0f), juce::roundToInt (box.getBottom() - 14.0f),
+                    juce::roundToInt (box.getWidth() - 12.0f), 12, juce::Justification::centred);
+    }
+
     void mouseMove (const juce::MouseEvent& e) override
     {
         if (store == nullptr) return;
+
+        if (adsrPopupOpen && getAdsrBox().contains (e.position))
+        {
+            const int ptIdx = findAdsrPointAt (e.position);
+            if (ptIdx != hoveredAdsrPoint)
+            {
+                hoveredAdsrPoint = ptIdx;
+                setMouseCursor (ptIdx >= 0 ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::PointingHandCursor);
+                repaint();
+            }
+            return;
+        }
+        if (hoveredAdsrPoint >= 0)
+        {
+            hoveredAdsrPoint = -1;
+            repaint();
+        }
 
         bool regLeft = false;
         const int regNode  = findRegionHandleAt (e.position, regLeft);
@@ -351,6 +461,25 @@ public:
     {
         if (store == nullptr) return;
 
+        if (adsrPopupOpen && getAdsrBox().contains (e.position))
+        {
+            if (getAdsrCloseRect().contains (e.position))
+            {
+                adsrPopupOpen = false;
+                draggingAdsrPoint = -1;
+                repaint();
+                return;
+            }
+            const int ptIdx = findAdsrPointAt (e.position);
+            if (ptIdx >= 0)
+            {
+                draggingAdsrPoint = ptIdx;
+                updateAdsrFromMouse (e.position);
+                return;
+            }
+            return;
+        }
+
         bool regLeft = false;
         const int regNode = findRegionHandleAt (e.position, regLeft);
         if (regNode >= 0)
@@ -369,12 +498,15 @@ public:
             if (e.mods.isRightButtonDown())
             {
                 store->removeNode (nodeIdx);
+                if (store->getNodes().empty())
+                    adsrPopupOpen = false;
                 if (onSelectionChanged) onSelectionChanged();
                 repaint();
                 return;
             }
             store->selectNode (nodeIdx);
             draggingTimelineNode = nodeIdx;
+            adsrPopupOpen = true;
             if (onSelectionChanged) onSelectionChanged();
             repaint();
             return;
@@ -406,6 +538,9 @@ public:
     {
         if (store == nullptr) return;
 
+        if (adsrPopupOpen && getAdsrBox().contains (e.position))
+            return;
+
         const int slIdx = findSliceAt (e.position);
         if (slIdx >= 0)
         {
@@ -416,6 +551,7 @@ public:
             }
             const float curPos = (posRaw != nullptr) ? posRaw->load (std::memory_order_relaxed) : 0.5f;
             store->addNode (slIdx, curPos);
+            adsrPopupOpen = true;
             if (onSelectionChanged) onSelectionChanged();
             repaint();
         }
@@ -424,6 +560,12 @@ public:
     void mouseDrag (const juce::MouseEvent& e) override
     {
         if (store == nullptr) return;
+
+        if (draggingAdsrPoint >= 0)
+        {
+            updateAdsrFromMouse (e.position);
+            return;
+        }
 
         if (resizingRegionNode >= 0)
         {
@@ -483,12 +625,14 @@ public:
         if (store == nullptr) return;
 
         store->display.previewSlice.store (-1, std::memory_order_relaxed);
+        draggingAdsrPoint = -1;
 
         if (draggingSliceIdx >= 0)
         {
             if (getTimelineArea().expanded (0.0f, 12.0f).contains (e.position))
             {
                 store->addNode (draggingSliceIdx, xToTimelinePos (e.position.x));
+                adsrPopupOpen = true;
                 if (onSelectionChanged) onSelectionChanged();
             }
             draggingSliceIdx = -1;
@@ -500,6 +644,110 @@ public:
     }
 
 private:
+    juce::Rectangle<float> getAdsrBox() const
+    {
+        const auto w = getWaveArea();
+        const float bw = bigMode ? std::min (240.0f, w.getWidth() * 0.45f) : std::min (190.0f, w.getWidth() * 0.68f);
+        const float bh = bigMode ? 96.0f : 72.0f;
+        return { w.getX() + 6.0f, w.getY() + 6.0f, bw, bh };
+    }
+
+    juce::Rectangle<float> getAdsrCloseRect() const
+    {
+        const auto b = getAdsrBox();
+        return { b.getRight() - 20.0f, b.getY() + 3.0f, 16.0f, 14.0f };
+    }
+
+    juce::Rectangle<float> getAdsrGraphRect() const
+    {
+        const auto b = getAdsrBox();
+        return b.withTrimmedTop (19.0f).withTrimmedBottom (16.0f).reduced (8.0f, 2.0f);
+    }
+
+    std::array<juce::Point<float>, 4> getAdsrPoints (const klouds::KloudNode& n, juce::Rectangle<float> g) const
+    {
+        const float w = std::max (20.0f, g.getWidth());
+        const float h = std::max (12.0f, g.getHeight());
+        const float x0 = g.getX();
+        const float yBot = g.getBottom();
+        const float yTop = g.getY();
+
+        const float aNorm = std::clamp ((n.envAttackMs - 5.0f) / 1995.0f, 0.0f, 1.0f);
+        const float dNorm = std::clamp ((n.envDecayMs - 10.0f) / 1990.0f, 0.0f, 1.0f);
+        const float sNorm = std::clamp (n.envSustain, 0.0f, 1.0f);
+        const float rNorm = std::clamp ((n.envReleaseMs - 10.0f) / 2990.0f, 0.0f, 1.0f);
+
+        const float ax = x0 + (0.04f + aNorm * 0.26f) * w;
+        const float dx = ax + (0.04f + dNorm * 0.26f) * w;
+        const float sx = dx + 0.14f * w;
+        const float rx = std::min (g.getRight(), sx + (0.04f + rNorm * 0.24f) * w);
+        const float sy = yBot - sNorm * h;
+
+        return { juce::Point<float> (ax, yTop),
+                 juce::Point<float> (dx, sy),
+                 juce::Point<float> (sx, sy),
+                 juce::Point<float> (rx, yBot) };
+    }
+
+    int findAdsrPointAt (juce::Point<float> pos) const
+    {
+        if (store == nullptr) return -1;
+        const auto* n = store->getSelectedNode();
+        if (n == nullptr) return -1;
+        const auto pts = getAdsrPoints (*n, getAdsrGraphRect());
+        int best = -1;
+        float bestD = 11.0f;
+        for (int i = 0; i < 4; ++i)
+        {
+            const float d = pos.getDistanceFrom (pts[(size_t) i]);
+            if (d < bestD) { bestD = d; best = i; }
+        }
+        return best;
+    }
+
+    void updateAdsrFromMouse (juce::Point<float> pos)
+    {
+        if (store == nullptr || draggingAdsrPoint < 0) return;
+        const int idx = store->getSelectedNodeIndex();
+        const auto* n = store->getSelectedNode();
+        if (idx < 0 || n == nullptr) return;
+
+        const auto g = getAdsrGraphRect();
+        const float w = std::max (20.0f, g.getWidth());
+        const float h = std::max (12.0f, g.getHeight());
+        const auto pts = getAdsrPoints (*n, g);
+
+        float aMs = n->envAttackMs;
+        float dMs = n->envDecayMs;
+        float sus = n->envSustain;
+        float rMs = n->envReleaseMs;
+
+        if (draggingAdsrPoint == 0)
+        {
+            const float norm = std::clamp (((pos.x - g.getX()) / w - 0.04f) / 0.26f, 0.0f, 1.0f);
+            aMs = 5.0f + norm * 1995.0f;
+        }
+        else if (draggingAdsrPoint == 1)
+        {
+            const float norm = std::clamp (((pos.x - pts[0].x) / w - 0.04f) / 0.26f, 0.0f, 1.0f);
+            dMs = 10.0f + norm * 1990.0f;
+            sus = std::clamp ((g.getBottom() - pos.y) / h, 0.0f, 1.0f);
+        }
+        else if (draggingAdsrPoint == 2)
+        {
+            sus = std::clamp ((g.getBottom() - pos.y) / h, 0.0f, 1.0f);
+        }
+        else if (draggingAdsrPoint == 3)
+        {
+            const float norm = std::clamp (((pos.x - pts[2].x) / w - 0.04f) / 0.24f, 0.0f, 1.0f);
+            rMs = 10.0f + norm * 2990.0f;
+        }
+
+        store->setNodeAdsr (idx, aMs, dMs, sus, rMs);
+        if (onSelectionChanged) onSelectionChanged();
+        repaint();
+    }
+
     juce::Rectangle<float> getWaveArea() const
     {
         auto r = getLocalBounds().toFloat().reduced (5.0f);
@@ -554,14 +802,11 @@ private:
             return -1;
         };
 
-        if (const int hitSel = checkNode (selIdx); hitSel >= 0)
-            return hitSel;
-
+        if (const int hitSel = checkNode (selIdx); hitSel >= 0) return hitSel;
         for (int i = 0; i < (int) nodes.size(); ++i)
         {
             if (i == selIdx) continue;
-            if (const int hit = checkNode (i); hit >= 0)
-                return hit;
+            if (const int hit = checkNode (i); hit >= 0) return hit;
         }
         return -1;
     }
@@ -571,11 +816,8 @@ private:
         if (store == nullptr) return -1;
         const auto w = getWaveArea();
         if (! w.contains (pos)) return -1;
-
         const auto& slices = store->getSlices();
-        const float wX = w.getX();
-        const float wW = std::max (8.0f, w.getWidth());
-
+        const float wX = w.getX(), wW = std::max (8.0f, w.getWidth());
         for (int i = 0; i < (int) slices.size(); ++i)
         {
             const float x0 = wX + slices[(size_t) i].start01 * wW;
@@ -591,7 +833,6 @@ private:
         if (store == nullptr) return -1;
         const auto w = getWaveArea();
         if (! w.contains (pos)) return -1;
-
         const float normX = xToWavePos (pos.x);
         const auto& slices = store->getSlices();
         for (int i = 0; i < (int) slices.size(); ++i)
@@ -605,19 +846,14 @@ private:
         if (store == nullptr) return -1;
         const auto tl = getTimelineArea();
         if (! tl.expanded (0.0f, 6.0f).contains (pos)) return -1;
-
         const float padX = bigMode ? 14.0f : 9.0f;
-        const float x0 = tl.getX() + padX;
-        const float w  = std::max (8.0f, tl.getWidth() - padX * 2.0f);
-        const float y  = tl.getCentreY();
-
+        const float x0 = tl.getX() + padX, w = std::max (8.0f, tl.getWidth() - padX * 2.0f), y = tl.getCentreY();
         const auto& nodes = store->getNodes();
         float bestDist = bigMode ? 14.0f : 9.0f;
         int best = -1;
         for (int i = 0; i < (int) nodes.size(); ++i)
         {
-            const float nx = x0 + nodes[(size_t) i].timelinePos * w;
-            const float d = pos.getDistanceFrom ({ nx, y });
+            const float d = pos.getDistanceFrom ({ x0 + nodes[(size_t) i].timelinePos * w, y });
             if (d < bestDist) { bestDist = d; best = i; }
         }
         return best;
@@ -631,9 +867,7 @@ private:
         const float basePos = (posRaw != nullptr) ? posRaw->load (std::memory_order_relaxed) : 0.5f;
         if (rev != lastRev || std::abs (ph - lastPlayhead) > 0.002f || std::abs (basePos - lastBasePos) > 0.002f)
         {
-            lastRev = rev;
-            lastPlayhead = ph;
-            lastBasePos = basePos;
+            lastRev = rev; lastPlayhead = ph; lastBasePos = basePos;
             repaint();
         }
     }
@@ -643,24 +877,16 @@ private:
     juce::String unitPrefix;
     std::atomic<float>* posRaw = nullptr;
 
-    bool bigMode = false;
-    bool fileDragOver = false;
-    bool draggingGrainPreset = false;
-    int hoveredSliceIdx = -1;
-    int hoveredEdgeSlice = -1;
-    int draggingSliceIdx = -1;
-    int draggingTimelineNode = -1;
-    int resizingSliceIdx = -1;
-    bool resizingStartEdge = false;
-    int hoveredRegionNode = -1;
-    bool hoveredRegionLeftEdge = false;
-    int resizingRegionNode = -1;
-    bool resizingRegionLeftEdge = false;
+    bool bigMode = false, fileDragOver = false, draggingGrainPreset = false;
+    int hoveredSliceIdx = -1, hoveredEdgeSlice = -1, draggingSliceIdx = -1, draggingTimelineNode = -1;
+    int resizingSliceIdx = -1, hoveredRegionNode = -1, resizingRegionNode = -1;
+    bool resizingStartEdge = false, hoveredRegionLeftEdge = false, resizingRegionLeftEdge = false;
+    bool adsrPopupOpen = false;
+    int draggingAdsrPoint = -1, hoveredAdsrPoint = -1;
     juce::Point<float> dragPos;
 
     uint32_t lastRev = 0;
-    float lastPlayhead = -2.0f;
-    float lastBasePos = -1.0f;
+    float lastPlayhead = -2.0f, lastBasePos = -1.0f;
 };
 
 
