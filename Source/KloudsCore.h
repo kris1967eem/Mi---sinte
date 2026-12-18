@@ -823,19 +823,21 @@ namespace klouds
             detailFilterL.setType (juce::dsp::StateVariableTPTFilterType::lowpass);
             detailFilterR.setType (juce::dsp::StateVariableTPTFilterType::lowpass);
 
-            exciterHpL.prepare (spec); exciterHpR.prepare (spec);
-            exciterHpL.setType (juce::dsp::StateVariableTPTFilterType::highpass);
-            exciterHpR.setType (juce::dsp::StateVariableTPTFilterType::highpass);
-            exciterHpL.setCutoffFrequency (1600.0f); exciterHpR.setCutoffFrequency (1600.0f);
-            exciterHpL.setResonance (0.707f); exciterHpR.setResonance (0.707f);
+            airShelfL.prepare (spec); airShelfR.prepare (spec);
+            airShelfL.coefficients = juce::dsp::IIR::Coefficients<float>::makeHighShelf (sr, 2400.0f, 0.707f, 1.0f);
+            airShelfR.coefficients = juce::dsp::IIR::Coefficients<float>::makeHighShelf (sr, 2400.0f, 0.707f, 1.0f);
 
             tunedNoiseFilterL.prepare (spec); tunedNoiseFilterR.prepare (spec);
             tunedNoiseFilterL.setType (juce::dsp::StateVariableTPTFilterType::bandpass);
             tunedNoiseFilterR.setType (juce::dsp::StateVariableTPTFilterType::bandpass);
 
+            tunedNoiseOctL.prepare (spec); tunedNoiseOctR.prepare (spec);
+            tunedNoiseOctL.setType (juce::dsp::StateVariableTPTFilterType::bandpass);
+            tunedNoiseOctR.setType (juce::dsp::StateVariableTPTFilterType::bandpass);
+
             smoothPos.reset (sr, 0.010);
             smoothDetailCutoff.reset (sr, 0.015);
-            smoothNoiseHz.reset (sr, 0.015);
+            smoothNoiseHz.reset (sr, 0.008);
             reset (0.0f);
         }
 
@@ -846,10 +848,11 @@ namespace klouds
             for (auto& g : pool) g.active = false;
             for (auto& ne : nodeEnvs) { ne.stage = 0; ne.level = 0.0f; }
             activeGrains = 0; spawnCounter = 0.0;
-            noiseHoldL = 0.0f; noiseHoldR = 0.0f; noiseHoldCounter = 0;
             detailFilterL.reset(); detailFilterR.reset();
-            exciterHpL.reset(); exciterHpR.reset();
+            airShelfL.reset(); airShelfR.reset();
             tunedNoiseFilterL.reset(); tunedNoiseFilterR.reset();
+            tunedNoiseOctL.reset(); tunedNoiseOctR.reset();
+            lastShelfDetail = -1.0f;
             hasInit = false;
         }
 
@@ -916,33 +919,43 @@ namespace klouds
                 activeGrains = countAlive;
 
                 float bL = accL, bR = accR;
+
+                // DETAIL limpio sin aliasing: < 0.5 poda parciales (LPF); > 0.5 realza parciales altos (High-Shelf puro)
                 if (blockDetail < 0.495f)
-                { bL = detailFilterL.processSample (0, bL); bR = detailFilterR.processSample (0, bR); }
+                {
+                    bL = detailFilterL.processSample (0, bL);
+                    bR = detailFilterR.processSample (0, bR);
+                }
                 else if (blockDetail > 0.505f)
                 {
-                    const float excAmt = (blockDetail - 0.5f) * 2.0f;
-                    const float hiL = exciterHpL.processSample (0, bL);
-                    const float hiR = exciterHpR.processSample (0, bR);
-                    bL += (std::tanh (hiL * (1.8f + excAmt * 4.5f)) - hiL * 0.65f) * (excAmt * 0.85f);
-                    bR += (std::tanh (hiR * (1.8f + excAmt * 4.5f)) - hiR * 0.65f) * (excAmt * 0.85f);
+                    bL = airShelfL.processSample (bL);
+                    bR = airShelfR.processSample (bR);
                 }
 
+                // NOISE: crossfade progresivo hacia ruido resonante afinado (Q alto) tocable en el teclado
                 if (blockNoise > 0.005f)
                 {
-                    if (--noiseHoldCounter <= 0)
-                    {
-                        noiseHoldL = rand01() * 2.0f - 1.0f; noiseHoldR = rand01() * 2.0f - 1.0f;
-                        noiseHoldCounter = std::max (1, (int) (1.0f + (1.0f - blockNoise) * 14.0f));
-                    }
-                    const float sigEnv = std::max (0.08f, 0.5f * (std::abs (bL) + std::abs (bR)));
-                    const float rL = ((rand01() * 2.0f - 1.0f) * 0.65f + noiseHoldL * 0.35f) * sigEnv;
-                    const float rR = ((rand01() * 2.0f - 1.0f) * 0.65f + noiseHoldR * 0.35f) * sigEnv;
-                    const float tL = tunedNoiseFilterL.processSample (0, rL) * 2.4f;
-                    const float tR = tunedNoiseFilterR.processSample (0, rR) * 2.4f;
-                    bL = bL * (1.0f - blockNoise * 0.25f) + (tL * 0.7f + rL * 0.45f) * blockNoise;
-                    bR = bR * (1.0f - blockNoise * 0.25f) + (tR * 0.7f + rR * 0.45f) * blockNoise;
+                    const float sigEnv = std::max (0.015f, 0.5f * (std::abs (bL) + std::abs (bR)));
+                    const float whiteL = (rand01() * 2.0f - 1.0f) * sigEnv;
+                    const float whiteR = (rand01() * 2.0f - 1.0f) * sigEnv;
+
+                    const float pitchGainComp = std::clamp (std::sqrt (lastTargetHz / 261.625f), 0.55f, 2.2f);
+                    const float tunedFundL = tunedNoiseFilterL.processSample (0, whiteL) * 4.8f * pitchGainComp;
+                    const float tunedFundR = tunedNoiseFilterR.processSample (0, whiteR) * 4.8f * pitchGainComp;
+                    const float tunedOctL  = tunedNoiseOctL.processSample (0, whiteL) * 2.4f * pitchGainComp;
+                    const float tunedOctR  = tunedNoiseOctR.processSample (0, whiteR) * 2.4f * pitchGainComp;
+
+                    const float tunedL = tunedFundL + tunedOctL;
+                    const float tunedR = tunedFundR + tunedOctR;
+
+                    const float dryW = std::cos (blockNoise * 1.5707963f);
+                    const float wetW = std::sin (blockNoise * 1.5707963f);
+                    bL = bL * dryW + tunedL * wetW;
+                    bR = bR * dryW + tunedR * wetW;
                 }
-                dstL[n] = bL; dstR[n] = bR;
+
+                dstL[n] = bL;
+                dstR[n] = bR;
             }
         }
     private:
@@ -1109,20 +1122,38 @@ namespace klouds
 
             if (! hasInit)
             {
-                smoothDetailCutoff.setCurrentAndTargetValue (cutoff); smoothNoiseHz.setCurrentAndTargetValue (targetHz);
+                smoothDetailCutoff.setCurrentAndTargetValue (cutoff);
+                smoothNoiseHz.setCurrentAndTargetValue (targetHz);
                 detailFilterL.setCutoffFrequency (cutoff); detailFilterR.setCutoffFrequency (cutoff);
-                detailFilterL.setResonance (0.85f); detailFilterR.setResonance (0.85f);
+                detailFilterL.setResonance (0.75f); detailFilterR.setResonance (0.75f);
                 tunedNoiseFilterL.setCutoffFrequency (targetHz); tunedNoiseFilterR.setCutoffFrequency (targetHz);
-                tunedNoiseFilterL.setResonance (4.5f); tunedNoiseFilterR.setResonance (4.5f);
+                tunedNoiseFilterL.setResonance (34.0f); tunedNoiseFilterR.setResonance (34.0f);
+                tunedNoiseOctL.setCutoffFrequency (std::min (targetHz * 2.0f, (float) (sr * 0.45)));
+                tunedNoiseOctR.setCutoffFrequency (std::min (targetHz * 2.0f, (float) (sr * 0.45)));
+                tunedNoiseOctL.setResonance (28.0f); tunedNoiseOctR.setResonance (28.0f);
+                lastTargetHz = targetHz;
                 hasInit = true;
             }
             else
             {
-                smoothDetailCutoff.setTargetValue (cutoff); smoothNoiseHz.setTargetValue (targetHz);
+                smoothDetailCutoff.setTargetValue (cutoff);
+                smoothNoiseHz.setTargetValue (targetHz);
                 const float cHz = smoothDetailCutoff.skip (chunkSamples);
                 const float nHz = smoothNoiseHz.skip (chunkSamples);
+                lastTargetHz = nHz;
                 detailFilterL.setCutoffFrequency (cHz); detailFilterR.setCutoffFrequency (cHz);
                 tunedNoiseFilterL.setCutoffFrequency (nHz); tunedNoiseFilterR.setCutoffFrequency (nHz);
+                const float octHz = std::min (nHz * 2.0f, (float) (sr * 0.45));
+                tunedNoiseOctL.setCutoffFrequency (octHz); tunedNoiseOctR.setCutoffFrequency (octHz);
+            }
+
+            if (blockDetail > 0.505f && std::abs (blockDetail - lastShelfDetail) > 0.005f)
+            {
+                lastShelfDetail = blockDetail;
+                const float boostNorm = (blockDetail - 0.5f) * 2.0f;
+                const float shelfGain = 1.0f + boostNorm * 2.8f; // hasta +11.5 dB limpios sin aliasing
+                *airShelfL.coefficients = *juce::dsp::IIR::Coefficients<float>::makeHighShelf (sr, 2400.0f, 0.707f, shelfGain);
+                *airShelfR.coefficients = *juce::dsp::IIR::Coefficients<float>::makeHighShelf (sr, 2400.0f, 0.707f, shelfGain);
             }
         }
 
@@ -1130,16 +1161,18 @@ namespace klouds
         double sr = 44100.0, spawnInterval = 2000.0, spawnCounter = 0.0;
         bool hasInit = false;
         uint32_t rng = 1u;
-        int activeMixCount = 0, activeGrains = 0, noiseHoldCounter = 0;
+        int activeMixCount = 0, activeGrains = 0;
         std::array<int, kMaxActiveMix> activeNodeIndices {};
         std::array<float, kMaxActiveMix> activeNodeWeights {};
         std::array<float, kMaxActiveMix> activeNodeCumWeights {};
-        float regionEnvGain = 0.0f, currentNormGain = 1.0f, blockDetail = 0.5f, blockNoise = 0.0f, noiseHoldL = 0.0f, noiseHoldR = 0.0f;
+        float regionEnvGain = 0.0f, currentNormGain = 1.0f, blockDetail = 0.5f, blockNoise = 0.0f;
+        float lastShelfDetail = -1.0f, lastTargetHz = 261.625f;
         std::array<PoolGrain, kMaxPoolGrains> pool {};
         std::array<NodeEnvState, kMaxTimelineNodes> nodeEnvs {};
         juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothPos;
         juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> smoothDetailCutoff, smoothNoiseHz;
-        juce::dsp::StateVariableTPTFilter<float> detailFilterL, detailFilterR, exciterHpL, exciterHpR, tunedNoiseFilterL, tunedNoiseFilterR;
+        juce::dsp::StateVariableTPTFilter<float> detailFilterL, detailFilterR, tunedNoiseFilterL, tunedNoiseFilterR, tunedNoiseOctL, tunedNoiseOctR;
+        juce::dsp::IIR::Filter<float> airShelfL, airShelfR;
     };
 
     class KloudsPreviewPlayer
