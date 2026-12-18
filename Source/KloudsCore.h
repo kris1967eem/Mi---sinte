@@ -1033,18 +1033,19 @@ namespace klouds
             const double leftSpan  = std::max (0.005, (double) (bn.timelinePos - bn.regionStart01));
             const double rightSpan = std::max (0.005, (double) (bn.regionEnd01 - bn.timelinePos));
             const double totalSpan = leftSpan + rightSpan;
-            const double spanScale = std::clamp (totalSpan / 0.10, 0.35, 2.2);
+            const double spanScale = std::clamp (totalSpan / 0.12, 0.40, 2.2);
 
-            const double bodyMs    = std::clamp ((double) bn.sizeMs * spanScale, 35.0, 900.0);
-            const double attackMs  = std::clamp (bodyMs * std::clamp (leftSpan / 0.08, 0.15, 0.40), 8.0, 260.0);
-            const double releaseMs = std::clamp (bodyMs * std::clamp (rightSpan / 0.08, 0.20, 0.45), 12.0, 360.0);
-            const double sustainMs = std::max (20.0, bodyMs * 0.65);
+            const double bodyMs    = std::clamp ((double) bn.sizeMs * spanScale, 40.0, 900.0);
+            const double attackMs  = std::clamp (leftSpan * 1800.0, 6.0, 650.0);
+            const double releaseMs = std::clamp (rightSpan * 1800.0, 12.0, 750.0);
+            const double sustainMs = std::max (20.0, bodyMs * 0.55);
             const double totalMs   = attackMs + sustainMs + releaseMs;
+
             const double totalSamples = std::max (96.0, totalMs * 0.001 * sr);
             gr.phase = 0.0f;
             gr.phaseInc = (float) (1.0 / totalSamples);
-            gr.attackEnd  = (float) std::clamp (attackMs / totalMs, 0.05, 0.42);
-            gr.decayStart = (float) std::clamp ((attackMs + sustainMs) / totalMs, (double) gr.attackEnd + 0.05, 0.92);
+            gr.attackEnd  = (float) std::clamp (attackMs / totalMs, 0.03, 0.65);
+            gr.decayStart = (float) std::clamp ((attackMs + sustainMs) / totalMs, (double) gr.attackEnd + 0.05, 0.94);
 
             const float spreadPan = (rand01() * 2.0f - 1.0f) * std::clamp (bn.spread, 0.0f, 1.0f);
             const int pi = std::clamp ((int) ((spreadPan * 0.5f + 0.5f) * (float) (kPanSteps - 1) + 0.5f), 0, kPanSteps - 1);
@@ -1070,25 +1071,23 @@ namespace klouds
             for (int i = 0; i < count; ++i)
             {
                 const auto& nd = nodes[(size_t) i];
-                const float rStart = (i == 0 && nd.regionStart01 <= 0.06f) ? 0.0f : nd.regionStart01;
-                const float rEnd   = (i == count - 1 && nd.regionEnd01 >= 0.92f) ? 1.0f : nd.regionEnd01;
+                const float rStart = (i == 0 && nd.regionStart01 <= 0.01f) ? 0.0f : nd.regionStart01;
+                const float rEnd   = (i == count - 1 && nd.regionEnd01 >= 0.99f) ? 1.0f : nd.regionEnd01;
 
                 if (pos01 >= rStart && pos01 <= rEnd)
                 {
                     float envW = 1.0f;
-                    if (pos01 < nd.timelinePos && rStart > 0.001f)
+                    if (pos01 < nd.timelinePos && rStart > 0.0005f)
                     {
                         const float leftW = std::max (0.004f, nd.timelinePos - rStart);
                         const float normL = std::clamp ((pos01 - rStart) / leftW, 0.0f, 1.0f);
-                        const float ramp = std::min (1.0f, normL / 0.30f);
-                        envW = ramp * ramp * (3.0f - 2.0f * ramp);
+                        envW = normL * normL * (3.0f - 2.0f * normL);
                     }
-                    else if (pos01 > nd.timelinePos && rEnd < 0.999f)
+                    else if (pos01 > nd.timelinePos && rEnd < 0.9995f)
                     {
                         const float rightW = std::max (0.004f, rEnd - nd.timelinePos);
                         const float normR = std::clamp ((rEnd - pos01) / rightW, 0.0f, 1.0f);
-                        const float ramp = std::min (1.0f, normR / 0.30f);
-                        envW = ramp * ramp * (3.0f - 2.0f * ramp);
+                        envW = normR * normR * (3.0f - 2.0f * normR);
                     }
 
                     if (envW > wA)
