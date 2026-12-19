@@ -803,7 +803,7 @@ namespace frakments
             nodeGains.fill (0.0f);
             activeIdxA = 0; activeIdxB = -1;
             hasInitGains = false; hasInitControl = false;
-            lastSnapGen = 0; lastNodeCount = 0; ctrlCounter = 0;
+            lastNodeCount = 0; ctrlCounter = 0;
             envTimeCursor = 0.0f; envDirection = 1.0f;
             fmPhase = 0u; globalCtrl = {}; hasGlobalCtrl = false;
         }
