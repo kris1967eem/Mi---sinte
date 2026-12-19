@@ -20,7 +20,7 @@ namespace frakments
     inline constexpr int kAnalysisFftSize  = 1 << kAnalysisFftOrder; // 4096
     inline constexpr int kPartFftOrder     = 13;
     inline constexpr int kPartFftSize      = 1 << kPartFftOrder;     // 8192
-    inline constexpr int kFragRawLen       = 12288;                  // ~0.28 s: grano preciso y localizado
+    inline constexpr int kFragRawLen       = 32768;                  // ~0.75 s: equilibrio entre precisión y calidez viva
     inline constexpr int kMaxPartials      = 64;                     // 64 parciales espectrales
     inline constexpr int kEnvFrames        = 16;                     // 16 frames rápidos de evolución temporal
     inline constexpr int kMaxCloudFrags    = 36;
@@ -448,10 +448,22 @@ namespace frakments
         }
         if (kept.empty()) return audio;
 
+        // Localizar el pico fundamental dominante (más fuerte en la zona grave/media) y ponerlo en p = 0
+        int fundIdx = 0;
+        float bestFundScore = -1.0f;
+        for (int idx = 0; idx < (int) kept.size(); ++idx)
+        {
+            const float fScore = kept[(size_t) idx].score / (1.0f + kept[(size_t) idx].hz / 320.0f);
+            if (fScore > bestFundScore) { bestFundScore = fScore; fundIdx = idx; }
+        }
+        const PeakCand fundPeak = kept[(size_t) fundIdx];
+        kept.erase (kept.begin() + fundIdx);
         std::sort (kept.begin(), kept.end(), [] (const PeakCand& a, const PeakCand& b) { return a.hz < b.hz; });
+        kept.insert (kept.begin(), fundPeak);
+
         double totalPow = 0.0;
         for (const auto& k : kept) totalPow += 0.5 * (k.ampL * k.ampL + k.ampR * k.ampR);
-        const float normGain = (totalPow > 1.0e-12) ? (0.36f / (float) std::sqrt (totalPow)) : 0.0f;
+        const float normGain = (totalPow > 1.0e-12) ? (0.40f / (float) std::sqrt (totalPow)) : 0.0f;
 
         const float rootHz = audio->refFreqHz;
 
@@ -552,7 +564,6 @@ namespace frakments
             }
         }
         audio->detectedFreqHz = detectedHz;
-        std::array<bool, 256> usedHarmonic {};
         const int count = (int) kept.size();
 
         for (int p = 0; p < count; ++p)
@@ -560,11 +571,10 @@ namespace frakments
             const auto& k = kept[(size_t) p];
             Partial& dst = audio->partials[(size_t) p];
             dst.naturalRatio = k.hz / rootHz;
-
-            const int hNum = std::clamp ((int) std::round (dst.naturalRatio), 1, 255);
-            dst.harmonicIdx = (float) hNum;
-            if (! usedHarmonic[(size_t) hNum]) { usedHarmonic[(size_t) hNum] = true; dst.straightGain = 1.0f; }
-            else { dst.straightGain = 0.0f; }
+            // Cuantización suave al semitono más cercano (12-TET) para Straighten musical sin ring mod
+            const float semisFromRoot = 12.0f * std::log2 (std::max (0.05f, dst.naturalRatio));
+            dst.harmonicIdx = std::exp2 (std::round (semisFromRoot) / 12.0f);
+            dst.straightGain = 1.0f;
 
             dst.ampL = k.ampL * normGain; dst.ampR = k.ampR * normGain; dst.diffRad = k.diffRad;
 
@@ -1179,11 +1189,11 @@ namespace frakments
                 const float effOrganic  = std::clamp (bn.organicAmt + (hasGlobalCtrl ? (globalCtrl.organic - 0.5f) : 0.0f), 0.0f, 1.0f);
                 const float effSpread   = std::clamp (bn.spreadAmt + (hasGlobalCtrl ? (globalCtrl.spread - 0.35f) : 0.0f), 0.0f, 1.0f);
 
-                // A 0% (effDetail <= 0.04) solo suena p=0 como seno puro; al subir abre progresivamente los 64 parciales
-                const float activeDetail  = std::clamp ((effDetail - 0.03f) / 0.97f, 0.0f, 1.0f);
-                const float detailCurve   = std::pow (activeDetail, 1.85f);
+                // DETAIL: a 0% deja únicamente p=0 (seno puro sin alterar frecuencia -> cero ring mod)
+                const float activeDetail  = std::clamp ((effDetail - 0.02f) / 0.98f, 0.0f, 1.0f);
+                const float detailCurve   = std::pow (activeDetail, 1.75f);
                 const float maxActiveHarm = detailCurve * (float) std::max (1, pn - 1);
-                const float pureSineAmt   = std::clamp (1.0f - effDetail * 5.0f, 0.0f, 1.0f);
+                const float pureSineBoost = std::clamp (1.0f - effDetail * 3.5f, 0.0f, 1.0f);
 
                 const float panAngle = (std::clamp (bn.pan, -1.0f, 1.0f) + 1.0f) * 0.78539816f;
                 const float tPanL = std::cos (panAngle) * 1.41421356f * bn.level;
@@ -1208,12 +1218,12 @@ namespace frakments
                 {
                     const auto& pr = ba.partials[(size_t) p];
                     const float wDet = (p == 0) ? 1.0f : (activeDetail <= 0.0f ? 0.0f : std::clamp (maxActiveHarm - (float) (p - 1), 0.0f, 1.0f));
-                    const float baseRatio = (p == 0) ? pr.naturalRatio : (pr.naturalRatio + (pr.harmonicIdx - pr.naturalRatio) * effStraight);
-                    const float ratioNow = (p == 0) ? (baseRatio + (1.0f - baseRatio) * pureSineAmt) : baseRatio;
+                    const float ratioNow = (p == 0) ? pr.naturalRatio : (pr.naturalRatio + (pr.harmonicIdx - pr.naturalRatio) * effStraight);
 
                     const float driftVal = driftWalk[(size_t) ((p + (int) (voiceSeed * 7.0)) & 7)];
-                    const double detuneRatio = (p == 0) ? (1.0 + (double) driftVal * 0.0005 * (double) effOrganic * (1.0 - (double) pureSineAmt))
-                                                        : (1.0 + (double) driftVal * 0.0038 * (double) effOrganic);
+                    const float orgScale = effOrganic * (1.0f - effStraight * 0.85f);
+                    const double detuneRatio = (p == 0) ? (1.0 + (double) driftVal * 0.0005 * (double) orgScale)
+                                                        : (1.0 + (double) driftVal * 0.0042 * (double) orgScale);
                     const double inc = baseDt * (double) bn.pitchRatio * (double) ratioNow * detuneRatio;
 
                     const float aa = inc > 0.39 ? std::clamp ((float) ((0.47 - inc) / 0.08), 0.0f, 1.0f) : 1.0f;
@@ -1221,16 +1231,15 @@ namespace frakments
 
                     const float rawEnv = pr.timeEnv[(size_t) f0] * (1.0f - fAlpha) + pr.timeEnv[(size_t) f1] * fAlpha;
                     const float dynEnv = rawEnv * (1.0f - effStraight) + 1.0f * effStraight;
-                    const float straightAtten = 1.0f - (1.0f - pr.straightGain) * effStraight;
-                    const float orgAmp = (p == 0) ? 1.0f : std::clamp (1.0f + driftVal * 0.38f * effOrganic, 0.35f, 1.65f);
-                    const float envScale = aa * wDet * dynEnv * straightAtten * orgAmp;
+                    const float orgAmp = (p == 0) ? 1.0f : std::clamp (1.0f + driftVal * 0.42f * orgScale, 0.35f, 1.65f);
+                    const float envScale = aa * wDet * dynEnv * orgAmp;
 
                     float targetL = pr.ampL * envScale;
                     float targetR = pr.ampR * envScale;
-                    if (p == 0 && pureSineAmt > 0.0f)
+                    if (p == 0 && pureSineBoost > 0.0f)
                     {
-                        targetL = targetL * (1.0f - pureSineAmt) + 0.30f * pureSineAmt;
-                        targetR = targetR * (1.0f - pureSineAmt) + 0.30f * pureSineAmt;
+                        targetL = targetL * (1.0f - pureSineBoost) + 0.32f * pureSineBoost;
+                        targetR = targetR * (1.0f - pureSineBoost) + 0.32f * pureSineBoost;
                     }
 
                     if (! st.init)
