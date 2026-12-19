@@ -51,11 +51,12 @@ private:
         LfoWaveDisplay waveDisplay;
         juce::ComboBox dest;
         FlatPillButton syncBtn { "FREE", juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
+        FlatPillButton amtUniBtn { "BI", juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
         juce::ToggleButton retrig, poly;
         juce::TextButton loadBtn;
         Knob rate, amt, fade, phase;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> destA;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> syncA, retrigA, polyA;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> syncA, retrigA, polyA, amtUniA;
     };
 
     void timerCallback() override;
@@ -319,6 +320,8 @@ private:
 
     std::array<std::atomic<float>*, kNumLfos> lfoSyncRaw {};
     std::array<bool, kNumLfos> cachedLfoSync {};
+    std::array<std::atomic<float>*, kNumLfos> lfoAmtUniRaw {};
+    std::array<bool, kNumLfos> cachedLfoAmtUni {};
 
     std::array<std::array<std::atomic<float>*, diffrakt::kNumOscKinds>, diffrakt::kNumLayers> allOnRaws {};
     int lastMidiPulse = 0;
