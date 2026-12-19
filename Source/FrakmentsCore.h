@@ -20,7 +20,7 @@ namespace frakments
     inline constexpr int kAnalysisFftSize  = 1 << kAnalysisFftOrder; // 4096
     inline constexpr int kPartFftOrder     = 13;
     inline constexpr int kPartFftSize      = 1 << kPartFftOrder;     // 8192
-    inline constexpr int kFragRawLen       = 49152;                  // ~1.1 s de audio vivo
+    inline constexpr int kFragRawLen       = 12288;                  // ~0.28 s: grano preciso y localizado
     inline constexpr int kMaxPartials      = 64;                     // 64 parciales espectrales
     inline constexpr int kEnvFrames        = 16;                     // 16 frames rápidos de evolución temporal
     inline constexpr int kMaxCloudFrags    = 36;
@@ -117,6 +117,7 @@ namespace frakments
         uint64_t cloudGeneration = 0;
         int cloudIndex = -1;
         float refFreqHz = kC3Hz;
+        float detectedFreqHz = kC3Hz;
         float bakedSampleRate = 44100.0f;
         float noisiness = 0.2f;
         int numPartials = 0;
@@ -453,8 +454,105 @@ namespace frakments
         const float normGain = (totalPow > 1.0e-12) ? (0.36f / (float) std::sqrt (totalPow)) : 0.0f;
 
         const float rootHz = audio->refFreqHz;
-        const float fundHarmBase = std::max (27.5f, kept[0].hz);
-        std::array<bool, 128> usedHarmonic {};
+
+        // Detección de fundamental (f0) por coincidencia armónica sobre los picos espectrales ya extraídos
+        float detectedHz = rootHz;
+        {
+            float maxPeakScore = 0.0f;
+            for (const auto& k : kept)
+                maxPeakScore = std::max (maxPeakScore, k.score);
+
+            std::vector<PeakCand> strong;
+            strong.reserve (kept.size());
+            double totalScore = 0.0;
+            for (const auto& k : kept)
+            {
+                if (k.score >= maxPeakScore * 0.08f && k.hz >= 35.0f && k.hz <= 4200.0f)
+                {
+                    strong.push_back (k);
+                    totalScore += (double) k.score;
+                }
+            }
+
+            if (strong.size() == 1)
+            {
+                detectedHz = std::clamp (strong[0].hz, 27.5f, 4186.0f);
+            }
+            else if (strong.size() > 1 && totalScore > 1.0e-9)
+            {
+                auto top = strong;
+                std::sort (top.begin(), top.end(), [] (const PeakCand& a, const PeakCand& b) { return a.score > b.score; });
+                if (top.size() > 12)
+                    top.resize (12);
+
+                std::vector<float> f0Cands;
+                f0Cands.reserve (top.size() * 3);
+                for (const auto& t : top)
+                    for (int div = 1; div <= 3; ++div)
+                    {
+                        const float f = t.hz / (float) div;
+                        if (f >= 35.0f && f <= 2000.0f)
+                            f0Cands.push_back (f);
+                    }
+
+                float bestF0 = top[0].hz;
+                double bestVal = -1.0;
+
+                for (float f0 : f0Cands)
+                {
+                    double matchedEnergy = 0.0, oddEnergy = 0.0, evenEnergy = 0.0, hasFund = 0.0;
+                    for (const auto& p : strong)
+                    {
+                        const int h = std::max (1, (int) std::round (p.hz / f0));
+                        if (h > 24) continue;
+                        const float err = std::abs (p.hz - (float) h * f0) / std::max (p.hz, 1.0f);
+                        if (err <= 0.035f)
+                        {
+                            const double fit = 1.0 - (double) (err / 0.035f) * 0.5;
+                            const double w = (double) p.score * fit;
+                            matchedEnergy += w;
+                            if (h == 1) hasFund += (double) p.score;
+                            if ((h & 1) == 1) oddEnergy += w;
+                            else evenEnergy += w;
+                        }
+                    }
+
+                    // Penaliza hipótesis una octava demasiado baja que solo aciertan armónicos pares
+                    const double evenOnlyPenalty = (evenEnergy > 0.0 && oddEnergy < evenEnergy * 0.12) ? 0.58 : 1.0;
+                    const double fundBonus = 1.0 + 0.18 * (hasFund / (double) std::max (maxPeakScore, 1.0e-7f));
+                    const double val = (matchedEnergy / totalScore) * evenOnlyPenalty * fundBonus;
+
+                    if (val > bestVal + 1.0e-6 || (std::abs (val - bestVal) <= 1.0e-6 && f0 > bestF0))
+                    {
+                        bestVal = val;
+                        bestF0 = f0;
+                    }
+                }
+
+                // Refinamiento ponderado usando los armónicos coincidentes
+                double num = 0.0, den = 0.0;
+                for (const auto& p : strong)
+                {
+                    const int h = std::max (1, (int) std::round (p.hz / bestF0));
+                    if (h >= 1 && h <= 16 && std::abs (p.hz - (float) h * bestF0) / std::max (p.hz, 1.0f) <= 0.035f)
+                    {
+                        const double w = (double) p.score / std::sqrt ((double) h);
+                        num += ((double) p.hz / (double) h) * w;
+                        den += w;
+                    }
+                }
+                if (den > 0.0)
+                    bestF0 = (float) (num / den);
+
+                detectedHz = std::clamp (bestF0, 27.5f, 4186.0f);
+            }
+            else if (! kept.empty())
+            {
+                detectedHz = std::clamp (kept[0].hz, 27.5f, 4186.0f);
+            }
+        }
+        audio->detectedFreqHz = detectedHz;
+        std::array<bool, 256> usedHarmonic {};
         const int count = (int) kept.size();
 
         for (int p = 0; p < count; ++p)
@@ -463,10 +561,10 @@ namespace frakments
             Partial& dst = audio->partials[(size_t) p];
             dst.naturalRatio = k.hz / rootHz;
 
-            const int hNum = std::clamp ((int) std::round (k.hz / fundHarmBase), 1, 127);
-            dst.harmonicIdx = (float) hNum * (fundHarmBase / rootHz);
+            const int hNum = std::clamp ((int) std::round (dst.naturalRatio), 1, 255);
+            dst.harmonicIdx = (float) hNum;
             if (! usedHarmonic[(size_t) hNum]) { usedHarmonic[(size_t) hNum] = true; dst.straightGain = 1.0f; }
-            else { dst.straightGain = 0.08f; }
+            else { dst.straightGain = 0.0f; }
 
             dst.ampL = k.ampL * normGain; dst.ampR = k.ampR * normGain; dst.diffRad = k.diffRad;
 
@@ -697,6 +795,24 @@ namespace frakments
             n.fmRatio = juce::jlimit (0.25f, 12.0f, fmRatio); n.pan = juce::jlimit (-1.0f, 1.0f, pan); rebake();
         }
 
+        float autoPitchSelectedNodeToC3()
+        {
+            if (selectedNode < 0 || selectedNode >= (int) nodes.size() || cloud.empty())
+                return 0.0f;
+            auto& n = nodes[(size_t) selectedNode];
+            const int ci = juce::jlimit (0, (int) cloud.size() - 1, n.cloudIndex);
+            float detHz = cloud[(size_t) ci].detectedFreqHz;
+            if (snapshot != nullptr && selectedNode < (int) snapshot->nodes.size()
+                && snapshot->nodes[(size_t) selectedNode].audio != nullptr)
+                detHz = snapshot->nodes[(size_t) selectedNode].audio->detectedFreqHz;
+            if (detHz <= 20.0f)
+                return n.pitchSemis;
+            const float targetSemis = std::clamp (12.0f * std::log2 (kC3Hz / detHz), -24.0f, 24.0f);
+            n.pitchSemis = std::round (targetSemis * 100.0f) * 0.01f;
+            rebake();
+            return n.pitchSemis;
+        }
+
         void selectNode (int idx) { if (nodes.empty()) { selectedNode = -1; return; } selectedNode = juce::jlimit (0, (int) nodes.size() - 1, idx); uiRev.fetch_add (1, std::memory_order_relaxed); }
         int getSelectedNodeIndex() const { return selectedNode; }
         const TimelineNode* getSelectedNode() const { return (selectedNode >= 0 && selectedNode < (int) nodes.size()) ? &nodes[(size_t) selectedNode] : nullptr; }
@@ -787,6 +903,8 @@ namespace frakments
                 bn.detailAmt = n.detail; bn.noiseAmt = n.noise; bn.organicAmt = n.organic;
                 bn.spreadAmt = n.spread; bn.fmAmt = n.fmAmt; bn.fmRatio = n.fmRatio; bn.pan = n.pan;
                 bn.audio = (reusedAudio != nullptr) ? reusedAudio : bakeAudio (cloud[(size_t) ci], ci, cloudGeneration);
+                if (bn.audio != nullptr)
+                    cloud[(size_t) ci].detectedFreqHz = bn.audio->detectedFreqHz;
                 next->nodes.push_back (std::move (bn));
             }
             snapshot = next; uiRev.fetch_add (1, std::memory_order_relaxed);
@@ -1061,9 +1179,11 @@ namespace frakments
                 const float effOrganic  = std::clamp (bn.organicAmt + (hasGlobalCtrl ? (globalCtrl.organic - 0.5f) : 0.0f), 0.0f, 1.0f);
                 const float effSpread   = std::clamp (bn.spreadAmt + (hasGlobalCtrl ? (globalCtrl.spread - 0.35f) : 0.0f), 0.0f, 1.0f);
 
-                const float detailCurve   = std::pow (effDetail, 1.85f);
+                // A 0% (effDetail <= 0.04) solo suena p=0 como seno puro; al subir abre progresivamente los 64 parciales
+                const float activeDetail  = std::clamp ((effDetail - 0.03f) / 0.97f, 0.0f, 1.0f);
+                const float detailCurve   = std::pow (activeDetail, 1.85f);
                 const float maxActiveHarm = detailCurve * (float) std::max (1, pn - 1);
-                const float pureSineAmt   = std::clamp (1.0f - effDetail * 4.0f, 0.0f, 1.0f);
+                const float pureSineAmt   = std::clamp (1.0f - effDetail * 5.0f, 0.0f, 1.0f);
 
                 const float panAngle = (std::clamp (bn.pan, -1.0f, 1.0f) + 1.0f) * 0.78539816f;
                 const float tPanL = std::cos (panAngle) * 1.41421356f * bn.level;
@@ -1083,15 +1203,16 @@ namespace frakments
                     st.organicStep = (effOrganic - st.organic) * invCtrl;
                     st.noiseStep = (effNoise - st.noise) * invCtrl;
                 }
+
                 for (int p = 0; p < pn; ++p)
                 {
                     const auto& pr = ba.partials[(size_t) p];
-                    const float wDet = (p == 0) ? 1.0f : std::clamp (maxActiveHarm - (float) (p - 1), 0.0f, 1.0f);
-                    const float baseRatio = pr.naturalRatio + (pr.harmonicIdx - pr.naturalRatio) * effStraight;
+                    const float wDet = (p == 0) ? 1.0f : (activeDetail <= 0.0f ? 0.0f : std::clamp (maxActiveHarm - (float) (p - 1), 0.0f, 1.0f));
+                    const float baseRatio = (p == 0) ? pr.naturalRatio : (pr.naturalRatio + (pr.harmonicIdx - pr.naturalRatio) * effStraight);
                     const float ratioNow = (p == 0) ? (baseRatio + (1.0f - baseRatio) * pureSineAmt) : baseRatio;
 
                     const float driftVal = driftWalk[(size_t) ((p + (int) (voiceSeed * 7.0)) & 7)];
-                    const double detuneRatio = (p == 0) ? (1.0 + (double) driftVal * 0.0006 * (double) effOrganic)
+                    const double detuneRatio = (p == 0) ? (1.0 + (double) driftVal * 0.0005 * (double) effOrganic * (1.0 - (double) pureSineAmt))
                                                         : (1.0 + (double) driftVal * 0.0038 * (double) effOrganic);
                     const double inc = baseDt * (double) bn.pitchRatio * (double) ratioNow * detuneRatio;
 
@@ -1108,9 +1229,8 @@ namespace frakments
                     float targetR = pr.ampR * envScale;
                     if (p == 0 && pureSineAmt > 0.0f)
                     {
-                        const float monoBase = std::max (0.04f, 0.5f * (pr.ampL + pr.ampR));
-                        targetL = targetL * (1.0f - pureSineAmt) + 0.30f * pureSineAmt * (pr.ampL / monoBase);
-                        targetR = targetR * (1.0f - pureSineAmt) + 0.30f * pureSineAmt * (pr.ampR / monoBase);
+                        targetL = targetL * (1.0f - pureSineAmt) + 0.30f * pureSineAmt;
+                        targetR = targetR * (1.0f - pureSineAmt) + 0.30f * pureSineAmt;
                     }
 
                     if (! st.init)
