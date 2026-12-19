@@ -839,15 +839,8 @@ namespace klouds
             rng = (0x9e3779b9u ^ (seedOff + 1u)) | 1u;
             for (auto& g : pool) g.active = false;
             for (auto& ne : nodeEnvs) { ne.stage = 0; ne.level = 0.0f; }
-            for (int k = 0; k < 4; ++k)
-            {
-                modalPhaseL[k] = rand01() * 6.2831853f;
-                modalPhaseR[k] = rand01() * 6.2831853f;
-                modalFiltL[k]  = 0.0f;
-                modalFiltR[k]  = 0.0f;
-            }
             activeGrains = 0; spawnCounter = 0.0;
-            envFollow = 0.0f;
+            pmNoiseL = 0.0f; pmNoiseR = 0.0f;
             detailFilterL.reset(); detailFilterR.reset();
             airShelfL.reset(); airShelfR.reset();
             lastShelfDetail = -1.0f;
@@ -877,6 +870,23 @@ namespace klouds
                     spawnCounter = std::max (1.0, spawnCounter + spawnInterval);
                 }
 
+                // Modulador Noise PM: ruido suavizado vinculado al pitch de la nota
+                double pmOffsetL = 0.0, pmOffsetR = 0.0;
+                if (blockNoise > 0.003f)
+                {
+                    const float wL = rand01() * 2.0f - 1.0f;
+                    const float wR = rand01() * 2.0f - 1.0f;
+                    // Ancho de banda proporcional al pitch para conservar la fundamental al modular fase
+                    const float pmAlpha = std::clamp ((lastTargetHz * (2.5f + blockNoise * 9.0f)) / (float) sr, 0.01f, 0.85f);
+                    pmNoiseL += (wL - pmNoiseL) * pmAlpha;
+                    pmNoiseR += (wR - pmNoiseR) * pmAlpha;
+
+                    const double periodSamples = sr / std::max (45.0, (double) lastTargetHz);
+                    const double modDepth = (double) (blockNoise * blockNoise) * periodSamples * 1.65;
+                    pmOffsetL = (double) pmNoiseL * modDepth;
+                    pmOffsetR = (double) pmNoiseR * modDepth;
+                }
+
                 float accL = 0.0f, accR = 0.0f;
                 int countAlive = 0;
                 for (int i = 0; i < kMaxPoolGrains; ++i)
@@ -886,8 +896,10 @@ namespace klouds
                     const float nodeEnv = (gr.nodeIndex >= 0 && gr.nodeIndex < kMaxTimelineNodes) ? nodeEnvs[(size_t) gr.nodeIndex].level : 1.0f;
                     if (nodeEnv <= 1.0e-5f) { gr.active = false; continue; }
 
-                    const float sL = readHermite (gr.c0, gr.nSamp, gr.posL);
-                    const float sR = readHermite (gr.c1 != nullptr ? gr.c1 : gr.c0, gr.nSamp, gr.posR);
+                    const double readL = (pmOffsetL != 0.0) ? std::clamp (gr.posL + pmOffsetL * gr.srcRateRatio, gr.minSamp, gr.maxSamp) : gr.posL;
+                    const double readR = (pmOffsetR != 0.0) ? std::clamp (gr.posR + pmOffsetR * gr.srcRateRatio, gr.minSamp, gr.maxSamp) : gr.posR;
+                    const float sL = readHermite (gr.c0, gr.nSamp, readL);
+                    const float sR = readHermite (gr.c1 != nullptr ? gr.c1 : gr.c0, gr.nSamp, readR);
 
                     float env = 1.0f;
                     if (gr.phase < gr.attackEnd)
@@ -917,57 +929,12 @@ namespace klouds
                 activeGrains = countAlive;
 
                 float bL = accL, bR = accR;
-
                 if (blockDetail < 0.495f)
-                {
-                    bL = detailFilterL.processSample (0, bL);
-                    bR = detailFilterR.processSample (0, bR);
-                }
+                { bL = detailFilterL.processSample (0, bL); bR = detailFilterR.processSample (0, bR); }
                 else if (blockDetail > 0.505f)
-                {
-                    bL = airShelfL.processSample (bL);
-                    bR = airShelfR.processSample (bR);
-                }
+                { bL = airShelfL.processSample (bL); bR = airShelfR.processSample (bR); }
 
-                // NOISE estilo Abyss: banco modal de parciales con jitter de fase filtrado (cero clipping, 100% afinado)
-                const float instLevel = 0.5f * (std::abs (bL) + std::abs (bR));
-                envFollow += (instLevel - envFollow) * 0.004f;
-
-                if (blockNoise > 0.005f)
-                {
-                    const float baseW = (float) (6.283185307179586 * (double) lastTargetHz / sr);
-                    const float bw = 0.035f + blockNoise * 0.14f; // ancho de banda del soplo afinado
-                    float modalL = 0.0f, modalR = 0.0f;
-                    constexpr float harmWeights[4] = { 0.52f, 0.28f, 0.13f, 0.07f };
-
-                    for (int h = 0; h < 4; ++h)
-                    {
-                        const float hMult = (float) (h + 1);
-                        if (lastTargetHz * hMult > (float) (sr * 0.44)) break;
-
-                        const float nL = rand01() * 2.0f - 1.0f;
-                        const float nR = rand01() * 2.0f - 1.0f;
-                        modalFiltL[h] += (nL - modalFiltL[h]) * bw;
-                        modalFiltR[h] += (nR - modalFiltR[h]) * bw;
-
-                        modalPhaseL[h] += baseW * hMult + modalFiltL[h] * (0.28f + blockNoise * 0.55f);
-                        modalPhaseR[h] += baseW * hMult * 1.0012f + modalFiltR[h] * (0.28f + blockNoise * 0.55f);
-                        if (modalPhaseL[h] > 6.2831853f) modalPhaseL[h] -= 6.2831853f;
-                        if (modalPhaseR[h] > 6.2831853f) modalPhaseR[h] -= 6.2831853f;
-
-                        modalL += std::sin (modalPhaseL[h]) * harmWeights[h];
-                        modalR += std::sin (modalPhaseR[h]) * harmWeights[h];
-                    }
-
-                    const float ampEnv = std::max (0.04f, envFollow * 1.45f);
-                    const float dryW = std::cos (blockNoise * 1.5707963f);
-                    const float wetW = std::sin (blockNoise * 1.5707963f);
-                    bL = bL * dryW + (modalL * ampEnv) * wetW;
-                    bR = bR * dryW + (modalR * ampEnv) * wetW;
-                }
-
-                dstL[n] = bL;
-                dstR[n] = bR;
+                dstL[n] = bL; dstR[n] = bR;
             }
         }
     private:
@@ -978,7 +945,7 @@ namespace klouds
             std::shared_ptr<const SamplerData> sample;
             const float* c0 = nullptr;
             const float* c1 = nullptr;
-            double posL = 0.0, posR = 0.0, incL = 1.0, incR = 1.0, minSamp = 0.0, maxSamp = 2.0;
+            double posL = 0.0, posR = 0.0, incL = 1.0, incR = 1.0, srcRateRatio = 1.0, minSamp = 0.0, maxSamp = 2.0;
             float phase = 0.0f, phaseInc = 0.0f, attackEnd = 0.22f, invAttackEnd = 4.5f;
             float decayStart = 0.78f, invReleaseSpan = 4.5f, bounceFade = 1.0f, gl = 1.0f, gr = 1.0f;
         };
@@ -1056,6 +1023,7 @@ namespace klouds
             const double dir = (spray > 0.65f && rand01() < (spray - 0.65f) * 1.1f) ? -1.0 : 1.0;
             gr.incL = dir * totalRatio * (srcRate / sr);
             gr.incR = gr.incL * (1.0 + (double) rndPan * (double) spread * 0.0035);
+            gr.srcRateRatio = std::abs (gr.incL);
 
             const double bodyMs = std::clamp ((double) bn.sizeMs, 15.0, 600.0);
             const double attackMs = std::clamp (bodyMs * 0.22, 6.0, 180.0);
@@ -1169,8 +1137,7 @@ namespace klouds
         std::array<float, kMaxActiveMix> activeNodeWeights {};
         std::array<float, kMaxActiveMix> activeNodeCumWeights {};
         float regionEnvGain = 0.0f, currentNormGain = 1.0f, blockDetail = 0.5f, blockNoise = 0.0f;
-        float lastShelfDetail = -1.0f, lastTargetHz = 261.625f, envFollow = 0.0f;
-        float modalPhaseL[4] {}, modalPhaseR[4] {}, modalFiltL[4] {}, modalFiltR[4] {};
+        float lastShelfDetail = -1.0f, lastTargetHz = 261.625f, pmNoiseL = 0.0f, pmNoiseR = 0.0f;
         std::array<PoolGrain, kMaxPoolGrains> pool {};
         std::array<NodeEnvState, kMaxTimelineNodes> nodeEnvs {};
         juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothPos;
