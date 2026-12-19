@@ -97,6 +97,7 @@ namespace frakments
         float fmAmt = 0.0f;
         float fmRatio = 1.0f;
         float pan = 0.0f;
+        float sizeMs = 550.0f;
         juce::Colour colour { 0xff2ee6a6 };
         juce::String name;
     };
@@ -354,7 +355,8 @@ namespace frakments
         separateCloudOrbs (cloud); return cloud;
     }
 
-    inline std::shared_ptr<const BakedAudio> bakeAudio (const Fragment& frag, int cloudIdx, uint64_t cloudGeneration = 0)
+    inline std::shared_ptr<const BakedAudio> bakeAudio (const Fragment& frag, int cloudIdx, uint64_t cloudGeneration = 0,
+                                                        float customSizeMs = -1.0f, bool autoPitch = false)
     {
         auto audio = std::make_shared<BakedAudio>();
         audio->cloudGeneration = cloudGeneration; audio->cloudIndex = cloudIdx;
@@ -362,10 +364,21 @@ namespace frakments
         audio->bakedSampleRate = frag.sampleRate > 0.0f ? frag.sampleRate : 44100.0f;
         audio->noisiness = frag.noisiness;
 
-        const std::vector<float>& srcL = ! frag.rawAudioL.empty() ? frag.rawAudioL : frag.rawAudio;
-        const std::vector<float>& srcR = ! frag.rawAudioR.empty() ? frag.rawAudioR : srcL;
-        const int rawLen = (int) srcL.size();
-        if (rawLen < 16) return audio;
+        const std::vector<float>& fullL = ! frag.rawAudioL.empty() ? frag.rawAudioL : frag.rawAudio;
+        const std::vector<float>& fullR = ! frag.rawAudioR.empty() ? frag.rawAudioR : fullL;
+        const int fullLen = (int) fullL.size();
+        if (fullLen < 16) return audio;
+
+        int subStart = 0;
+        int rawLen = fullLen;
+        if (customSizeMs > 10.0f)
+        {
+            const int targetSamples = std::clamp ((int) std::round (customSizeMs * 0.001f * audio->bakedSampleRate), std::min (512, fullLen), fullLen);
+            subStart = std::max (0, (fullLen - targetSamples) / 2);
+            rawLen = targetSamples;
+        }
+        const float* srcL = fullL.data() + subStart;
+        const float* srcR = fullR.data() + subStart;
 
         juce::dsp::FFT fft (kPartFftOrder);
         const int numBins = kPartFftSize / 2;
@@ -394,8 +407,8 @@ namespace frakments
             for (int n = 0; n < anaWinLen; ++n)
             {
                 const float w = win[(size_t) n];
-                fftL[(size_t) (padOff + n)] = srcL[(size_t) (st + n)] * w;
-                fftR[(size_t) (padOff + n)] = srcR[(size_t) (st + n)] * w;
+                fftL[(size_t) (padOff + n)] = srcL[st + n] * w;
+                fftR[(size_t) (padOff + n)] = srcR[st + n] * w;
             }
             fft.performRealOnlyForwardTransform (fftL.data());
             fft.performRealOnlyForwardTransform (fftR.data());
@@ -465,7 +478,7 @@ namespace frakments
         for (const auto& k : kept) totalPow += 0.5 * (k.ampL * k.ampL + k.ampR * k.ampR);
         const float normGain = (totalPow > 1.0e-12) ? (0.40f / (float) std::sqrt (totalPow)) : 0.0f;
 
-        const float rootHz = audio->refFreqHz;
+        const float rootHz = autoPitch ? std::clamp (kept[0].hz, 55.0f, 1046.5f) : audio->refFreqHz;
 
         // Detección de fundamental (f0) por coincidencia armónica sobre los picos espectrales ya extraídos
         float detectedHz = rootHz;
@@ -793,16 +806,29 @@ namespace frakments
             n.noise = juce::jlimit (0.0f, 1.0f, noise); n.organic = juce::jlimit (0.0f, 1.0f, organic); n.pan = juce::jlimit (-1.0f, 1.0f, pan); rebake();
         }
 
+        bool isAutoPitch() const noexcept { return autoPitch; }
+        void setAutoPitch (bool enabled)
+        {
+            if (autoPitch == enabled) return;
+            autoPitch = enabled;
+            ++cloudGeneration;
+            rebake();
+        }
+
         void updateSelectedNodeFull (float level, float pitchSemis, float straighten, float detail, float noise, float organic,
-                                     float spread, float fmAmt, float fmRatio, float pan)
+                                     float spread, float fmAmt, float fmRatio, float pan, float sizeMs = 550.0f)
         {
             if (selectedNode < 0 || selectedNode >= (int) nodes.size()) return;
             auto& n = nodes[(size_t) selectedNode];
+            const float clampedSize = juce::jlimit (40.0f, 1100.0f, sizeMs);
+            const bool sizeChanged = std::abs (n.sizeMs - clampedSize) > 1.0f;
             n.level = juce::jlimit (0.0f, 1.5f, level); n.pitchSemis = juce::jlimit (-24.0f, 24.0f, pitchSemis);
             n.straighten = juce::jlimit (0.0f, 1.0f, straighten); n.detail = juce::jlimit (0.0f, 1.0f, detail);
             n.noise = juce::jlimit (0.0f, 1.0f, noise); n.organic = juce::jlimit (0.0f, 1.0f, organic);
             n.spread = juce::jlimit (0.0f, 1.0f, spread); n.fmAmt = juce::jlimit (0.0f, 1.0f, fmAmt);
-            n.fmRatio = juce::jlimit (0.25f, 12.0f, fmRatio); n.pan = juce::jlimit (-1.0f, 1.0f, pan); rebake();
+            n.fmRatio = juce::jlimit (0.25f, 12.0f, fmRatio); n.pan = juce::jlimit (-1.0f, 1.0f, pan);
+            n.sizeMs = clampedSize;
+            rebake (sizeChanged ? selectedNode : -1);
         }
 
         float autoPitchSelectedNodeToC3()
@@ -892,27 +918,30 @@ namespace frakments
                 if (std::abs (nodes[(size_t) i].timelinePos - targetPos) < 1.0e-5f && nodes[(size_t) i].cloudIndex == targetCid) { selectedNode = i; break; }
         }
 
-        void rebake()
+        void rebake (int forceNodeIdx = -1)
         {
             auto next = std::make_shared<Snapshot>();
             next->generation = ++snapshotSeq; next->nodes.reserve (nodes.size());
             const auto prevSnap = snapshot;
-            for (const auto& n : nodes)
+            for (int idx = 0; idx < (int) nodes.size(); ++idx)
             {
+                const auto& n = nodes[(size_t) idx];
                 if (cloud.empty()) break;
                 const int ci = juce::jlimit (0, (int) cloud.size() - 1, n.cloudIndex);
                 std::shared_ptr<const BakedAudio> reusedAudio;
-                if (prevSnap != nullptr)
-                    for (const auto& prevNode : prevSnap->nodes)
-                        if (prevNode.audio != nullptr && prevNode.audio->cloudGeneration == cloudGeneration && prevNode.audio->cloudIndex == ci)
-                        { reusedAudio = prevNode.audio; break; }
+                if (idx != forceNodeIdx && prevSnap != nullptr && idx < (int) prevSnap->nodes.size())
+                {
+                    const auto& prevNode = prevSnap->nodes[(size_t) idx];
+                    if (prevNode.audio != nullptr && prevNode.audio->cloudGeneration == cloudGeneration && prevNode.audio->cloudIndex == ci)
+                        reusedAudio = prevNode.audio;
+                }
 
                 BakedNode bn;
                 bn.timelinePos = n.timelinePos; bn.level = n.level; bn.pitchSemis = n.pitchSemis;
                 bn.pitchRatio = std::exp2 (n.pitchSemis / 12.0f); bn.straightenAmt = n.straighten;
                 bn.detailAmt = n.detail; bn.noiseAmt = n.noise; bn.organicAmt = n.organic;
                 bn.spreadAmt = n.spread; bn.fmAmt = n.fmAmt; bn.fmRatio = n.fmRatio; bn.pan = n.pan;
-                bn.audio = (reusedAudio != nullptr) ? reusedAudio : bakeAudio (cloud[(size_t) ci], ci, cloudGeneration);
+                bn.audio = (reusedAudio != nullptr) ? reusedAudio : bakeAudio (cloud[(size_t) ci], ci, cloudGeneration, n.sizeMs, autoPitch);
                 if (bn.audio != nullptr)
                     cloud[(size_t) ci].detectedFreqHz = bn.audio->detectedFreqHz;
                 next->nodes.push_back (std::move (bn));
@@ -924,6 +953,7 @@ namespace frakments
         std::vector<Fragment> cloud;
         std::vector<TimelineNode> nodes;
         int selectedNode = 0;
+        bool autoPitch = false;
         uint64_t cloudGeneration = 0, snapshotSeq = 0;
         juce::String sampleName, samplePath;
         std::shared_ptr<const Snapshot> snapshot;
@@ -1165,8 +1195,8 @@ namespace frakments
             for (int g = 0; g < kChorusGroups; ++g)
             {
                 const float rnd = (float) (int32_t) xorshift (driftRng) * (1.0f / 2147483648.0f);
-                driftVel[(size_t) g] = driftVel[(size_t) g] * 0.965f + rnd * 0.035f;
-                driftWalk[(size_t) g] = std::clamp (driftWalk[(size_t) g] * 0.992f + driftVel[(size_t) g] * 0.35f, -1.0f, 1.0f);
+                driftVel[(size_t) g] = driftVel[(size_t) g] * 0.955f + rnd * 0.085f;
+                driftWalk[(size_t) g] = std::clamp (driftWalk[(size_t) g] * 0.988f + driftVel[(size_t) g] * 0.65f, -1.0f, 1.0f);
             }
 
             constexpr float invCtrl = 1.0f / (float) kCtrlInterval;
@@ -1222,8 +1252,8 @@ namespace frakments
 
                     const float driftVal = driftWalk[(size_t) ((p + (int) (voiceSeed * 7.0)) & 7)];
                     const float orgScale = effOrganic * (1.0f - effStraight * 0.85f);
-                    const double detuneRatio = (p == 0) ? (1.0 + (double) driftVal * 0.0005 * (double) orgScale)
-                                                        : (1.0 + (double) driftVal * 0.0042 * (double) orgScale);
+                    const double detuneRatio = (p == 0) ? (1.0 + (double) driftVal * 0.0012 * (double) orgScale)
+                                                        : (1.0 + (double) driftVal * 0.0085 * (double) orgScale);
                     const double inc = baseDt * (double) bn.pitchRatio * (double) ratioNow * detuneRatio;
 
                     const float aa = inc > 0.39 ? std::clamp ((float) ((0.47 - inc) / 0.08), 0.0f, 1.0f) : 1.0f;
@@ -1231,7 +1261,7 @@ namespace frakments
 
                     const float rawEnv = pr.timeEnv[(size_t) f0] * (1.0f - fAlpha) + pr.timeEnv[(size_t) f1] * fAlpha;
                     const float dynEnv = rawEnv * (1.0f - effStraight) + 1.0f * effStraight;
-                    const float orgAmp = (p == 0) ? 1.0f : std::clamp (1.0f + driftVal * 0.42f * orgScale, 0.35f, 1.65f);
+                    const float orgAmp = (p == 0) ? 1.0f : std::clamp (1.0f + driftVal * 0.78f * orgScale, 0.15f, 1.85f);
                     const float envScale = aa * wDet * dynEnv * orgAmp;
 
                     float targetL = pr.ampL * envScale;
