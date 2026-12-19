@@ -18,51 +18,48 @@ namespace frakments
 {
     inline constexpr int kAnalysisFftOrder = 12;
     inline constexpr int kAnalysisFftSize  = 1 << kAnalysisFftOrder; // 4096
-    inline constexpr int kPartFftOrder     = 13;
-    inline constexpr int kPartFftSize      = 1 << kPartFftOrder;     // 8192
-    inline constexpr int kFragRawLen       = 16384;
-    inline constexpr int kMaxPartials      = 64;
-    inline constexpr int kEnvFrames        = 8;
+    inline constexpr int kFragRawLen       = 16384;                  // ~371 ms de ventana limpia
     inline constexpr int kMaxCloudFrags    = 36;
     inline constexpr int kMaxTimelineNodes = 24;
     inline constexpr int kNumNoiseBands    = 16;
-    inline constexpr int kSinLutBits       = 12;
-    inline constexpr int kSinLutSize       = 1 << kSinLutBits;
-    inline constexpr int kSinLutMask       = kSinLutSize - 1;
+    inline constexpr int kGrainsPerNode    = 8;                      // 8 granos solapados ultra-suaves
+    inline constexpr int kWindowSize       = 2048;
+    inline constexpr int kExpTableSize     = 512;
     inline constexpr float kC4Hz           = 261.625565f;
     inline constexpr float kTwoPi          = 6.2831853071795864769f;
     inline constexpr double kTwoPiD        = 6.2831853071795864769;
-    inline constexpr double kPhaseScale32  = 4294967296.0;
 
-    inline const std::array<float, kSinLutSize + 1>& getSinLut() noexcept
+    struct FrakmentsTables
     {
-        static const std::array<float, kSinLutSize + 1> lut = []
+        float winGauss[kWindowSize + 1] {};
+        float cutoffTable[kExpTableSize] {};
+
+        FrakmentsTables()
         {
-            std::array<float, kSinLutSize + 1> t {};
-            for (int i = 0; i <= kSinLutSize; ++i)
-                t[(size_t) i] = (float) std::sin (kTwoPiD * (double) i / (double) kSinLutSize);
-            return t;
-        }();
-        return lut;
-    }
+            constexpr double sigma = 0.36;
+            const double edge = std::exp (-0.5 * std::pow (1.0 / sigma, 2.0));
+            for (int i = 0; i <= kWindowSize; ++i)
+            {
+                const double x = (2.0 * (double) i / (double) kWindowSize) - 1.0;
+                const double g = (std::exp (-0.5 * (x * x) / (sigma * sigma)) - edge) / (1.0 - edge);
+                winGauss[i] = (float) std::max (0.0, g);
+            }
+            for (int i = 0; i < kExpTableSize; ++i)
+            {
+                const double t = (double) i / (double) (kExpTableSize - 1);
+                cutoffTable[i] = (float) (110.0 * std::pow (19500.0 / 110.0, t));
+            }
+        }
 
-    inline const std::array<float, kSinLutSize + 1>& getCosLut() noexcept
-    {
-        static const std::array<float, kSinLutSize + 1> lut = []
+        float lookupCutoff (float norm01) const noexcept
         {
-            std::array<float, kSinLutSize + 1> t {};
-            for (int i = 0; i <= kSinLutSize; ++i)
-                t[(size_t) i] = (float) std::cos (kTwoPiD * (double) i / (double) kSinLutSize);
-            return t;
-        }();
-        return lut;
-    }
+            const float p = std::clamp (norm01, 0.0f, 1.0f) * (float) (kExpTableSize - 1);
+            const int idx = std::clamp ((int) p, 0, kExpTableSize - 2);
+            return cutoffTable[idx] + (cutoffTable[idx + 1] - cutoffTable[idx]) * (p - (float) idx);
+        }
 
-    inline uint32_t phase01To32 (double ph01) noexcept
-    {
-        const double w = ph01 - std::floor (ph01);
-        return (uint32_t) (w * kPhaseScale32);
-    }
+        static const FrakmentsTables& get() { static const FrakmentsTables t; return t; }
+    };
     struct Fragment
     {
         int id = 0;
@@ -100,16 +97,6 @@ namespace frakments
         juce::String name;
     };
 
-    struct Partial
-    {
-        float harmonicIdx = 1.0f;
-        float naturalRatio = 1.0f;
-        float ampL = 0.0f;
-        float ampR = 0.0f;
-        float diffRad = 0.0f;
-        std::array<float, kEnvFrames> timeEnv { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
-    };
-
     struct BakedAudio
     {
         uint64_t cloudGeneration = 0;
@@ -119,8 +106,8 @@ namespace frakments
         float refFreqHz = kC4Hz;
         float bakedSampleRate = 44100.0f;
         float noisiness = 0.2f;
-        int numPartials = 0;
-        std::array<Partial, kMaxPartials> partials {};
+        std::vector<float> audioL;
+        std::vector<float> audioR;
     };
 
     struct BakedNode
@@ -175,15 +162,6 @@ namespace frakments
                 if (cmndf[(size_t) tau] < minVal) { minVal = cmndf[(size_t) tau]; bestTau = tau; }
 
         if (bestTau <= minLag || minVal >= 0.38) return;
-
-        const int octTau = bestTau * 2;
-        if (octTau < maxLag - 2)
-        {
-            int localBest = octTau; double localMin = cmndf[(size_t) octTau];
-            for (int d = -2; d <= 2; ++d)
-                if (cmndf[(size_t) (octTau + d)] < localMin) { localMin = cmndf[(size_t) (octTau + d)]; localBest = octTau + d; }
-            if (localMin < minVal * 0.92 && localMin < 0.24) { bestTau = localBest; minVal = localMin; }
-        }
 
         const double s0 = cmndf[(size_t) (bestTau - 1)], s1 = cmndf[(size_t) bestTau], s2 = cmndf[(size_t) (bestTau + 1)];
         const double denom = 2.0 * (2.0 * s1 - s2 - s0);
@@ -421,8 +399,10 @@ namespace frakments
                                                         uint64_t cloudGeneration = 0)
     {
         auto audio = std::make_shared<BakedAudio>();
-        audio->cloudGeneration = cloudGeneration; audio->cloudIndex = cloudIdx;
-        audio->straighten = straighten; audio->detail = detail;
+        audio->cloudGeneration = cloudGeneration;
+        audio->cloudIndex = cloudIdx;
+        audio->straighten = straighten;
+        audio->detail = detail;
         audio->refFreqHz = frag.refFreqHz > 20.0f ? frag.refFreqHz : kC4Hz;
         audio->bakedSampleRate = frag.sampleRate > 0.0f ? frag.sampleRate : 44100.0f;
         audio->noisiness = frag.noisiness;
@@ -432,113 +412,19 @@ namespace frakments
         const int rawLen = (int) srcL.size();
         if (rawLen < 16) return audio;
 
-        juce::dsp::FFT fft (kPartFftOrder);
-        const int numBins = kPartFftSize / 2;
-        const float binHz = audio->bakedSampleRate / (float) kPartFftSize;
-        const int anaWinLen = std::min (4096, rawLen);
+        audio->audioL.resize ((size_t) rawLen);
+        audio->audioR.resize ((size_t) rawLen);
+        double energy = 0.0;
+        for (int i = 0; i < rawLen; ++i)
+            energy += 0.5 * ((double) srcL[(size_t) i] * (double) srcL[(size_t) i] + (double) srcR[(size_t) i] * (double) srcR[(size_t) i]);
 
-        std::vector<float> win ((size_t) anaWinLen, 0.0f);
-        for (int n = 0; n < anaWinLen; ++n)
+        const float rms = (float) std::sqrt (energy / (double) rawLen);
+        const float normGain = (rms > 1.0e-5f) ? std::clamp (0.24f / rms, 0.35f, 3.2f) : 1.0f;
+        for (int i = 0; i < rawLen; ++i)
         {
-            const float x = (float) n / (float) std::max (1, anaWinLen - 1);
-            win[(size_t) n] = 0.42f - 0.50f * std::cos (kTwoPi * x) + 0.08f * std::cos (2.0f * kTwoPi * x);
+            audio->audioL[(size_t) i] = srcL[(size_t) i] * normGain;
+            audio->audioR[(size_t) i] = srcR[(size_t) i] * normGain;
         }
-
-        std::array<std::vector<float>, kEnvFrames> frameMags;
-        std::vector<double> powL ((size_t) numBins, 0.0), powR ((size_t) numBins, 0.0);
-        std::vector<double> crossRe ((size_t) numBins, 0.0), crossIm ((size_t) numBins, 0.0);
-        std::vector<float> fftL ((size_t) (kPartFftSize * 2), 0.0f), fftR ((size_t) (kPartFftSize * 2), 0.0f);
-
-        for (int f = 0; f < kEnvFrames; ++f)
-        {
-            frameMags[(size_t) f].assign ((size_t) numBins, 0.0f);
-            const double fracPos = (double) f / (double) (kEnvFrames - 1);
-            const int st = std::clamp ((int) std::round (fracPos * (double) std::max (0, rawLen - anaWinLen)), 0, std::max (0, rawLen - anaWinLen));
-            const int padOff = (kPartFftSize - anaWinLen) / 2;
-            std::fill (fftL.begin(), fftL.end(), 0.0f); std::fill (fftR.begin(), fftR.end(), 0.0f);
-            for (int n = 0; n < anaWinLen; ++n)
-            {
-                const float w = win[(size_t) n];
-                fftL[(size_t) (padOff + n)] = srcL[(size_t) (st + n)] * w;
-                fftR[(size_t) (padOff + n)] = srcR[(size_t) (st + n)] * w;
-            }
-            fft.performRealOnlyForwardTransform (fftL.data());
-            fft.performRealOnlyForwardTransform (fftR.data());
-            for (int b = 1; b < numBins; ++b)
-            {
-                const double lre = (double) fftL[(size_t) (2 * b)], lim = (double) fftL[(size_t) (2 * b + 1)];
-                const double rre = (double) fftR[(size_t) (2 * b)], rim = (double) fftR[(size_t) (2 * b + 1)];
-                const double pL = lre * lre + lim * lim, pR = rre * rre + rim * rim;
-                frameMags[(size_t) f][(size_t) b] = (float) std::sqrt (0.5 * (pL + pR));
-                powL[(size_t) b] += pL / (double) kEnvFrames; powR[(size_t) b] += pR / (double) kEnvFrames;
-                crossRe[(size_t) b] += (lre * rre + lim * rim) / (double) kEnvFrames;
-                crossIm[(size_t) b] += (lim * rre - lre * rim) / (double) kEnvFrames;
-            }
-        }
-        std::vector<float> avgMag ((size_t) numBins, 0.0f);
-        float maxMag = 0.0f;
-        for (int b = 1; b < numBins; ++b)
-        { avgMag[(size_t) b] = (float) std::sqrt (0.5 * (powL[(size_t) b] + powR[(size_t) b])); maxMag = std::max (maxMag, avgMag[(size_t) b]); }
-        if (maxMag < 1.0e-7f) return audio;
-
-        const int maxBin = std::min (numBins - 4, (int) std::floor (15500.0f / binHz));
-        struct PeakCand { int bin; float hz; float ampL; float ampR; float score; float diffRad; };
-        std::vector<PeakCand> cands;
-
-        for (int b = 3; b <= maxBin; ++b)
-        {
-            const float mc = avgMag[(size_t) b];
-            if (mc < maxMag * 0.0018f || mc < avgMag[(size_t) (b - 1)] || mc <= avgMag[(size_t) (b + 1)]) continue;
-            const float lA = std::log (avgMag[(size_t) (b - 1)] + 1.0e-9f), lB = std::log (mc + 1.0e-9f), lC = std::log (avgMag[(size_t) (b + 1)] + 1.0e-9f);
-            const float den = lA - 2.0f * lB + lC;
-            const float delta = (std::abs (den) > 1.0e-7f) ? std::clamp (0.5f * (lA - lC) / den, -0.5f, 0.5f) : 0.0f;
-            const float pkHz = ((float) b + delta) * binHz;
-            if (pkHz < 30.0f) continue;
-
-            const float warmRoll = 1.0f / (1.0f + std::pow (pkHz / 3800.0f, 1.15f));
-            const double crossMag = std::hypot (crossRe[(size_t) b], crossIm[(size_t) b]);
-            const float diffRad = (frag.isStereo && crossMag > 1.0e-14) ? (float) std::atan2 (-crossIm[(size_t) b], crossRe[(size_t) b]) : 0.0f;
-            cands.push_back ({ b, pkHz, (float) std::sqrt (powL[(size_t) b]) * warmRoll, (float) std::sqrt (powR[(size_t) b]) * warmRoll, mc * warmRoll, diffRad });
-        }
-
-        std::sort (cands.begin(), cands.end(), [] (const PeakCand& a, const PeakCand& b) { return a.score > b.score; });
-        std::vector<PeakCand> kept;
-        for (const auto& c : cands)
-        {
-            bool tooClose = false;
-            for (const auto& k : kept)
-                if (std::abs (c.hz - k.hz) < std::max (8.0f, std::min (c.hz, k.hz) * 0.018f)) { tooClose = true; break; }
-            if (! tooClose) { kept.push_back (c); if ((int) kept.size() >= kMaxPartials) break; }
-        }
-        if (kept.empty()) return audio;
-
-        std::sort (kept.begin(), kept.end(), [] (const PeakCand& a, const PeakCand& b) { return a.hz < b.hz; });
-        double totalPow = 0.0;
-        for (const auto& k : kept) totalPow += 0.5 * (k.ampL * k.ampL + k.ampR * k.ampR);
-        const float normGain = (totalPow > 1.0e-12) ? (0.34f / (float) std::sqrt (totalPow)) : 0.0f;
-
-        const float rootHz = audio->refFreqHz;
-        const int count = (int) kept.size();
-        for (int p = 0; p < count; ++p)
-        {
-            const auto& k = kept[(size_t) p];
-            Partial& dst = audio->partials[(size_t) p];
-            const float natRatio = k.hz / rootHz;
-            dst.naturalRatio = natRatio; dst.harmonicIdx = std::max (1.0f, std::round (natRatio));
-            dst.ampL = k.ampL * normGain; dst.ampR = k.ampR * normGain; dst.diffRad = k.diffRad;
-
-            float meanEnv = 0.0f;
-            for (int f = 0; f < kEnvFrames; ++f)
-            {
-                const int b0 = std::max (1, k.bin - 1), b1 = std::min (numBins - 1, k.bin + 1);
-                const float pkVal = std::max ({ frameMags[(size_t) f][(size_t) b0], frameMags[(size_t) f][(size_t) k.bin], frameMags[(size_t) f][(size_t) b1] });
-                dst.timeEnv[(size_t) f] = pkVal; meanEnv += pkVal;
-            }
-            meanEnv /= (float) kEnvFrames;
-            for (int f = 0; f < kEnvFrames; ++f)
-                dst.timeEnv[(size_t) f] = (meanEnv > 1.0e-7f) ? std::clamp (dst.timeEnv[(size_t) f] / meanEnv, 0.15f, 2.2f) : 1.0f;
-        }
-        audio->numPartials = count;
         return audio;
     }
 
@@ -552,6 +438,7 @@ namespace frakments
         out.audio = bakeAudio (frag, node.cloudIndex, node.straighten, node.detail, cloudGeneration);
         return out;
     }
+
     class FrakmentsStore
     {
     public:
@@ -564,7 +451,7 @@ namespace frakments
         static juce::File getGrainsDirectory()
         {
             auto dir = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
-                           .getChildFile ("MiSinte").getChildFile ("Grains");
+                           .getChildFile ("DIFFRAKT").getChildFile ("Grains");
             if (! dir.exists()) dir.createDirectory();
             return dir;
         }
@@ -624,19 +511,13 @@ namespace frakments
             auto* obj = parsed.getDynamicObject();
             if (obj == nullptr) return false;
 
-            Fragment frag;
-            frag.id = (int) cloud.size();
-            frag.refFreqHz = (float) obj->getProperty ("refFreqHz");
-            if (frag.refFreqHz <= 20.0f) frag.refFreqHz = kC4Hz;
-            frag.sampleRate = (float) obj->getProperty ("sampleRate");
-            if (frag.sampleRate <= 1000.0f) frag.sampleRate = 44100.0f;
-            frag.brightness = (float) obj->getProperty ("brightness");
-            frag.noisiness  = (float) obj->getProperty ("noisiness");
-            frag.energy     = std::max (0.2f, (float) obj->getProperty ("energy"));
-            frag.isStereo   = (bool) obj->getProperty ("isStereo");
+            Fragment frag; frag.id = (int) cloud.size();
+            frag.refFreqHz = (float) obj->getProperty ("refFreqHz"); if (frag.refFreqHz <= 20.0f) frag.refFreqHz = kC4Hz;
+            frag.sampleRate = (float) obj->getProperty ("sampleRate"); if (frag.sampleRate <= 1000.0f) frag.sampleRate = 44100.0f;
+            frag.brightness = (float) obj->getProperty ("brightness"); frag.noisiness = (float) obj->getProperty ("noisiness");
+            frag.energy = std::max (0.2f, (float) obj->getProperty ("energy")); frag.isStereo = (bool) obj->getProperty ("isStereo");
             frag.sourcePos01 = juce::jlimit (0.0f, 1.0f, dropPos01);
-            frag.cloudX = juce::jlimit (0.08f, 0.92f, dropPos01);
-            frag.cloudY = juce::jlimit (0.15f, 0.85f, 1.0f - frag.brightness);
+            frag.cloudX = juce::jlimit (0.08f, 0.92f, dropPos01); frag.cloudY = juce::jlimit (0.15f, 0.85f, 1.0f - frag.brightness);
             const juce::String colStr = obj->getProperty ("colour").toString();
             frag.colour = colStr.isNotEmpty() ? juce::Colour::fromString (colStr) : juce::Colour (0xff2ee6a6);
 
@@ -655,8 +536,7 @@ namespace frakments
             else cloud.push_back (std::move (frag));
 
             const int newCloudIdx = (int) cloud.size() - 1;
-            TimelineNode n;
-            n.cloudIndex = newCloudIdx; n.timelinePos = juce::jlimit (0.0f, 1.0f, dropPos01);
+            TimelineNode n; n.cloudIndex = newCloudIdx; n.timelinePos = juce::jlimit (0.0f, 1.0f, dropPos01);
             n.level = obj->hasProperty ("level") ? (float) obj->getProperty ("level") : 1.0f;
             n.pitchSemis = obj->hasProperty ("pitchSemis") ? (float) obj->getProperty ("pitchSemis") : 0.0f;
             n.straighten = obj->hasProperty ("straighten") ? (float) obj->getProperty ("straighten") : 0.0f;
@@ -726,24 +606,14 @@ namespace frakments
             nodes.push_back (n); sortAndTrack ((int) nodes.size() - 1); rebake(); return selectedNode;
         }
 
-        void moveNode (int idx, float newPos01)
-        {
-            if (idx < 0 || idx >= (int) nodes.size()) return;
-            nodes[(size_t) idx].timelinePos = juce::jlimit (0.0f, 1.0f, newPos01); sortAndTrack (idx); rebake();
-        }
-
-        void removeNode (int idx)
-        {
-            if (idx < 0 || idx >= (int) nodes.size() || nodes.size() <= 1) return;
-            nodes.erase (nodes.begin() + idx); selectedNode = juce::jlimit (0, (int) nodes.size() - 1, selectedNode); rebake();
-        }
+        void moveNode (int idx, float newPos01) { if (idx >= 0 && idx < (int) nodes.size()) { nodes[(size_t) idx].timelinePos = juce::jlimit (0.0f, 1.0f, newPos01); sortAndTrack (idx); rebake(); } }
+        void removeNode (int idx) { if (idx >= 0 && idx < (int) nodes.size() && nodes.size() > 1) { nodes.erase (nodes.begin() + idx); selectedNode = juce::jlimit (0, (int) nodes.size() - 1, selectedNode); rebake(); } }
 
         void updateSelectedNode (float level, float pitchSemis, float pan)
         {
             if (selectedNode < 0 || selectedNode >= (int) nodes.size()) return;
             auto& n = nodes[(size_t) selectedNode];
-            n.level = juce::jlimit (0.0f, 1.5f, level); n.pitchSemis = juce::jlimit (-24.0f, 24.0f, pitchSemis); n.pan = juce::jlimit (-1.0f, 1.0f, pan);
-            rebake();
+            n.level = juce::jlimit (0.0f, 1.5f, level); n.pitchSemis = juce::jlimit (-24.0f, 24.0f, pitchSemis); n.pan = juce::jlimit (-1.0f, 1.0f, pan); rebake();
         }
 
         void updateSelectedNode (float level, float pitchSemis, float straighten, float detail, float noise, float organic, float pan = 0.0f)
@@ -752,8 +622,7 @@ namespace frakments
             auto& n = nodes[(size_t) selectedNode];
             n.level = juce::jlimit (0.0f, 1.5f, level); n.pitchSemis = juce::jlimit (-24.0f, 24.0f, pitchSemis);
             n.straighten = juce::jlimit (0.0f, 1.0f, straighten); n.detail = juce::jlimit (0.0f, 1.0f, detail);
-            n.noise = juce::jlimit (0.0f, 1.0f, noise); n.organic = juce::jlimit (0.0f, 1.0f, organic); n.pan = juce::jlimit (-1.0f, 1.0f, pan);
-            rebake();
+            n.noise = juce::jlimit (0.0f, 1.0f, noise); n.organic = juce::jlimit (0.0f, 1.0f, organic); n.pan = juce::jlimit (-1.0f, 1.0f, pan); rebake();
         }
 
         void updateSelectedNodeFull (float level, float pitchSemis, float straighten, float detail, float noise, float organic,
@@ -765,17 +634,10 @@ namespace frakments
             n.straighten = juce::jlimit (0.0f, 1.0f, straighten); n.detail = juce::jlimit (0.0f, 1.0f, detail);
             n.noise = juce::jlimit (0.0f, 1.0f, noise); n.organic = juce::jlimit (0.0f, 1.0f, organic);
             n.spread = juce::jlimit (0.0f, 1.0f, spread); n.fmAmt = juce::jlimit (0.0f, 1.0f, fmAmt);
-            n.fmRatio = juce::jlimit (0.25f, 12.0f, fmRatio); n.pan = juce::jlimit (-1.0f, 1.0f, pan);
-            rebake();
+            n.fmRatio = juce::jlimit (0.25f, 12.0f, fmRatio); n.pan = juce::jlimit (-1.0f, 1.0f, pan); rebake();
         }
 
-        void selectNode (int idx)
-        {
-            if (nodes.empty()) { selectedNode = -1; return; }
-            selectedNode = juce::jlimit (0, (int) nodes.size() - 1, idx);
-            uiRev.fetch_add (1, std::memory_order_relaxed);
-        }
-
+        void selectNode (int idx) { if (nodes.empty()) { selectedNode = -1; return; } selectedNode = juce::jlimit (0, (int) nodes.size() - 1, idx); uiRev.fetch_add (1, std::memory_order_relaxed); }
         int getSelectedNodeIndex() const { return selectedNode; }
         const TimelineNode* getSelectedNode() const { return (selectedNode >= 0 && selectedNode < (int) nodes.size()) ? &nodes[(size_t) selectedNode] : nullptr; }
         const std::vector<Fragment>& getCloud() const { return cloud; }
@@ -867,10 +729,8 @@ namespace frakments
         std::vector<Fragment> cloud;
         std::vector<TimelineNode> nodes;
         int selectedNode = 0;
-        uint64_t cloudGeneration = 0;
-        uint64_t snapshotSeq = 0;
-        juce::String sampleName;
-        juce::String samplePath;
+        uint64_t cloudGeneration = 0, snapshotSeq = 0;
+        juce::String sampleName, samplePath;
         std::shared_ptr<const Snapshot> snapshot;
         std::atomic<uint32_t> uiRev { 1 };
     };
@@ -879,100 +739,114 @@ namespace frakments
     {
     public:
         static constexpr int kCtrlInterval = 32;
-        static constexpr int kChorusGroups = 8;
 
-        FrakmentsOscillator() noexcept
-        {
-            cosLut = getCosLut().data();
-            sinLut = getSinLut().data();
-        }
+        FrakmentsOscillator() noexcept { tables = &FrakmentsTables::get(); }
 
         void prepare (double sr)
         {
             sampleRate = sr > 0.0 ? sr : 44100.0;
-            cosLut = getCosLut().data();
-            sinLut = getSinLut().data();
-            cachedSampleRate = -1.0;
+            tables = &FrakmentsTables::get();
+            juce::dsp::ProcessSpec spec { sampleRate, 512, 1 };
+            detailFilterL.prepare (spec); detailFilterR.prepare (spec);
+            detailFilterL.setType (juce::dsp::StateVariableTPTFilterType::lowpass);
+            detailFilterR.setType (juce::dsp::StateVariableTPTFilterType::lowpass);
+            smoothDetailCutoff.reset (sampleRate, 0.015);
+            smoothPos.reset (sampleRate, 0.010);
             reset (0.0f);
         }
 
         void reset (float startPhase01)
         {
-            const float phStart = startPhase01 - std::floor (startPhase01);
-            for (int g = 0; g < kChorusGroups; ++g)
-                chorusPhase[(size_t) g] = std::fmod ((double) phStart + (double) g * 0.125, 1.0);
-
-            nodeState = {};
+            const uint32_t seedOff = (uint32_t) ((startPhase01 - std::floor (startPhase01)) * 65535.0f);
+            rng = (0x9e3779b9u ^ (seedOff + 1u)) | 1u;
+            for (auto& st : nodeState) { st = {}; }
             nodeGains.fill (0.0f);
             activeIdxA = 0; activeIdxB = -1;
             hasInitGains = false; hasInitControl = false;
             lastSnapGen = 0; ctrlCounter = 0;
-            envTimeCursor = 0.0f; envDirection = 1.0f;
-            fmPhase = 0u; globalCtrl = {}; hasGlobalCtrl = false;
+            pmNoiseL = 0.0f; pmNoiseR = 0.0f; fmPhase = 0.0;
+            detailFilterL.reset(); detailFilterR.reset();
+            globalCtrl = {}; hasGlobalCtrl = false;
         }
 
         void processStereoSample (const Snapshot* snap, const Controls& ctrl, double baseDt, double voiceSeed, float& outL, float& outR) noexcept
-        { globalCtrl = ctrl; hasGlobalCtrl = true; processStereoSampleInternal (snap, ctrl.pos, baseDt, voiceSeed, 0.45f, outL, outR); }
+        { globalCtrl = ctrl; hasGlobalCtrl = true; processStereoSampleInternal (snap, ctrl.pos, baseDt, voiceSeed, outL, outR); }
 
         void processStereoSample (const Snapshot* snap, float pos01, double baseDt, double voiceSeed, float& outL, float& outR) noexcept
-        { hasGlobalCtrl = false; processStereoSampleInternal (snap, pos01, baseDt, voiceSeed, 0.45f, outL, outR); }
+        { hasGlobalCtrl = false; processStereoSampleInternal (snap, pos01, baseDt, voiceSeed, outL, outR); }
 
-        void processStereoSample (const Snapshot* snap, float pos01, double baseDt, double voiceSeed, float decaySec, float& outL, float& outR) noexcept
-        { hasGlobalCtrl = false; processStereoSampleInternal (snap, pos01, baseDt, voiceSeed, decaySec, outL, outR); }
+        void processStereoSample (const Snapshot* snap, float pos01, double baseDt, double voiceSeed, float, float& outL, float& outR) noexcept
+        { hasGlobalCtrl = false; processStereoSampleInternal (snap, pos01, baseDt, voiceSeed, outL, outR); }
 
         void processStereoSample (const Snapshot* snap, float pos01, double baseDt, double voiceSeed, double& outL, double& outR) noexcept
-        { float fL = 0.0f, fR = 0.0f; hasGlobalCtrl = false; processStereoSampleInternal (snap, pos01, baseDt, voiceSeed, 0.45f, fL, fR); outL = fL; outR = fR; }
+        { float fL = 0.0f, fR = 0.0f; hasGlobalCtrl = false; processStereoSampleInternal (snap, pos01, baseDt, voiceSeed, fL, fR); outL = fL; outR = fR; }
 
-        void processStereoSample (const Snapshot* snap, float pos01, double baseDt, double voiceSeed, float decaySec, double& outL, double& outR) noexcept
-        { float fL = 0.0f, fR = 0.0f; hasGlobalCtrl = false; processStereoSampleInternal (snap, pos01, baseDt, voiceSeed, decaySec, fL, fR); outL = fL; outR = fR; }
+        void processStereoSample (const Snapshot* snap, float pos01, double baseDt, double voiceSeed, float, double& outL, double& outR) noexcept
+        { float fL = 0.0f, fR = 0.0f; hasGlobalCtrl = false; processStereoSampleInternal (snap, pos01, baseDt, voiceSeed, fL, fR); outL = fL; outR = fR; }
 
-        float processSample (const Snapshot* snap, float pos01, double baseDt, double voiceSeed, float decaySec = 0.45f) noexcept
-        { float fL = 0.0f, fR = 0.0f; hasGlobalCtrl = false; processStereoSampleInternal (snap, pos01, baseDt, voiceSeed, decaySec, fL, fR); return 0.5f * (fL + fR); }
+        float processSample (const Snapshot* snap, float pos01, double baseDt, double voiceSeed, float = 0.45f) noexcept
+        { float fL = 0.0f, fR = 0.0f; hasGlobalCtrl = false; processStereoSampleInternal (snap, pos01, baseDt, voiceSeed, fL, fR); return 0.5f * (fL + fR); }
 
-        void processSample (const Snapshot* snap, float pos01, double baseDt, double voiceSeed, float decaySec, float& outL, float& outR) noexcept
-        { hasGlobalCtrl = false; processStereoSampleInternal (snap, pos01, baseDt, voiceSeed, decaySec, outL, outR); }
+        void processSample (const Snapshot* snap, float pos01, double baseDt, double voiceSeed, float, float& outL, float& outR) noexcept
+        { hasGlobalCtrl = false; processStereoSampleInternal (snap, pos01, baseDt, voiceSeed, outL, outR); }
 
-        void processChunk (const Snapshot* snap, float pos01, double baseDt, double voiceSeed, float decaySec, float* outL, float* outR, int numSamples) noexcept
+        void processChunk (const Snapshot* snap, float pos01, double baseDt, double voiceSeed, float, float* outL, float* outR, int numSamples) noexcept
         {
             hasGlobalCtrl = false;
             for (int i = 0; i < numSamples; ++i)
-            { float l = 0.0f, r = 0.0f; processStereoSampleInternal (snap, pos01, baseDt, voiceSeed, decaySec, l, r); if (outL) outL[i] += l; if (outR) outR[i] += r; }
+            { float l = 0.0f, r = 0.0f; processStereoSampleInternal (snap, pos01, baseDt, voiceSeed, l, r); if (outL) outL[i] += l; if (outR) outR[i] += r; }
         }
 
     private:
-        struct NodeVoiceState
+        struct MicroGrain
         {
-            std::array<uint32_t, kMaxPartials> phase {}, inc {}, diff {};
-            std::array<float, kMaxPartials> gainL {}, gainR {}, gainStepL {}, gainStepR {};
-            std::array<float, kMaxPartials> noiseU {}, noiseV {}, noiseAlpha {}, noiseNorm {};
-            std::array<uint32_t, kMaxPartials> rng {};
-            bool gainsInit = false;
+            double readPos = 1.0, stepInc = 1.0;
+            float envPhase = 0.0f, envInc = 0.0002f, panL = 1.0f, panR = 1.0f;
+            bool active = false;
         };
 
-        static uint32_t xorshift (uint32_t& x) noexcept
-        { if (x == 0u) x = 0x6d2b79f5u; x ^= x << 13; x ^= x >> 17; x ^= x << 5; return x; }
+        struct NodeVoiceState
+        {
+            std::array<MicroGrain, kGrainsPerNode> grains {};
+            double spawnAcc = 0.0, driftPhase = 0.0;
+            int nextSlot = 0;
+            bool init = false;
+        };
 
-        void processStereoSampleInternal (const Snapshot* snap, float pos01, double baseDt, double voiceSeed,
-                                          float decaySec, float& outL, float& outR) noexcept
+        float rand01() noexcept
+        { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return (float) (rng >> 8) * (1.0f / 16777216.0f); }
+
+        static float hermiteRead (const float* buf, int len, double pos) noexcept
+        {
+            if (buf == nullptr || len <= 4) return 0.0f;
+            const double p = std::clamp (pos, 1.0, (double) (len - 3));
+            const int idx = (int) p;
+            const float f = (float) (p - (double) idx);
+            const float y0 = buf[idx - 1], y1 = buf[idx], y2 = buf[idx + 1], y3 = buf[idx + 2];
+            const float c1 = 0.5f * (y2 - y0);
+            const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+            const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+            return ((c3 * f + c2) * f + c1) * f + y1;
+        }
+
+        void processStereoSampleInternal (const Snapshot* snap, float pos01, double baseDt, double voiceSeed, float& outL, float& outR) noexcept
         {
             outL = 0.0f; outR = 0.0f;
             if (snap == nullptr || snap->nodes.empty() || baseDt <= 0.0) return;
 
             if (snap->generation != lastSnapGen)
             {
-                lastSnapGen = snap->generation;
-                hasInitControl = false; hasInitGains = false;
-                nodeGains.fill (0.0f); nodeState = {};
+                lastSnapGen = snap->generation; hasInitControl = false; hasInitGains = false;
+                nodeGains.fill (0.0f); for (auto& st : nodeState) st = {};
             }
 
             if (! hasInitControl || --ctrlCounter <= 0)
             {
-                rebuildControlBlock (snap, pos01, baseDt, voiceSeed, decaySec);
+                updateControlBlock (snap, pos01, baseDt);
                 ctrlCounter = kCtrlInterval;
             }
 
-            const float* const cLut = cosLut;
-            const float* const sLut = sinLut;
+            const float* const wLut = tables->winGauss;
             float accL = 0.0f, accR = 0.0f;
 
             const int activeList[2] = { activeIdxA, activeIdxB };
@@ -984,116 +858,126 @@ namespace frakments
                 const auto& node = snap->nodes[(size_t) ni];
                 if (ng <= 1.0e-4f || node.audio == nullptr) continue;
 
+                const auto& audio = *node.audio;
+                const int len = (int) audio.audioL.size();
+                if (len < 16) continue;
+
                 auto& st = nodeState[(size_t) ni];
-                const int pn = std::min (kMaxPartials, node.audio->numPartials);
+                const float straight = std::clamp (node.straightenAmt + (hasGlobalCtrl ? globalCtrl.straight : 0.0f), 0.0f, 1.0f);
+                const float noise    = std::clamp (node.noiseAmt      + (hasGlobalCtrl ? globalCtrl.noise    : 0.0f), 0.0f, 1.0f);
+                const float organic  = std::clamp (node.organicAmt    + (hasGlobalCtrl ? (globalCtrl.organic - 0.5f) : 0.0f), 0.0f, 1.0f);
+                const float spread   = std::clamp (node.spreadAmt     + (hasGlobalCtrl ? (globalCtrl.spread  - 0.35f) : 0.0f), 0.0f, 1.0f);
+                const float fmAmt    = std::clamp (node.fmAmt         + (hasGlobalCtrl ? globalCtrl.fmAmt    : 0.0f), 0.0f, 1.0f);
+                const float fmRatio  = (hasGlobalCtrl && globalCtrl.fmAmt > 0.005f) ? globalCtrl.fmRatio : node.fmRatio;
 
-                const float noise   = std::clamp (node.noiseAmt   + (hasGlobalCtrl ? globalCtrl.noise : 0.0f), 0.0f, 1.0f);
-                const float organic = std::clamp (node.organicAmt + (hasGlobalCtrl ? (globalCtrl.organic - 0.5f) : 0.0f), 0.0f, 1.0f);
-                const float spread  = std::clamp (node.spreadAmt  + (hasGlobalCtrl ? (globalCtrl.spread  - 0.35f) : 0.0f), 0.0f, 1.0f);
-                const float fmAmt   = std::clamp (node.fmAmt      + (hasGlobalCtrl ? globalCtrl.fmAmt : 0.0f), 0.0f, 1.0f);
-                const float fmRatio = (hasGlobalCtrl && globalCtrl.fmAmt > 0.005f) ? globalCtrl.fmRatio : node.fmRatio;
+                const double noteHz = baseDt * sampleRate;
+                const double drift = std::sin (kTwoPiD * (st.driftPhase + voiceSeed * 0.37)) * 0.003 * (double) organic;
+                const double step = std::clamp ((noteHz / std::max (20.0, (double) audio.refFreqHz)) * (double) node.pitchRatio * ((double) audio.bakedSampleRate / sampleRate) * (1.0 + drift), 0.0625, 12.0);
 
-                const float tonalMix = std::cos (noise * 1.5707963f);
-                const float noiseMix = std::sin (noise * 1.5707963f);
+                // STRAIGHTEN: acorta y congela la ventana temporal en el centro para convertir el pad vivo en timbre estable
+                const double durSec = (0.24 - 0.17 * (double) straight) + 0.06 * (double) organic;
+                const double grainDur = std::clamp (sampleRate * durSec, 1400.0, (double) (len - 8));
+                const double spawnPeriod = grainDur / (double) kGrainsPerNode;
 
-                uint32_t fmModOffset = 0u;
-                if (fmAmt > 0.002f)
+                st.spawnAcc += 1.0;
+                if (! st.init || st.spawnAcc >= spawnPeriod)
                 {
-                    const uint32_t fmInc = (uint32_t) (std::clamp (baseDt * (double) node.pitchRatio * (double) fmRatio, 0.0, 0.45) * kPhaseScale32);
-                    fmPhase += fmInc;
-                    fmModOffset = (uint32_t) (int32_t) ((double) sLut[fmPhase >> 20] * (double) fmAmt * 0.22 * kPhaseScale32);
+                    st.spawnAcc = 0.0; st.init = true;
+                    auto& g = st.grains[(size_t) st.nextSlot];
+                    st.nextSlot = (st.nextSlot + 1) % kGrainsPerNode;
+
+                    const double spanNeed = grainDur * step;
+                    const double maxStart = std::max (2.0, (double) len - spanNeed - 4.0);
+                    const double jitterSpan = (1.0 - 0.88 * (double) straight);
+                    const double startPos = maxStart * (0.5 - 0.42 * jitterSpan + 0.84 * jitterSpan * (double) rand01());
+                    g.readPos = std::clamp (startPos, 2.0, std::max (2.0, (double) (len - 4)));
+                    g.stepInc = step;
+                    g.envPhase = 0.0f; g.envInc = (float) (1.0 / std::max (64.0, grainDur));
+                    const float gPan = ((st.nextSlot & 1) ? 1.0f : -1.0f) * spread * 0.72f;
+                    g.panL = std::cos ((gPan + 1.0f) * 0.78539816f) * 1.41421356f;
+                    g.panR = std::sin ((gPan + 1.0f) * 0.78539816f) * 1.41421356f;
+                    g.active = true;
                 }
 
-                const uint32_t spread32 = (uint32_t) ((double) (spread * 1.25f) * (kPhaseScale32 / kTwoPiD));
-                float nodeL = 0.0f, nodeR = 0.0f;
-
-                for (int p = 0; p < pn; ++p)
+                // NOISE + FM: modulación de fase vinculada a la frecuencia de la nota (ruido afinado real)
+                double modOffsetL = 0.0, modOffsetR = 0.0;
+                const double periodSamples = sampleRate / std::max (40.0, noteHz);
+                if (noise > 0.003f)
                 {
-                    st.gainL[(size_t) p] += st.gainStepL[(size_t) p];
-                    st.gainR[(size_t) p] += st.gainStepR[(size_t) p];
-                    const float gL = st.gainL[(size_t) p];
-                    const float gR = st.gainR[(size_t) p];
-                    const uint32_t inc = st.inc[(size_t) p];
+                    const float wL = rand01() * 2.0f - 1.0f, wR = rand01() * 2.0f - 1.0f;
+                    const float pmAlpha = std::clamp (((float) noteHz * (2.5f + noise * 9.0f)) / (float) sampleRate, 0.01f, 0.85f);
+                    pmNoiseL += (wL - pmNoiseL) * pmAlpha; pmNoiseR += (wR - pmNoiseR) * pmAlpha;
+                    const double depth = (double) (noise * noise) * periodSamples * 1.75;
+                    modOffsetL += (double) pmNoiseL * depth; modOffsetR += (double) pmNoiseR * depth;
+                }
+                if (fmAmt > 0.003f)
+                {
+                    fmPhase += baseDt * (double) node.pitchRatio * (double) fmRatio;
+                    if (fmPhase >= 1.0) fmPhase -= 1.0;
+                    const double fmOff = std::sin (kTwoPiD * fmPhase) * (double) fmAmt * periodSamples * 0.35;
+                    modOffsetL += fmOff; modOffsetR += fmOff;
+                }
 
-                    if (inc == 0u || (gL + gR) <= 1.0e-5f) { st.phase[(size_t) p] += inc; continue; }
+                float nodeL = 0.0f, nodeR = 0.0f;
+                for (int gi = 0; gi < kGrainsPerNode; ++gi)
+                {
+                    auto& g = st.grains[(size_t) gi];
+                    if (! g.active) continue;
+                    if (g.envPhase >= 1.0f || g.readPos >= (double) (len - 3)) { g.active = false; continue; }
 
-                    const uint32_t ph = st.phase[(size_t) p];
-                    st.phase[(size_t) p] = ph + inc;
+                    const int wIdx = std::clamp ((int) (g.envPhase * (float) kWindowSize), 0, kWindowSize);
+                    const float winAmp = wLut[wIdx] * 0.52f;
+                    const float sL = hermiteRead (audio.audioL.data(), len, g.readPos + modOffsetL * step);
+                    const float sR = hermiteRead (audio.audioR.data(), len, g.readPos + modOffsetR * step);
 
-                    const uint32_t localFm = (p < 4) ? (fmModOffset >> p) : 0u;
-                    const uint32_t spreadOff = (p > 0) ? ((p & 1) ? spread32 : (uint32_t) (-(int32_t) spread32)) : 0u;
-                    const uint32_t phL = ph + localFm + spreadOff;
-                    const uint32_t phR = ph + st.diff[(size_t) p] + localFm - spreadOff;
-
-                    const uint32_t iL = phL >> 20, iR = phR >> 20;
-                    const float cL = cLut[iL] + (cLut[iL + 1u] - cLut[iL]) * ((float) (phL & 0xFFFFFu) * (1.0f / 1048576.0f));
-                    const float cR = cLut[iR] + (cLut[iR + 1u] - cLut[iR]) * ((float) (phR & 0xFFFFFu) * (1.0f / 1048576.0f));
-                    float sigL = cL, sigR = cR;
-
-                    if (noise > 0.005f)
-                    {
-                        const float w1 = (float) (int32_t) xorshift (st.rng[(size_t) p]) * (1.0f / 2147483648.0f);
-                        const float w2 = (float) (int32_t) xorshift (st.rng[(size_t) p]) * (1.0f / 2147483648.0f);
-                        const float a = st.noiseAlpha[(size_t) p];
-                        st.noiseU[(size_t) p] += (w1 - st.noiseU[(size_t) p]) * a;
-                        st.noiseV[(size_t) p] += (w2 - st.noiseV[(size_t) p]) * a;
-                        const float norm = st.noiseNorm[(size_t) p] * 1.35f;
-                        const float nL = (st.noiseU[(size_t) p] * norm * cL - st.noiseV[(size_t) p] * norm * sLut[iL]) * 0.70710678f;
-                        const float nR = (st.noiseU[(size_t) p] * norm * cR - st.noiseV[(size_t) p] * norm * sLut[iR]) * 0.70710678f;
-                        sigL = cL * tonalMix + nL * noiseMix;
-                        sigR = cR * tonalMix + nR * noiseMix;
-                    }
-                    nodeL += sigL * gL;
-                    nodeR += sigR * gR;
+                    nodeL += sL * winAmp * g.panL;
+                    nodeR += sR * winAmp * g.panR;
+                    g.readPos += g.stepInc;
+                    g.envPhase += g.envInc;
                 }
 
                 const float panAngle = (std::clamp (node.pan, -1.0f, 1.0f) + 1.0f) * 0.78539816f;
                 const float scale = ng * node.level;
-                const float width = 1.0f + 0.50f * organic;
-                const float mid = 0.5f * (nodeL + nodeR);
-                const float side = 0.5f * (nodeL - nodeR) * width;
+                const float width = 1.0f + 0.45f * organic;
+                const float mid = 0.5f * (nodeL + nodeR), side = 0.5f * (nodeL - nodeR) * width;
                 accL += (mid + side) * scale * (std::cos (panAngle) * 1.41421356f);
                 accR += (mid - side) * scale * (std::sin (panAngle) * 1.41421356f);
             }
-            outL = accL; outR = accR;
+
+            // DETAIL: filtro paso bajo continuo suavizado muestra a muestra (0 clics)
+            if (effDetailGlobal < 0.995f)
+            {
+                outL = detailFilterL.processSample (0, accL);
+                outR = detailFilterR.processSample (0, accR);
+            }
+            else { outL = accL; outR = accR; }
         }
 
-        void rebuildControlBlock (const Snapshot* snap, float pos01, double baseDt, double voiceSeed, float decaySec) noexcept
+        void updateControlBlock (const Snapshot* snap, float pos01, double) noexcept
         {
             const auto& nodes = snap->nodes;
             const int count = std::min (kMaxTimelineNodes, (int) nodes.size());
-
-            const float dtSec = (float) ((double) kCtrlInterval / std::max (8000.0, sampleRate));
-            envTimeCursor += envDirection * dtSec * 1.15f;
-            if (envTimeCursor >= (float) (kEnvFrames - 1)) { envTimeCursor = (float) (kEnvFrames - 1); envDirection = -1.0f; }
-            else if (envTimeCursor <= 0.0f) { envTimeCursor = 0.0f; envDirection = 1.0f; }
-
-            const int f0 = std::clamp ((int) envTimeCursor, 0, kEnvFrames - 2), f1 = f0 + 1;
-            const float fAlpha = envTimeCursor - (float) f0;
+            const float clampedPos = std::clamp (pos01, 0.0f, 1.0f);
+            if (! hasInitGains) smoothPos.setCurrentAndTargetValue (clampedPos);
+            else smoothPos.setTargetValue (clampedPos);
+            const float pNow = smoothPos.skip (kCtrlInterval);
 
             int idxA = 0, idxB = 0; float t = 0.0f;
-            if (count == 1 || pos01 <= nodes[0].timelinePos) { idxA = idxB = 0; }
-            else if (pos01 >= nodes[(size_t) (count - 1)].timelinePos) { idxA = idxB = count - 1; }
+            if (count == 1 || pNow <= nodes[0].timelinePos) { idxA = idxB = 0; }
+            else if (pNow >= nodes[(size_t) (count - 1)].timelinePos) { idxA = idxB = count - 1; }
             else
             {
                 for (int i = 0; i < count - 1; ++i)
-                    if (pos01 >= nodes[(size_t) i].timelinePos && pos01 <= nodes[(size_t) (i + 1)].timelinePos)
+                    if (pNow >= nodes[(size_t) i].timelinePos && pNow <= nodes[(size_t) (i + 1)].timelinePos)
                     {
                         idxA = i; idxB = i + 1;
-                        t = std::clamp ((pos01 - nodes[(size_t) idxA].timelinePos) / std::max (1.0e-5f, nodes[(size_t) idxB].timelinePos - nodes[(size_t) idxA].timelinePos), 0.0f, 1.0f);
+                        t = std::clamp ((pNow - nodes[(size_t) idxA].timelinePos) / std::max (1.0e-5f, nodes[(size_t) idxB].timelinePos - nodes[(size_t) idxA].timelinePos), 0.0f, 1.0f);
                         break;
                     }
             }
+            activeIdxA = idxA; activeIdxB = (idxB != idxA) ? idxB : -1;
 
-            activeIdxA = idxA;
-            activeIdxB = (idxB != idxA) ? idxB : -1;
-
-            if (std::abs (decaySec - cachedDecaySec) > 1.0e-4f || std::abs (sampleRate - cachedSampleRate) > 0.5)
-            {
-                cachedDecaySec = decaySec; cachedSampleRate = sampleRate;
-                cachedGainAlpha = (float) (1.0 - std::exp (-(double) kCtrlInterval / (0.008 * sampleRate)));
-            }
-
+            const float alpha = (float) (1.0 - std::exp (-(double) kCtrlInterval / (0.010 * sampleRate)));
             const float wA = (idxA == idxB) ? 1.0f : std::cos (t * 1.5707963f);
             const float wB = (idxA == idxB) ? 0.0f : std::sin (t * 1.5707963f);
             if (! hasInitGains) { nodeGains.fill (0.0f); nodeGains[(size_t) idxA] = wA; if (idxB != idxA) nodeGains[(size_t) idxB] = wB; hasInitGains = true; }
@@ -1101,89 +985,42 @@ namespace frakments
                 for (int i = 0; i < count; ++i)
                 {
                     const float targetW = (i == idxA) ? wA : ((i == idxB && idxB != idxA) ? wB : 0.0f);
-                    nodeGains[(size_t) i] += (targetW - nodeGains[(size_t) i]) * cachedGainAlpha;
+                    nodeGains[(size_t) i] += (targetW - nodeGains[(size_t) i]) * alpha;
                 }
 
-            for (int g = 0; g < kChorusGroups; ++g)
+            const float dtSec = (float) ((double) kCtrlInterval / std::max (8000.0, sampleRate));
+            for (int i = 0; i < count; ++i) { nodeState[(size_t) i].driftPhase += 0.22 * (double) dtSec; if (nodeState[(size_t) i].driftPhase >= 1.0) nodeState[(size_t) i].driftPhase -= 1.0; }
+
+            const float nodeDet = nodes[(size_t) idxA].detailAmt * wA + ((idxB != idxA) ? nodes[(size_t) idxB].detailAmt * wB : 0.0f);
+            effDetailGlobal = std::clamp (nodeDet * (hasGlobalCtrl ? globalCtrl.detail : 1.0f), 0.0f, 1.0f);
+            const float cutoff = tables->lookupCutoff (effDetailGlobal);
+            if (! hasInitControl)
             {
-                chorusPhase[(size_t) g] += (0.16 + 0.07 * (double) g) * (double) dtSec;
-                if (chorusPhase[(size_t) g] >= 1.0) chorusPhase[(size_t) g] -= 1.0;
+                smoothDetailCutoff.setCurrentAndTargetValue (cutoff);
+                detailFilterL.setCutoffFrequency (cutoff); detailFilterR.setCutoffFrequency (cutoff);
+                detailFilterL.setResonance (0.707f); detailFilterR.setResonance (0.707f);
             }
-            constexpr float invCtrl = 1.0f / (float) kCtrlInterval;
-            const int activeList[2] = { activeIdxA, activeIdxB };
-            for (int slot = 0; slot < 2; ++slot)
+            else
             {
-                const int i = activeList[slot];
-                if (i < 0 || i >= count) continue;
-                const auto& bn = nodes[(size_t) i];
-                auto& st = nodeState[(size_t) i];
-                if (bn.audio == nullptr) continue;
-
-                const auto& ba = *bn.audio;
-                const int pn = std::min (kMaxPartials, ba.numPartials);
-
-                const float effDetail   = std::clamp (bn.detailAmt * (hasGlobalCtrl ? globalCtrl.detail : 1.0f), 0.0f, 1.0f);
-                const float effStraight = std::clamp (bn.straightenAmt + (hasGlobalCtrl ? globalCtrl.straight : 0.0f), 0.0f, 1.0f);
-                const float effNoise    = std::clamp (bn.noiseAmt + (hasGlobalCtrl ? globalCtrl.noise : 0.0f), 0.0f, 1.0f);
-                const float effOrganic  = std::clamp (bn.organicAmt + (hasGlobalCtrl ? (globalCtrl.organic - 0.5f) : 0.0f), 0.0f, 1.0f);
-                const float maxActiveHarm = 1.0f + std::pow (effDetail, 1.35f) * (float) std::max (1, pn - 1);
-
-                for (int p = 0; p < pn; ++p)
-                {
-                    const auto& pr = ba.partials[(size_t) p];
-                    const float wDet = (p == 0) ? 1.0f : std::clamp (maxActiveHarm - (float) p, 0.0f, 1.0f);
-                    const float ratioNow = pr.naturalRatio + (pr.harmonicIdx - pr.naturalRatio) * effStraight;
-                    const double driftVal = std::sin (kTwoPiD * (chorusPhase[(size_t) (p & 7)] + voiceSeed * 0.37));
-                    const double detuneRatio = (p == 0) ? 1.0 : (1.0 + driftVal * 0.0025 * (double) effOrganic);
-                    const double inc = baseDt * (double) bn.pitchRatio * (double) ratioNow * detuneRatio;
-
-                    const float aa = inc > 0.39 ? std::clamp ((float) ((0.47 - inc) / 0.08), 0.0f, 1.0f) : 1.0f;
-                    const double safeInc = (inc > 0.0 && inc < 0.49) ? inc : 0.0;
-                    const float rawEnv = pr.timeEnv[(size_t) f0] * (1.0f - fAlpha) + pr.timeEnv[(size_t) f1] * fAlpha;
-                    const float dynEnv = rawEnv * (1.0f - effStraight) + 1.0f * effStraight;
-                    const float envScale = aa * wDet * dynEnv * (1.0f + (float) driftVal * 0.14f * effOrganic);
-
-                    const float targetL = pr.ampL * envScale;
-                    const float targetR = pr.ampR * envScale;
-                    if (! st.gainsInit)
-                    { st.gainL[(size_t) p] = targetL; st.gainR[(size_t) p] = targetR; st.gainStepL[(size_t) p] = 0.0f; st.gainStepR[(size_t) p] = 0.0f; }
-                    else
-                    { st.gainStepL[(size_t) p] = (targetL - st.gainL[(size_t) p]) * invCtrl; st.gainStepR[(size_t) p] = (targetR - st.gainR[(size_t) p]) * invCtrl; }
-
-                    st.inc[(size_t) p] = safeInc > 0.0 ? (uint32_t) (safeInc * kPhaseScale32) : 0u;
-                    st.diff[(size_t) p] = (uint32_t) (int32_t) ((double) pr.diffRad * (kPhaseScale32 / kTwoPiD));
-
-                    if (effNoise > 0.005f)
-                    {
-                        if (st.rng[(size_t) p] == 0u) st.rng[(size_t) p] = 0x9e3779b9u ^ (uint32_t) ((i + 1) * 7919 + (p + 1) * 104729);
-                        const double hz = safeInc * sampleRate;
-                        const double bwHz = std::clamp (hz * (0.045 + 0.11 * (double) effNoise), 18.0, 420.0);
-                        const double a = std::clamp (1.0 - std::exp (-kTwoPiD * bwHz / sampleRate), 0.002, 0.45);
-                        st.noiseAlpha[(size_t) p] = (float) a;
-                        st.noiseNorm[(size_t) p] = (float) std::sqrt (3.0 * (2.0 - a) / a);
-                    }
-                    if (st.phase[(size_t) p] == 0u)
-                        st.phase[(size_t) p] = phase01To32 (std::fmod ((double) (i + 1) * 0.173 + (double) p * 0.61803398875, 1.0));
-                }
-                for (int p = pn; p < kMaxPartials; ++p)
-                { st.inc[(size_t) p] = 0u; st.gainL[(size_t) p] = st.gainR[(size_t) p] = 0.0f; st.gainStepL[(size_t) p] = st.gainStepR[(size_t) p] = 0.0f; }
-                st.gainsInit = true;
+                smoothDetailCutoff.setTargetValue (cutoff);
+                const float cHz = smoothDetailCutoff.skip (kCtrlInterval);
+                detailFilterL.setCutoffFrequency (cHz); detailFilterR.setCutoffFrequency (cHz);
             }
             hasInitControl = true;
         }
-        const float* cosLut = nullptr;
-        const float* sinLut = nullptr;
-        double sampleRate = 44100.0, cachedSampleRate = -1.0;
-        float cachedDecaySec = -1.0f, cachedGainAlpha = 0.1f;
-        int activeIdxA = 0, activeIdxB = -1;
+
+        const FrakmentsTables* tables = nullptr;
+        double sampleRate = 44100.0, fmPhase = 0.0;
+        int activeIdxA = 0, activeIdxB = -1, ctrlCounter = 0;
         std::array<float, kMaxTimelineNodes> nodeGains {};
         std::array<NodeVoiceState, kMaxTimelineNodes> nodeState {};
-        std::array<double, kChorusGroups> chorusPhase {};
         bool hasInitGains = false, hasInitControl = false;
-        uint64_t lastSnapGen = 0; int ctrlCounter = 0;
-        float envTimeCursor = 0.0f, envDirection = 1.0f;
-        uint32_t fmPhase = 0u;
+        uint64_t lastSnapGen = 0; uint32_t rng = 0x12345678u;
+        float pmNoiseL = 0.0f, pmNoiseR = 0.0f, effDetailGlobal = 1.0f;
         Controls globalCtrl {}; bool hasGlobalCtrl = false;
+        juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothPos;
+        juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> smoothDetailCutoff;
+        juce::dsp::StateVariableTPTFilter<float> detailFilterL, detailFilterR;
     };
 
     class FrakmentsPreviewPlayer
@@ -1225,7 +1062,7 @@ namespace frakments
                 if (gain <= 0.0001f) break;
                 float sL = 0.0f, sR = 0.0f;
                 osc.processStereoSample (snapPtr, 0.5f, c4Dt, 0.35, 0.25f, sL, sR);
-                const float g = gain * 0.38f;
+                const float g = gain * 0.45f;
                 outL[i] += sL * g; if (outR != nullptr) outR[i] += sR * g;
             }
         }
