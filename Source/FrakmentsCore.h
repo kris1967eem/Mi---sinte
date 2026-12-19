@@ -20,16 +20,16 @@ namespace frakments
     inline constexpr int kAnalysisFftSize  = 1 << kAnalysisFftOrder; // 4096
     inline constexpr int kPartFftOrder     = 13;
     inline constexpr int kPartFftSize      = 1 << kPartFftOrder;     // 8192
-    inline constexpr int kFragRawLen       = 65536;                  // ~1.5 s de audio vivo
+    inline constexpr int kFragRawLen       = 49152;                  // ~1.1 s de audio vivo
     inline constexpr int kMaxPartials      = 64;                     // 64 parciales espectrales
-    inline constexpr int kEnvFrames        = 32;                     // 32 frames de evolución temporal
+    inline constexpr int kEnvFrames        = 16;                     // 16 frames rápidos de evolución temporal
     inline constexpr int kMaxCloudFrags    = 36;
     inline constexpr int kMaxTimelineNodes = 24;
     inline constexpr int kNumNoiseBands    = 16;
     inline constexpr int kSinLutBits       = 12;
     inline constexpr int kSinLutSize       = 1 << kSinLutBits;
     inline constexpr int kSinLutMask       = kSinLutSize - 1;
-    inline constexpr float kC3Hz           = 130.812783f;            // C3 (MIDI 48, Korg nanoKEY2)
+    inline constexpr float kC3Hz           = 261.625565f;            // C3 en Ableton Live (MIDI 60)
     inline constexpr float kTwoPi          = 6.2831853071795864769f;
     inline constexpr double kTwoPiD        = 6.2831853071795864769;
     inline constexpr double kPhaseScale32  = 4294967296.0;
@@ -74,6 +74,7 @@ namespace frakments
         float noisiness = 0.2f;
         float energy = 0.5f;
         float refFreqHz = kC3Hz;
+        float detectedFreqHz = kC3Hz;
         float sampleRate = 44100.0f;
         bool isStereo = false;
         std::vector<float> rawAudio;
@@ -779,8 +780,13 @@ namespace frakments
                     for (const auto& prevNode : prevSnap->nodes)
                         if (prevNode.audio != nullptr && prevNode.audio->cloudGeneration == cloudGeneration && prevNode.audio->cloudIndex == ci)
                         { reusedAudio = prevNode.audio; break; }
-                BakedNode bn = bakeNode (cloud[(size_t) ci], n, cloudGeneration);
-                if (reusedAudio != nullptr) bn.audio = reusedAudio;
+
+                BakedNode bn;
+                bn.timelinePos = n.timelinePos; bn.level = n.level; bn.pitchSemis = n.pitchSemis;
+                bn.pitchRatio = std::exp2 (n.pitchSemis / 12.0f); bn.straightenAmt = n.straighten;
+                bn.detailAmt = n.detail; bn.noiseAmt = n.noise; bn.organicAmt = n.organic;
+                bn.spreadAmt = n.spread; bn.fmAmt = n.fmAmt; bn.fmRatio = n.fmRatio; bn.pan = n.pan;
+                bn.audio = (reusedAudio != nullptr) ? reusedAudio : bakeAudio (cloud[(size_t) ci], ci, cloudGeneration);
                 next->nodes.push_back (std::move (bn));
             }
             snapshot = next; uiRev.fetch_add (1, std::memory_order_relaxed);
