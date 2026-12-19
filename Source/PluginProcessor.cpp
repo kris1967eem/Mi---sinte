@@ -179,6 +179,7 @@ MiSinteProcessor::MiSinteProcessor()
         vp.lfoRate[l]       = apvts.getRawParameterValue ("lfo" + n + "rate");
         vp.lfoSync[l]       = apvts.getRawParameterValue ("lfo" + n + "sync");
         vp.lfoAmt[l]        = apvts.getRawParameterValue ("lfo" + n + "amt");
+        vp.lfoAmtUni[l]     = apvts.getRawParameterValue ("lfo" + n + "amtuni");
         vp.lfoDest[l]       = apvts.getRawParameterValue ("lfo" + n + "dest");
         vp.lfoRetrig[l]     = apvts.getRawParameterValue ("lfo" + n + "retrig");
         vp.lfoFade[l]       = apvts.getRawParameterValue ("lfo" + n + "fade");
