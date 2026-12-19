@@ -891,26 +891,220 @@ bool MiSinteProcessor::loadLfoWave (int index, const juce::File& file)
     juce::AudioFormatManager formatManager;
     formatManager.registerBasicFormats();
     std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (file));
-    if (reader == nullptr) return false;
+    if (reader == nullptr || reader->lengthInSamples < 2) return false;
 
-    const int numSamples = juce::jmin ((int) reader->lengthInSamples, kLfoTableSize);
-    juce::AudioBuffer<float> buffer (1, numSamples);
-    reader->read (&buffer, 0, numSamples, 0, true, false);
+    // Leemos hasta 1 segundo (max 48000 muestras) y mezclamos a mono si es estereo
+    const int maxRead = juce::jmin ((int) reader->lengthInSamples, 48000);
+    const int numCh   = juce::jlimit (1, 2, (int) reader->numChannels);
+    juce::AudioBuffer<float> buffer (numCh, maxRead);
+    reader->read (&buffer, 0, maxRead, 0, true, numCh > 1);
 
-    auto* dest = &lfoTables[index * kLfoTableSize];
-    const float* src = buffer.getReadPointer (0);
-    float peak = 0.0f;
-    for (int i = 0; i < numSamples; ++i) peak = juce::jmax (peak, std::abs (src[i]));
-    if (peak > 0.0001f) {
-        for (int i = 0; i < kLfoTableSize; ++i) {
-            dest[i].store (src[i % numSamples] / peak);
-        }
-    } else {
-        for (int i = 0; i < kLfoTableSize; ++i) dest[i].store (0.0f);
+    std::vector<float> mono ((size_t) maxRead, 0.0f);
+    const float* ch0 = buffer.getReadPointer (0);
+    if (numCh > 1)
+    {
+        const float* ch1 = buffer.getReadPointer (1);
+        for (int i = 0; i < maxRead; ++i)
+            mono[(size_t) i] = 0.5f * (ch0[i] + ch1[i]);
+    }
+    else
+    {
+        for (int i = 0; i < maxRead; ++i)
+            mono[(size_t) i] = ch0[i];
     }
 
-    lfoWaveName[index] = file.getFileNameWithoutExtension();
-    lfoWaveLoaded[index] = true;
+    // 1. Saltar silencio inicial y pequeño transitorio si el audio es largo
+    int firstActive = 0;
+    while (firstActive < maxRead && std::abs (mono[(size_t) firstActive]) < 0.002f)
+        ++firstActive;
+    if (firstActive >= maxRead - 32)
+        firstActive = 0;
+
+    int analysisStart = firstActive;
+    if (maxRead > 8192 && (maxRead - firstActive) > 8192)
+        analysisStart = firstActive + juce::jmin (1024, (maxRead - firstActive) / 8);
+
+    const int avail = maxRead - analysisStart;
+    int cycleStart  = 0;
+    int cycleLength = maxRead;
+
+    // 2. Detectar si el archivo contiene multiples ciclos mediante autocorrelacion normalizada
+    //    (evita cortar ondas complejas de 1 ciclo que cruzan por cero varias veces)
+    if (avail >= 64)
+    {
+        constexpr int minLag = 16;
+        const int maxLag = juce::jmin (avail / 2, 8192);
+        const int dcEnd  = juce::jmin (maxRead, analysisStart + maxLag * 2);
+        const int cLen   = dcEnd - analysisStart;
+
+        double sum = 0.0;
+        for (int i = 0; i < cLen; ++i)
+            sum += (double) mono[(size_t) (analysisStart + i)];
+        const float mean = (float) (sum / (double) juce::jmax (1, cLen));
+
+        std::vector<float> centered ((size_t) cLen);
+        for (int i = 0; i < cLen; ++i)
+            centered[(size_t) i] = mono[(size_t) (analysisStart + i)] - mean;
+
+        const int winLen = juce::jmin (1024, cLen - maxLag);
+        if (winLen >= 32 && maxLag > minLag + 2)
+        {
+            const int winStride = (maxRead > 4096 && winLen >= 512) ? 2 : 1;
+            double e0 = 0.0;
+            for (int j = 0; j < winLen; j += winStride)
+            {
+                const double v = (double) centered[(size_t) j];
+                e0 += v * v;
+            }
+
+            if (e0 > 1.0e-8)
+            {
+                std::vector<float> corr ((size_t) (maxLag + 1), 0.0f);
+                int searchStart = maxLag + 1;
+                bool seenDip = false;
+
+                for (int lag = 1; lag <= maxLag; ++lag)
+                {
+                    double dot = 0.0;
+                    double e1  = 0.0;
+                    for (int j = 0; j < winLen; j += winStride)
+                    {
+                        const double a = (double) centered[(size_t) j];
+                        const double b = (double) centered[(size_t) (j + lag)];
+                        dot += a * b;
+                        e1  += b * b;
+                    }
+                    const double denom = std::sqrt (e0 * e1);
+                    const float r = (denom > 1.0e-8) ? (float) (dot / denom) : 0.0f;
+                    corr[(size_t) lag] = r;
+
+                    // Esperar a salir del lobulo principal (lag = 0) antes de buscar el primer ciclo real
+                    if (! seenDip && r < 0.25f)
+                    {
+                        seenDip = true;
+                        if (lag >= minLag)
+                            searchStart = lag;
+                    }
+                    else if (seenDip && searchStart > maxLag && lag >= minLag)
+                    {
+                        searchStart = lag;
+                    }
+                }
+
+                if (seenDip && searchStart < maxLag)
+                {
+                    float globalMax = 0.0f;
+                    for (int lag = searchStart; lag <= maxLag; ++lag)
+                        globalMax = juce::jmax (globalMax, corr[(size_t) lag]);
+
+                    const float threshold = (maxRead > kLfoTableSize) ? 0.78f : 0.92f;
+                    if (globalMax >= threshold)
+                    {
+                        const float minPeak = juce::jmax (threshold, globalMax * 0.93f);
+                        int bestLag = 0;
+
+                        for (int lag = searchStart; lag <= maxLag;)
+                        {
+                            if (corr[(size_t) lag] >= minPeak)
+                            {
+                                int lobeBestLag = lag;
+                                float lobeBestVal = corr[(size_t) lag];
+                                ++lag;
+                                while (lag <= maxLag && corr[(size_t) lag] >= minPeak * 0.88f)
+                                {
+                                    if (corr[(size_t) lag] > lobeBestVal)
+                                    {
+                                        lobeBestVal = corr[(size_t) lag];
+                                        lobeBestLag = lag;
+                                    }
+                                    ++lag;
+                                }
+
+                                // Verificar sobre 1 periodo completo para no dividir ondas complejas de 1 ciclo
+                                const int verifyLen = juce::jmin (lobeBestLag, cLen - lobeBestLag);
+                                if (verifyLen >= 16)
+                                {
+                                    double v0 = 0.0, v1 = 0.0, vdot = 0.0;
+                                    for (int j = 0; j < verifyLen; ++j)
+                                    {
+                                        const double a = (double) centered[(size_t) j];
+                                        const double b = (double) centered[(size_t) (j + lobeBestLag)];
+                                        v0   += a * a;
+                                        v1   += b * b;
+                                        vdot += a * b;
+                                    }
+                                    const double vdenom = std::sqrt (v0 * v1);
+                                    const float vr = (vdenom > 1.0e-8) ? (float) (vdot / vdenom) : 0.0f;
+                                    const float verifyThresh = (maxRead > kLfoTableSize) ? 0.82f : 0.92f;
+                                    if (vr >= verifyThresh)
+                                    {
+                                        bestLag = lobeBestLag;
+                                        break;
+                                    }
+                                }
+                            }
+                            else
+                            {
+                                ++lag;
+                            }
+                        }
+
+                        if (bestLag >= minLag && bestLag * 2 <= avail)
+                        {
+                            // Alinear el inicio al primer cruce por cero ascendente del ciclo detectado
+                            int snap = 0;
+                            const int snapLim = juce::jmin (bestLag, cLen);
+                            for (int i = 1; i < snapLim; ++i)
+                            {
+                                if (centered[(size_t) (i - 1)] <= 0.0f && centered[(size_t) i] > 0.0f)
+                                {
+                                    snap = i;
+                                    break;
+                                }
+                            }
+                            if (analysisStart + snap + bestLag <= maxRead)
+                            {
+                                cycleStart  = analysisStart + snap;
+                                cycleLength = bestLag;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Normalizar el unico ciclo aislado y remuestrear a exactamente kLfoTableSize (2048)
+    float peak = 0.0f;
+    for (int i = 0; i < cycleLength; ++i)
+        peak = juce::jmax (peak, std::abs (mono[(size_t) (cycleStart + i)]));
+
+    auto* dest = &lfoTables[(size_t) index * (size_t) kLfoTableSize];
+
+    if (peak > 0.0001f)
+    {
+        const double step = static_cast<double> (cycleLength) / static_cast<double> (kLfoTableSize);
+        for (int i = 0; i < kLfoTableSize; ++i)
+        {
+            const double readPos = (double) i * step;
+            const int i0 = static_cast<int> (readPos);
+            const int i1 = (i0 + 1 < cycleLength) ? (i0 + 1) : 0;
+            const float frac = static_cast<float> (readPos - (double) i0);
+
+            const float s0 = mono[(size_t) (cycleStart + i0)];
+            const float s1 = mono[(size_t) (cycleStart + i1)];
+            const float sample = (s0 + frac * (s1 - s0)) / peak;
+            dest[i].store (juce::jlimit (-1.0f, 1.0f, sample), std::memory_order_relaxed);
+        }
+    }
+    else
+    {
+        for (int i = 0; i < kLfoTableSize; ++i)
+            dest[i].store (0.0f, std::memory_order_relaxed);
+    }
+
+    lfoWaveName[(size_t) index] = file.getFileNameWithoutExtension();
+    lfoWaveLoaded[(size_t) index] = true;
     return true;
 }
 
