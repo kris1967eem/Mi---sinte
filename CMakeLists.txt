@@ -43,6 +43,7 @@ juce_add_plugin(MiSinte
 target_sources(MiSinte PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginProcessor.h
+    Source/FrakmentsCore.h
     Source/PluginEditor.cpp
     Source/PluginEditor.h
     Source/SynthEngine.h
