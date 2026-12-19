@@ -1546,6 +1546,14 @@ void MiSinteEditor::timerCallback()
             lfoUI[i].syncBtn.setButtonText (lsync ? "SYNC" : "FREE");
             lfoUI[i].rate.slider.updateText();
         }
+
+        const bool luni = (lfoAmtUniRaw[(size_t) i] != nullptr)
+                       && (lfoAmtUniRaw[(size_t) i]->load (std::memory_order_relaxed) > 0.5f);
+        if (luni != cachedLfoAmtUni[(size_t) i])
+        {
+            cachedLfoAmtUni[(size_t) i] = luni;
+            lfoUI[i].amtUniBtn.setButtonText (luni ? "UNI" : "BI");
+        }
     }
 
     if (currentPage == 0 && activeOscTab == diffrakt::OscFM)
@@ -2032,6 +2040,10 @@ void MiSinteEditor::setupLfo (LfoUI& u, int index)
     u.syncBtn.setClickingTogglesState (true);
     addToPage (1, u.syncBtn);
 
+    u.amtUniBtn.setClickingTogglesState (true);
+    u.amtUniBtn.setTooltip ("Toggle LFO range: BI (-1..+1) / UNI (0..+1)");
+    addToPage (1, u.amtUniBtn);
+
     u.retrig.setButtonText ("RETRIG");
     addToPage (1, u.retrig);
 
@@ -2061,6 +2073,13 @@ void MiSinteEditor::setupLfo (LfoUI& u, int index)
         proc.apvts, "lfo" + n + "retrig", u.retrig);
     u.polyA = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
         proc.apvts, "lfo" + n + "poly", u.poly);
+
+    lfoAmtUniRaw[(size_t) index] = proc.apvts.getRawParameterValue ("lfo" + n + "amtuni");
+    cachedLfoAmtUni[(size_t) index] = (lfoAmtUniRaw[(size_t) index] != nullptr)
+                                   && (lfoAmtUniRaw[(size_t) index]->load (std::memory_order_relaxed) > 0.5f);
+    u.amtUniBtn.setButtonText (cachedLfoAmtUni[(size_t) index] ? "UNI" : "BI");
+    u.amtUniA = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+        proc.apvts, "lfo" + n + "amtuni", u.amtUniBtn);
 
     setupKnob (u.rate,  "RATE",    "lfo" + n + "rate",  KnobFormat::Percent, kCyan, 1);
     u.rate.slider.textFromValueFunction = [this, index, &s = u.rate.slider] (double val)
@@ -2188,6 +2207,7 @@ void MiSinteEditor::layoutLfo (LfoUI& u, int index, float s)
         placeKnob (*k, x, by + 34, 66, 124, s);
         x += 66;
     }
+    u.amtUniBtn.setBounds (S (bx + 266 + 4), S (by + 180), S (58), S (20));
 }
 
 void MiSinteEditor::paint (juce::Graphics& g)
