@@ -28,6 +28,43 @@ namespace
             box.addItemList (choice->choices, 1);
     }
 
+    void configureLfoAmtSlider (juce::Slider& s, bool unipolar)
+    {
+        s.getProperties().set ("bipolarArc", ! unipolar);
+        if (unipolar)
+        {
+            s.setDoubleClickReturnValue (true, -1.0);
+            s.textFromValueFunction = [&s] (double val)
+            {
+                const double norm = s.valueToProportionOfLength (val);
+                return juce::String (juce::roundToInt (norm * 100.0));
+            };
+            s.valueFromTextFunction = [&s] (const juce::String& str)
+            {
+                const double pct = juce::jlimit (0.0, 100.0, str.getDoubleValue());
+                return s.proportionOfLengthToValue (pct / 100.0);
+            };
+        }
+        else
+        {
+            s.setDoubleClickReturnValue (true, 0.0);
+            s.textFromValueFunction = [&s] (double val)
+            {
+                const double norm = s.valueToProportionOfLength (val);
+                const int pct = juce::roundToInt ((norm * 2.0 - 1.0) * 100.0);
+                return juce::String (pct == 0 ? 0 : pct);
+            };
+            s.valueFromTextFunction = [&s] (const juce::String& str)
+            {
+                const double pct = juce::jlimit (-100.0, 100.0, str.getDoubleValue());
+                const double norm = (pct / 100.0 + 1.0) * 0.5;
+                return s.proportionOfLengthToValue (norm);
+            };
+        }
+        s.updateText();
+        s.repaint();
+    }
+
     void drawDiffraktLogo (juce::Graphics& g, float rightX, float y, float h)
     {
         const float fontH = h * 0.92f;
@@ -1553,6 +1590,7 @@ void MiSinteEditor::timerCallback()
         {
             cachedLfoAmtUni[(size_t) i] = luni;
             lfoUI[i].amtUniBtn.setButtonText (luni ? "UNI" : "BI");
+            configureLfoAmtSlider (lfoUI[i].amt.slider, luni);
         }
     }
 
@@ -2112,6 +2150,25 @@ void MiSinteEditor::setupLfo (LfoUI& u, int index)
     u.rate.slider.updateText();
 
     setupKnob (u.amt,   "AMOUNT",  "lfo" + n + "amt",   KnobFormat::Bipolar, kCyan, 1);
+    configureLfoAmtSlider (u.amt.slider, cachedLfoAmtUni[(size_t) index]);
+    u.amtUniBtn.onClick = [this, index]
+    {
+        const bool nowUni = lfoUI[index].amtUniBtn.getToggleState();
+        const juce::String ln (index + 1);
+        if (auto* amtParam = proc.apvts.getParameter ("lfo" + ln + "amt"))
+        {
+            const float oldRaw = amtParam->convertFrom0to1 (amtParam->getValue());
+            const float newRaw = nowUni
+                ? ((oldRaw <= 0.0f) ? -1.0f : juce::jlimit (-1.0f, 1.0f, oldRaw * 2.0f - 1.0f))
+                : juce::jlimit (-1.0f, 1.0f, (oldRaw + 1.0f) * 0.5f);
+            amtParam->beginChangeGesture();
+            amtParam->setValueNotifyingHost (amtParam->convertTo0to1 (newRaw));
+            amtParam->endChangeGesture();
+        }
+        cachedLfoAmtUni[(size_t) index] = nowUni;
+        lfoUI[index].amtUniBtn.setButtonText (nowUni ? "UNI" : "BI");
+        configureLfoAmtSlider (lfoUI[index].amt.slider, nowUni);
+    };
     setupKnob (u.fade,  "FADE IN", "lfo" + n + "fade",  KnobFormat::Percent, kCyan, 1);
     setupKnob (u.phase, "PHASE",   "lfo" + n + "phase", KnobFormat::Percent, kCyan, 1);
 }

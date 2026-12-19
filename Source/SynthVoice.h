@@ -128,6 +128,7 @@ struct VoiceParams
     std::atomic<float>* lfoRate[kNumLfos]       {};
     std::atomic<float>* lfoSync[kNumLfos]       {};
     std::atomic<float>* lfoAmt[kNumLfos]        {};
+    std::atomic<float>* lfoAmtUni[kNumLfos]     {};
     std::atomic<float>* lfoDest[kNumLfos]       {};
     std::atomic<float>* lfoRetrig[kNumLfos]     {};
     std::atomic<float>* lfoFade[kNumLfos]       {};
@@ -199,7 +200,7 @@ struct GlobalLfoBank
         const double hostBpm = (double) params.bpm->load();
         const double bpm = hostBpm > 1.0 ? hostBpm : 120.0;
 
-        struct Cfg { bool global; bool retrig; bool sync; int wave, dest; double rate, amt, startPhase; };
+        struct Cfg { bool global; bool retrig; bool sync; bool amtUni; int wave, dest; double rate, amt, startPhase; };
         Cfg cfg[kNumLfos];
         for (int l = 0; l < kNumLfos; ++l)
         {
@@ -209,7 +210,9 @@ struct GlobalLfoBank
             cfg[l].wave       = (int) params.lfoWave[l]->load();
             cfg[l].dest       = (int) params.lfoDest[l]->load();
             cfg[l].rate       = (double) params.lfoRate[l]->load();
-            cfg[l].amt        = (double) params.lfoAmt[l]->load();
+            cfg[l].amtUni     = (params.lfoAmtUni[l] != nullptr) && (params.lfoAmtUni[l]->load() > 0.5f);
+            const double rawAmt = (double) params.lfoAmt[l]->load();
+            cfg[l].amt        = cfg[l].amtUni ? (0.5 * (rawAmt + 1.0)) : rawAmt;
             cfg[l].startPhase = (double) params.lfoPhaseStart[l]->load() / 360.0;
             cfg[l].startPhase -= std::floor (cfg[l].startPhase);
         }
@@ -237,7 +240,9 @@ struct GlobalLfoBank
                     hold[l] = (double) random.nextFloat() * 2.0 - 1.0;
                 }
 
-                const double v = lfoShape (c.wave, phase[l], hold[l], params.lfoTable[l]);
+                double v = lfoShape (c.wave, phase[l], hold[l], params.lfoTable[l]);
+                if (c.amtUni)
+                    v = 0.5 * (v + 1.0);
                 values[l][(size_t) s] = (float) v;
 
                 double hz = c.rate;
@@ -697,7 +702,9 @@ public:
             c.sync = params.lfoSync[l]->load() > 0.5f;
             c.dest = (int) params.lfoDest[l]->load();
             c.rate = (double) params.lfoRate[l]->load();
-            c.amt  = (double) params.lfoAmt[l]->load();
+            c.amtUni = (params.lfoAmtUni[l] != nullptr) && (params.lfoAmtUni[l]->load() > 0.5f);
+            const double rawAmt = (double) params.lfoAmt[l]->load();
+            c.amt    = c.amtUni ? (0.5 * (rawAmt + 1.0)) : rawAmt;
             c.fade = (double) params.lfoFade[l]->load();
             c.poly = params.lfoPoly[l]->load() > 0.5f;
         }
@@ -937,6 +944,8 @@ private:
                 }
 
                 v = lfoShape (c.wave, lfoPhase[l], lfoHold[l], params.lfoTable[l]);
+                if (c.amtUni)
+                    v = 0.5 * (v + 1.0);
             }
             else
             {
@@ -1589,7 +1598,7 @@ private:
     {
         int wave = 0, dest = 0;
         double rate = 1.0, amt = 0.0, fade = 0.0;
-        bool sync = false, poly = true;
+        bool sync = false, poly = true, amtUni = false;
     };
 
     VoiceParams params;
