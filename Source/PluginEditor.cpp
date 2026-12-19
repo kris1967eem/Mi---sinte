@@ -30,39 +30,55 @@ namespace
 
     void configureLfoAmtSlider (juce::Slider& s, bool unipolar)
     {
-        s.getProperties().set ("bipolarArc", ! unipolar);
+        // Reset value inside the overlap of both ranges before setRange so JUCE never clamps or notifies.
+        s.setValue (0.0, juce::dontSendNotification);
+
         if (unipolar)
         {
-            s.setDoubleClickReturnValue (true, -1.0);
-            s.textFromValueFunction = [&s] (double val)
+            s.getProperties().remove ("bipolarArc");
+            s.setRange (0.0, 100.0, 0.0);
+            s.setDoubleClickReturnValue (true, 0.0);
+            s.textFromValueFunction = [] (double val)
             {
-                const double norm = s.valueToProportionOfLength (val);
-                return juce::String (juce::roundToInt (norm * 100.0));
+                return juce::String (juce::roundToInt (juce::jlimit (0.0, 100.0, val)));
             };
-            s.valueFromTextFunction = [&s] (const juce::String& str)
+            s.valueFromTextFunction = [] (const juce::String& str)
             {
-                const double pct = juce::jlimit (0.0, 100.0, str.getDoubleValue());
-                return s.proportionOfLengthToValue (pct / 100.0);
+                return juce::jlimit (0.0, 100.0, str.getDoubleValue());
             };
         }
         else
         {
+            s.getProperties().set ("bipolarArc", true);
+            s.setRange (-100.0, 100.0, 0.0);
             s.setDoubleClickReturnValue (true, 0.0);
-            s.textFromValueFunction = [&s] (double val)
+            s.textFromValueFunction = [] (double val)
             {
-                const double norm = s.valueToProportionOfLength (val);
-                const int pct = juce::roundToInt ((norm * 2.0 - 1.0) * 100.0);
+                const int pct = juce::roundToInt (juce::jlimit (-100.0, 100.0, val));
                 return juce::String (pct == 0 ? 0 : pct);
             };
-            s.valueFromTextFunction = [&s] (const juce::String& str)
+            s.valueFromTextFunction = [] (const juce::String& str)
             {
-                const double pct = juce::jlimit (-100.0, 100.0, str.getDoubleValue());
-                const double norm = (pct / 100.0 + 1.0) * 0.5;
-                return s.proportionOfLengthToValue (norm);
+                return juce::jlimit (-100.0, 100.0, str.getDoubleValue());
             };
         }
+
         s.updateText();
         s.repaint();
+    }
+
+    void syncLfoAmtSliderFromParam (juce::Slider& s, juce::RangedAudioParameter* amtParam, bool unipolar)
+    {
+        if (amtParam == nullptr)
+            return;
+
+        const double norm = juce::jlimit (0.0, 1.0, (double) amtParam->getValue());
+        const double target = unipolar ? (norm * 100.0) : ((norm * 2.0 - 1.0) * 100.0);
+        if (std::abs (s.getValue() - target) > 0.01)
+        {
+            s.setValue (target, juce::dontSendNotification);
+            s.updateText();
+        }
     }
 
     void drawDiffraktLogo (juce::Graphics& g, float rightX, float y, float h)
@@ -1586,12 +1602,15 @@ void MiSinteEditor::timerCallback()
 
         const bool luni = (lfoAmtUniRaw[(size_t) i] != nullptr)
                        && (lfoAmtUniRaw[(size_t) i]->load (std::memory_order_relaxed) > 0.5f);
+        auto* amtParam = proc.apvts.getParameter ("lfo" + juce::String (i + 1) + "amt");
         if (luni != cachedLfoAmtUni[(size_t) i])
         {
             cachedLfoAmtUni[(size_t) i] = luni;
             lfoUI[i].amtUniBtn.setButtonText (luni ? "UNI" : "BI");
             configureLfoAmtSlider (lfoUI[i].amt.slider, luni);
         }
+        if (! lfoUI[i].amt.slider.isMouseButtonDown() && ! lfoUI[i].amt.slider.hasKeyboardFocus (true))
+            syncLfoAmtSliderFromParam (lfoUI[i].amt.slider, amtParam, luni);
     }
 
     if (currentPage == 0 && activeOscTab == diffrakt::OscFM)
@@ -2150,12 +2169,56 @@ void MiSinteEditor::setupLfo (LfoUI& u, int index)
     u.rate.slider.updateText();
 
     setupKnob (u.amt,   "AMOUNT",  "lfo" + n + "amt",   KnobFormat::Bipolar, kCyan, 1);
+    u.amt.attach.reset();
     configureLfoAmtSlider (u.amt.slider, cachedLfoAmtUni[(size_t) index]);
+    syncLfoAmtSliderFromParam (u.amt.slider,
+                               proc.apvts.getParameter ("lfo" + n + "amt"),
+                               cachedLfoAmtUni[(size_t) index]);
+
+    auto draggingAmt = std::make_shared<bool> (false);
+    u.amt.slider.onDragStart = [this, index, draggingAmt]
+    {
+        if (! *draggingAmt)
+        {
+            *draggingAmt = true;
+            const juce::String ln (index + 1);
+            if (auto* amtParam = proc.apvts.getParameter ("lfo" + ln + "amt"))
+                amtParam->beginChangeGesture();
+        }
+    };
+    u.amt.slider.onDragEnd = [this, index, draggingAmt]
+    {
+        if (*draggingAmt)
+        {
+            *draggingAmt = false;
+            const juce::String ln (index + 1);
+            if (auto* amtParam = proc.apvts.getParameter ("lfo" + ln + "amt"))
+                amtParam->endChangeGesture();
+        }
+    };
+    u.amt.slider.onValueChange = [this, index, draggingAmt]
+    {
+        const juce::String ln (index + 1);
+        if (auto* amtParam = proc.apvts.getParameter ("lfo" + ln + "amt"))
+        {
+            const bool isUni = cachedLfoAmtUni[(size_t) index];
+            const double val = lfoUI[index].amt.slider.getValue();
+            const float norm = (float) juce::jlimit (0.0, 1.0,
+                isUni ? (val / 100.0) : ((val / 100.0 + 1.0) * 0.5));
+            if (! *draggingAmt)
+                amtParam->beginChangeGesture();
+            amtParam->setValueNotifyingHost (norm);
+            if (! *draggingAmt)
+                amtParam->endChangeGesture();
+        }
+    };
+
     u.amtUniBtn.onClick = [this, index]
     {
         const bool nowUni = lfoUI[index].amtUniBtn.getToggleState();
         const juce::String ln (index + 1);
-        if (auto* amtParam = proc.apvts.getParameter ("lfo" + ln + "amt"))
+        auto* amtParam = proc.apvts.getParameter ("lfo" + ln + "amt");
+        if (amtParam != nullptr)
         {
             const float oldRaw = amtParam->convertFrom0to1 (amtParam->getValue());
             const float newRaw = nowUni
@@ -2168,6 +2231,7 @@ void MiSinteEditor::setupLfo (LfoUI& u, int index)
         cachedLfoAmtUni[(size_t) index] = nowUni;
         lfoUI[index].amtUniBtn.setButtonText (nowUni ? "UNI" : "BI");
         configureLfoAmtSlider (lfoUI[index].amt.slider, nowUni);
+        syncLfoAmtSliderFromParam (lfoUI[index].amt.slider, amtParam, nowUni);
     };
     setupKnob (u.fade,  "FADE IN", "lfo" + n + "fade",  KnobFormat::Percent, kCyan, 1);
     setupKnob (u.phase, "PHASE",   "lfo" + n + "phase", KnobFormat::Percent, kCyan, 1);
