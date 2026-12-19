@@ -242,7 +242,7 @@ struct GlobalLfoBank
 
                 double v = lfoShape (c.wave, phase[l], hold[l], params.lfoTable[l]);
                 if (c.amtUni)
-                    v = 0.5 * (v + 1.0);
+                    v = v + 1.0;
                 values[l][(size_t) s] = (float) v;
 
                 double hz = c.rate;
@@ -945,7 +945,7 @@ private:
 
                 v = lfoShape (c.wave, lfoPhase[l], lfoHold[l], params.lfoTable[l]);
                 if (c.amtUni)
-                    v = 0.5 * (v + 1.0);
+                    v = v + 1.0;
             }
             else
             {
