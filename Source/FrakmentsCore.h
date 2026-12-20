@@ -550,7 +550,23 @@ namespace frakments
             desiredSliceCount = juce::jlimit (2, kMaxSlices, newCount);
             if (sampleData == nullptr) return;
             slices = sliceSampleData (*sampleData, desiredSliceCount, paletteHueOffset);
-            autoPopulateTwelve();
+            if (nodes.empty())
+            {
+                autoPopulateTwelve();
+                return;
+            }
+            const int maxIdx = std::max (0, (int) slices.size() - 1);
+            for (auto& n : nodes)
+            {
+                if (n.customFragment == nullptr && n.sliceIndex >= 0)
+                {
+                    n.sliceIndex = juce::jlimit (0, maxIdx, n.sliceIndex);
+                    n.colour     = slices[(size_t) n.sliceIndex].colour;
+                    n.name       = slices[(size_t) n.sliceIndex].name;
+                }
+            }
+            ++cloudGeneration;
+            rebake();
         }
 
         void updateSliceBounds (int sliceIdx, float newStart01, float newEnd01)
@@ -1093,18 +1109,21 @@ namespace frakments
                     ne.stage = 4; ne.level -= dtSec / std::max (0.010f, nd.envReleaseMs * 0.001f);
                     if (ne.level <= 0.0f) { ne.level = 0.0f; ne.stage = 0; }
                 }
-                float edgeFade = 1.0f;
+                float edgeFade = 0.0f;
                 if (inside)
                 {
                     const float lSpan = std::max (0.002f, nd.timelinePos - nd.regionStart01);
                     const float rSpan = std::max (0.002f, nd.regionEnd01 - nd.timelinePos);
-                    edgeFade = (pos01 < nd.timelinePos) ? std::clamp ((pos01 - nd.regionStart01) / lSpan, 0.15f, 1.0f)
-                                                        : std::clamp ((nd.regionEnd01 - pos01) / rSpan, 0.15f, 1.0f);
+                    const float u = (pos01 < nd.timelinePos)
+                                  ? std::clamp ((pos01 - nd.regionStart01) / lSpan, 0.0f, 1.0f)
+                                  : std::clamp ((nd.regionEnd01 - pos01) / rSpan, 0.0f, 1.0f);
+                    edgeFade = 0.5f - 0.5f * std::cos (3.14159265f * u);
                 }
-                nodeGains[(size_t) i] = ne.level * ne.level * edgeFade;
+                const float adsrCurve = ne.level * ne.level * ne.level;
+                nodeGains[(size_t) i] = adsrCurve * edgeFade;
                 activeSum += nodeGains[(size_t) i];
             }
-            const float mixNorm = (activeSum > 1.25f) ? (1.25f / std::sqrt (activeSum)) : 1.0f;
+            const float mixNorm = 1.0f / std::sqrt (1.0f + std::max (0.0f, activeSum - 1.0f) * 0.55f);
             for (int g = 0; g < kChorusGroups; ++g)
             { const float rnd = (float) (int32_t) xorshift (driftRng) * (1.0f / 2147483648.0f); driftVel[(size_t) g] = driftVel[(size_t) g] * 0.955f + rnd * 0.085f; driftWalk[(size_t) g] = std::clamp (driftWalk[(size_t) g] * 0.988f + driftVel[(size_t) g] * 0.65f, -1.0f, 1.0f); }
 
