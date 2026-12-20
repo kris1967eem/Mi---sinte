@@ -1,393 +1,319 @@
-#pragma once
-#include <juce_audio_processors/juce_audio_processors.h>
-#include <juce_gui_basics/juce_gui_basics.h>
-#include "DiffraktParams.h"
-#include "FrakmentsCore.h"
-#include "FrakmentsDisplay.h"
-#include <functional>
-#include <memory>
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+    <meta http-equiv="Pragma" content="no-cache" />
+    <meta http-equiv="Expires" content="0" />
+    <title>Cookie check</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+    <style>
+      :root {
+        color-scheme: light dark;
+      }
 
-class FrakmentsBigView final : public juce::Component,
-                               public juce::FileDragAndDropTarget
-{
-public:
-    FrakmentsBigView (juce::AudioProcessorValueTreeState& state,
-                      std::function<int()> layerFn,
-                      std::function<frakments::FrakmentsStore* (int)> storeFn,
-                      std::function<void()> loadFileFn,
-                      std::function<void()> closeFn)
-        : apvts (state),
-          getLayer (std::move (layerFn)),
-          getStore (std::move (storeFn)),
-          onLoadFile (std::move (loadFileFn)),
-          onClose (std::move (closeFn)),
-          display (state)
-    {
-        setWantsKeyboardFocus (true);
-        display.onSelectionChanged = [this]
-        {
-            syncNodeKnobsFromStore();
-            if (onNodeEditedFromBig)
-                onNodeEditedFromBig();
-        };
-        display.onSaveNodeRequested = [this] (int nodeIdx) { promptSaveGrain (nodeIdx); };
-        addAndMakeVisible (display);
+      body {
+        font-family: 'Inter', Helvetica, Arial, sans-serif;
+        background: light-dark(#F8F8F7, #191919);
+        color: light-dark(#1f1f1f, #e3e3e3);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        box-sizing: border-box;
+        min-height: 100vh;
+        margin: 0;
+        padding: 20px;
+        text-align: center;
+      }
 
-        const juce::Colour accent = diffrakt::oscAccent (diffrakt::OscFRK);
-        const juce::Colour dark (0xff081814);
+      .container {
+        background: light-dark(#FFFFFF, #1F1F1F);
+        padding: 32px;
+        border-radius: 16px;
+        border: 1px solid light-dark(#E2E3E4, #3E3E3E);
+        max-width: min(80%, 500px);
+        width: 100%;
+        color: light-dark(#2B2D31, #D4D4D4);
+      }
 
-        auto setupBtn = [&] (FlatPillButton& b, const juce::String& text, std::function<void()> fn)
-        {
-            b.setButtonText (text);
-            b.setOnColour (accent, dark);
-            b.onClick = std::move (fn);
-            addAndMakeVisible (b);
-        };
+      h1 {
+        font-size: 20px;
+        font-weight: 500;
+        margin-top: 1rem;
+        margin-bottom: 1rem;
+        color: light-dark(#2B2D31, #D4D4D4);
+      }
 
-        setupBtn (loadBtn,   "LOAD SAMPLE", [this] { if (onLoadFile) onLoadFile(); });
-        setupBtn (autoBtn,   "AUTO 12",     [this] { if (auto* s = activeStore()) { s->autoPopulateTwelve(); syncNodeKnobsFromStore(); } });
-        setupBtn (randomBtn, "RANDOM",      [this] { if (auto* s = activeStore()) { s->randomizeTimeline (static_cast<uint32_t> (juce::Time::getMillisecondCounter())); syncNodeKnobsFromStore(); } });
-        setupBtn (delBtn,    "DEL GRAIN",   [this] { if (auto* s = activeStore()) { s->removeNode (s->getSelectedNodeIndex()); syncNodeKnobsFromStore(); } });
-        setupBtn (closeBtn,  "CLOSE",       [this] { if (onClose) onClose(); });
+      p {
+        font-size: 14px;
+        color: light-dark(#2B2D31, #D4D4D4);
+        line-height: 21px;
+        margin: 0 0 1.5rem 0;
+      }
 
-        auto setupNodeKnob = [&] (NodeKnob& k, const juce::String& name, double minV, double maxV, double defV,
-                                  bool bipolar, bool isPitch, juce::Colour col, bool isRatio = false)
-        {
-            k.label.setText (name, juce::dontSendNotification);
-            k.label.setJustificationType (juce::Justification::centred);
-            k.label.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.78f));
-            k.label.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
-            addAndMakeVisible (k.label);
+      .icon {
+        margin-bottom: 1rem;
+        line-height: 0;
+      }
 
-            k.slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
-            k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 16);
-            k.slider.setRange (minV, maxV, isPitch ? 1.0 : 0.005);
-            if (isRatio)
-                k.slider.setSkewFactorFromMidPoint (2.0);
-            k.slider.setValue (defV, juce::dontSendNotification);
-            k.slider.setDoubleClickReturnValue (true, defV);
-            k.slider.setColour (juce::Slider::rotarySliderFillColourId, col);
-            k.slider.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff23293a));
-            k.slider.setColour (juce::Slider::thumbColourId, col.brighter (0.5f));
-            k.slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-            k.slider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white.withAlpha (0.88f));
-            if (bipolar)
-                k.slider.getProperties().set ("bipolarArc", true);
-            k.slider.onValueChange = [this] { pushNodeKnobsToStore(); };
-            addAndMakeVisible (k.slider);
-        };
+      .button-container {
+        display: flex;
+        justify-content: flex-end;
+        gap: 10px;
+        margin-top: 2rem;
+      }
 
-        // 10 controles INDIVIDUALES por grano seleccionado
-        setupNodeKnob (kStraight, "STRAIGHTEN", 0.0,  1.0, 0.0,  false, false, juce::Colour (0xff36d8e6));
-        setupNodeKnob (kDetail,   "DETAIL",     0.0,  1.0, 1.0,  false, false, juce::Colour (0xff8be04e));
-        setupNodeKnob (kNoise,    "NOISE",      0.0,  1.0, 0.0,  false, false, juce::Colour (0xffe85ca8));
-        setupNodeKnob (kOrganic,  "ORGANIC",    0.0,  1.0, 0.25, false, false, juce::Colour (0xffb48cff));
-        setupNodeKnob (kSpread,   "SPREAD",     0.0,  1.0, 0.45, false, false, juce::Colour (0xff56b4ff));
-        setupNodeKnob (kFmAmt,    "FM AMT",     0.0,  1.0, 0.0,  false, false, juce::Colour (0xfff5842a));
-        setupNodeKnob (kFmRatio,  "FM RATIO",   0.25, 12.0, 1.0, false, false, juce::Colour (0xfff2ba49), true);
-        setupNodeKnob (kLevel,    "LEVEL",      0.0,  1.5, 1.0,  false, false, accent);
-        setupNodeKnob (kPitch,    "PITCH",     -24.0, 24.0, 0.0, true,  true,  juce::Colour (0xfff2ba49));
-        setupNodeKnob (kPan,      "PAN",       -1.0,  1.0, 0.0,  true,  false, juce::Colour (0xff56b4ff));
+      button {
+        background-color: light-dark(#fff, #323232);
+        color: light-dark(#2B2D31, #FCFCFC);
+        border: 1px solid light-dark(#E2E3E4, #3E3E3E);
+        border-radius: 12px;
+        padding: 8px 12px;
+        font-size: 14px;
+        line-height: 21px;
+        cursor: pointer;
+        transition: background-color 0.2s;
+        font-weight: 400;
+        font-family: 'Inter', Helvetica, Arial, sans-serif;
+        width: 100%;
+      }
 
-        kPitch.slider.textFromValueFunction = [] (double v)
-        {
-            const int st = juce::roundToInt (v);
-            return (st > 0 ? "+" : "") + juce::String (st) + " st";
-        };
-        kPan.slider.textFromValueFunction = [] (double v)
-        {
-            if (std::abs (v) < 0.015)
-                return juce::String ("C");
-            const int pct = juce::roundToInt (std::abs (v) * 100.0);
-            return (v < 0.0 ? "L" : "R") + juce::String (pct);
-        };
-        kLevel.slider.textFromValueFunction = [&s = kLevel.slider] (double v)
-        {
-            return juce::String (juce::roundToInt (s.valueToProportionOfLength (v) * 100.0)) + "%";
-        };
-        kFmRatio.slider.textFromValueFunction = [] (double v) { return juce::String (v, 2) + "x"; };
-        kFmRatio.slider.valueFromTextFunction = [] (const juce::String& t) { return static_cast<double> (juce::jlimit (0.25f, 12.0f, t.getFloatValue())); };
+      button:hover {
+        background-color: light-dark(#EAEAEB, #424242);
+      }
 
-        auto setupPctText = [] (NodeKnob& k)
-        {
-            k.slider.textFromValueFunction = [&s = k.slider] (double v)
-            {
-                return juce::String (juce::roundToInt (s.valueToProportionOfLength (v) * 100.0)) + "%";
-            };
-        };
-        setupPctText (kStraight);
-        setupPctText (kDetail);
-        setupPctText (kNoise);
-        setupPctText (kOrganic);
-        setupPctText (kSpread);
-        setupPctText (kFmAmt);
+      .hidden {
+        display: none;
+      }
 
-        // POS sigue siendo el cabezal global del gradiente (automatizable en DAW)
-        kPos.label.setText ("POS", juce::dontSendNotification);
-        kPos.label.setJustificationType (juce::Justification::centred);
-        kPos.label.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.78f));
-        kPos.label.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
-        addAndMakeVisible (kPos.label);
+      /* Loading Spinner Animation */
+      .spinner {
+        margin: 0 auto 1.5rem auto;
+        width: 40px;
+        height: 40px;
+        border: 4px solid light-dark(#f0f0f0, #262626);
+        border-top: 4px solid light-dark(#076eff, #87a9ff); /* Blue color */
+        border-radius: 50%;
+        animation: spin 1s linear infinite;
+      }
 
-        kPos.slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
-        kPos.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 16);
-        kPos.slider.setColour (juce::Slider::rotarySliderFillColourId, accent);
-        kPos.slider.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff23293a));
-        kPos.slider.setColour (juce::Slider::thumbColourId, accent.brighter (0.5f));
-        kPos.slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-        kPos.slider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white.withAlpha (0.88f));
-        setupPctText (kPos);
-        addAndMakeVisible (kPos.slider);
+      .logo {
+        border-radius: 10px;
+        display: block;
+        margin: 0 auto 2rem auto;
+      }
 
-        grainInfoLabel.setJustificationType (juce::Justification::centredLeft);
-        grainInfoLabel.setColour (juce::Label::textColourId, accent);
-        grainInfoLabel.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
-        addAndMakeVisible (grainInfoLabel);
-    }
+      .logo.hidden {
+        display: none;
+      }
 
-    std::function<void()> onNodeEditedFromBig;
-
-    void setAudioDropCallback (std::function<void (const juce::File&)> fn)
-    {
-        dropAudioFn = std::move (fn);
-        display.onAudioFile = dropAudioFn;
-    }
-
-    bool isInterestedInFileDrag (const juce::StringArray& files) override
-    {
-        for (const auto& f : files)
-            if (FrakmentsDisplay::isSupportedAudioFile (f) || FrakmentsDisplay::isSupportedGrainFile (f))
-                return true;
-        return false;
-    }
-
-    void filesDropped (const juce::StringArray& files, int x, int) override
-    {
-        for (const auto& f : files)
-        {
-            const juce::File file (f);
-            if (FrakmentsDisplay::isSupportedGrainFile (f))
-            {
-                if (auto* s = activeStore())
-                {
-                    const float normX = juce::jlimit (0.0f, 1.0f, static_cast<float> (x) / static_cast<float> (std::max (1, getWidth())));
-                    if (s->loadGrainFile (file, normX))
-                    {
-                        const auto p = diffrakt::unitPrefix (getLayer(), diffrakt::OscFRK);
-                        if (auto* param = apvts.getParameter (p + "on"))
-                        {
-                            if (param->getValue() < 0.5f)
-                            {
-                                param->beginChangeGesture();
-                                param->setValueNotifyingHost (1.0f);
-                                param->endChangeGesture();
-                            }
-                        }
-                        syncNodeKnobsFromStore();
-                        if (onNodeEditedFromBig)
-                            onNodeEditedFromBig();
-                    }
-                }
-                break;
-            }
-            if (FrakmentsDisplay::isSupportedAudioFile (f))
-            {
-                if (dropAudioFn)
-                    dropAudioFn (file);
-                break;
-            }
+      @keyframes spin {
+        0% {
+          transform: rotate(0deg);
         }
-    }
+        100% {
+          transform: rotate(360deg);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="container">
+      <img
+        class="logo"
+        src="https://www.gstatic.com/images/branding/productlogos/ai_studio/v1/web-512dp/logo_ai_studio_color_1x_web_512dp.png"
+        alt="AI Studio Logo"
+        width="256"
+        height="256"
+      />
+      <div class="spinner"></div>
+      <div id="error-ui" class="hidden">
+        <div class="icon">
+          <svg
+            version="1.1"
+            xmlns="http://www.w3.org/2000/svg"
+            viewBox="0 0 24 24"
+            width="48px"
+            height="48px"
+            fill="#D73A49"
+          >
+            <path
+              d="M12,2C6.486,2,2,6.486,2,12s4.486,10,10,10s10-4.486,10-10S17.514,2,12,2z M13,17h-2v-2h2V17z M13,13h-2V7h2V13z"
+            />
+          </svg>
+        </div>
+        <div id="stepOne" class="text-container">
+          <h1>Action required to load your app</h1>
+          <p>
+            It looks like your browser is blocking a required security cookie, which is common on
+            older versions of iOS and Safari.
+          </p>
+          <div class="button-container">
+            <button id="authInSeparateWindowButton" onclick="redirectToReturnUrl(true)">Authenticate in new window</button>
+          </div>
+        </div>
+        <div id="stepTwo" class="text-container hidden">
+          <h1>Action required to load your app</h1>
+          <p>
+            It looks like your browser is blocking a required security cookie, which is common on
+            older versions of iOS and Safari.
+          </p>
+          <div class="button-container">
+            <button id="interactButton" onclick="redirectToReturnUrl(false)">Close and continue</button>
+          </div>
+        </div>
+        <div id="stepThree" class="text-container hidden">
+          <h1>Almost there!</h1>
+          <p>
+            Grant permission for the required security cookie below.
+          </p>
+          <div class="button-container">
+            <button id="grantPermissionButton" onclick="grantStorageAccess()">Grant permission</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script>
+      const AUTH_FLOW_TEST_COOKIE_NAME = '__SECURE-aistudio_auth_flow_may_set_cookies';
+      const COOKIE_VALUE = 'true';
 
-    void refresh()
-    {
-        const int layer = getLayer();
-        const auto p = diffrakt::unitPrefix (layer, diffrakt::OscFRK);
-        display.setStore (activeStore(), p, true);
+      function getCookie(name) {
+        const cookies = document.cookie.split(';');
+        for (let i = 0; i < cookies.length; i++) {
+          let cookie = cookies[i].trim();
+          if (cookie.startsWith(name + '=')) {
+            return cookie.substring(name.length + 1);
+          }
+        }
+        return null;
+      }
 
-        if (boundPrefix != p)
-        {
-            boundPrefix = p;
-            posA = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, p + "frk_pos", kPos.slider);
+      function setAuthFlowTestCookie() {
+        // Set the cookie's TTL to 1 minute. This is a short lived cookie because it is only used
+        // when the user does not have an auth token or their auth token needs to be reset.
+        // Making this cookie too long-lived allows the user to get into a state where they can't
+        // mint a new auth token.
+        document.cookie = `${AUTH_FLOW_TEST_COOKIE_NAME}=${COOKIE_VALUE}; Path=/; Secure; SameSite=None; Domain=${window.location.hostname}; Partitioned; Max-Age=60;`;
+      }
+
+      /**
+       * Returns true if the test cookie is set, false otherwise.
+       */
+      function authFlowTestCookieIsSet() {
+        return getCookie(AUTH_FLOW_TEST_COOKIE_NAME) === COOKIE_VALUE;
+      }
+
+      /**
+       * Returns the return_url query param as a URL if it has the same scheme and origin as this
+       * page, or null otherwise. The auth script only sends users here with a return url on the
+       * applet's own origin, so any other url (another site, or a scheme such as javascript:,
+       * data: or blob:) is rejected.
+       */
+      function getSameOriginReturnUrl() {
+        const returnUrlStr = new URLSearchParams(window.location.search).get('return_url');
+        if (!returnUrlStr) {
+          return null;
+        }
+        let returnUrl;
+        try {
+          returnUrl = new URL(returnUrlStr);
+        } catch (err) {
+          return null;
+        }
+        if (
+          returnUrl.protocol !== window.location.protocol ||
+          returnUrl.origin !== window.location.origin
+        ) {
+          return null;
+        }
+        return returnUrl;
+      }
+
+      /**
+       * Redirects to the return url. If autoClose is true, then the return url will be opened in a
+       * new window, and it will be closed automatically when the page loads.
+       * Options:
+       *   storageAccessGranted: if true, appends __storage_access_granted=1 to
+       *   the return url so the Lua auth script can set the test cookie
+       *   server-side (needed for Safari/iOS where document.cookie is blocked).
+       */
+      async function redirectToReturnUrl(autoClose, storageAccessGranted = false) {
+        const returnUrl = getSameOriginReturnUrl();
+        if (!returnUrl) {
+          console.error('Return URL blocked: it must be on the same origin as this page');
+          return;
         }
 
-        syncNodeKnobsFromStore();
-        repaint();
-    }
-
-    void syncNodeKnobsFromStore()
-    {
-        auto* s = activeStore();
-        if (s == nullptr) return;
-        if (const auto* n = s->getSelectedNode())
-        {
-            updatingFromStore = true;
-            kStraight.slider.setValue (n->straighten, juce::dontSendNotification);
-            kDetail.slider.setValue   (n->detail,     juce::dontSendNotification);
-            kNoise.slider.setValue    (n->noise,      juce::dontSendNotification);
-            kOrganic.slider.setValue  (n->organic,    juce::dontSendNotification);
-            kSpread.slider.setValue   (n->spread,     juce::dontSendNotification);
-            kFmAmt.slider.setValue    (n->fmAmt,      juce::dontSendNotification);
-            kFmRatio.slider.setValue  (n->fmRatio,    juce::dontSendNotification);
-            kLevel.slider.setValue    (n->level,      juce::dontSendNotification);
-            kPitch.slider.setValue    (n->pitchSemis, juce::dontSendNotification);
-            kPan.slider.setValue      (n->pan,        juce::dontSendNotification);
-            updatingFromStore = false;
-
-            grainInfoLabel.setText ("SELECTED GRAIN #" + juce::String (s->getSelectedNodeIndex() + 1)
-                                    + "  (" + n->name + ")  @  "
-                                    + juce::String (juce::roundToInt (n->timelinePos * 100.0f)) + "%",
-                                    juce::dontSendNotification);
-            grainInfoLabel.setColour (juce::Label::textColourId, n->colour);
+        if (storageAccessGranted) {
+          returnUrl.searchParams.set('__storage_access_granted', '1');
         }
-        else
-        {
-            grainInfoLabel.setText ("NO GRAIN SELECTED", juce::dontSendNotification);
+
+        if (autoClose) {
+          returnUrl.searchParams.set('__auto_close', '1');
+          const url = new URL(window.location.href);
+          url.searchParams.set('return_url', returnUrl.toString());
+          // Land on the cookie check page first, so the user can interact with it before proceeding
+          // to the return url where cookies can be set.
+          window.open(url.toString(), '_blank');
+          const hasAccess = await document.hasStorageAccess();
+          document.querySelector('#stepOne').classList.add('hidden');
+          if (!hasAccess) {
+            document.querySelector('#stepThree').classList.remove('hidden');
+          } else {
+            window.location.reload();
+          }
+        } else {
+          window.location.href = returnUrl.toString();
         }
-    }
+      }
 
-    void paint (juce::Graphics& g) override
-    {
-        g.fillAll (juce::Colour (0xf4070a11));
-        g.setColour (diffrakt::oscAccent (diffrakt::OscFRK));
-        g.setFont (juce::Font (juce::FontOptions (15.0f, juce::Font::bold)));
-        g.drawText ("FRAKMENTS TIMBRE CLOUD  -  LAYER " + juce::String (getLayer() == 0 ? "A" : "B"),
-                    16, 10, 360, 22, juce::Justification::left);
-
-        g.setColour (juce::Colours::white.withAlpha (0.45f));
-        g.setFont (juce::Font (juce::FontOptions (10.5f)));
-        g.drawText ("Click orb = preview  |  Drag orb to timeline  |  Double-click timeline grain = save .frkgrain  |  Right-click node = delete  |  Esc = close",
-                    16, getHeight() - 22, getWidth() - 32, 16, juce::Justification::left);
-    }
-
-    void resized() override
-    {
-        auto r = getLocalBounds().reduced (14, 10);
-        auto top = r.removeFromTop (24);
-        top.removeFromLeft (360);
-        closeBtn.setBounds  (top.removeFromRight (70));  top.removeFromRight (8);
-        delBtn.setBounds    (top.removeFromRight (88));  top.removeFromRight (6);
-        randomBtn.setBounds (top.removeFromRight (76));  top.removeFromRight (6);
-        autoBtn.setBounds   (top.removeFromRight (76));  top.removeFromRight (6);
-        loadBtn.setBounds   (top.removeFromRight (106));
-
-        r.removeFromBottom (18);
-        auto knobsRow = r.removeFromBottom (104);
-        auto infoRow  = r.removeFromBottom (22);
-        grainInfoLabel.setBounds (infoRow);
-
-        r.removeFromTop (6);
-        r.removeFromBottom (6);
-        display.setBounds (r);
-
-        NodeKnob* allKnobs[11] = { &kPos, &kStraight, &kDetail, &kNoise, &kOrganic, &kSpread,
-                                   &kFmAmt, &kFmRatio, &kLevel, &kPitch, &kPan };
-        const int colW = knobsRow.getWidth() / 11;
-        for (int i = 0; i < 11; ++i)
-        {
-            auto cell = knobsRow.removeFromLeft (colW);
-            allKnobs[i]->label.setBounds  (cell.removeFromTop (18));
-            allKnobs[i]->slider.setBounds (cell);
+      /**
+       * Grants the browser permission to set cookies. If successful, then it redirects to the
+       * return url.
+       */
+      async function grantStorageAccess() {
+        try {
+          await document.requestStorageAccess();
+          // Recent Safari/iOS versions block document.cookie entirely in
+          // cross-site iframes, even after requestStorageAccess(). Only
+          // server-side Set-Cookie headers work. Signal to the Lua auth script
+          // via query param so it can set the test cookie server-side.
+          redirectToReturnUrl(false, /* storageAccessGranted= */ true);
+        } catch (err) {
+          console.log('error after button click: ', err);
         }
-    }
+      }
 
-    bool keyPressed (const juce::KeyPress& key) override
-    {
-        if (key == juce::KeyPress::escapeKey)
-        {
-            if (onClose) onClose();
-            return true;
-        }
-        return false;
-    }
-
-private:
-    struct NodeKnob
-    {
-        juce::Slider slider;
-        juce::Label label;
-    };
-
-    frakments::FrakmentsStore* activeStore() const
-    {
-        return getStore ? getStore (getLayer()) : nullptr;
-    }
-
-    void promptSaveGrain (int nodeIdx)
-    {
-        auto* s = activeStore();
-        if (s == nullptr || nodeIdx < 0 || nodeIdx >= static_cast<int> (s->getNodes().size()))
+      /**
+       * Verifies that the browser can set cookies. If it can, then it redirects to the return url.
+       * If it can't, then it shows the error UI.
+       */
+      function verifyCanSetCookies() {
+        setAuthFlowTestCookie();
+        if (authFlowTestCookieIsSet()) {
+          // Check if we are on the auto-close flow, and if so show the interact button.
+          const returnUrl = getSameOriginReturnUrl();
+          const autoClose = returnUrl !== null && returnUrl.searchParams.has('__auto_close');
+          if (autoClose) {
+            document.querySelector('#stepOne').classList.add('hidden');
+            document.querySelector('#stepTwo').classList.remove('hidden');
+          } else {
+            redirectToReturnUrl(false);
             return;
-
-        const auto& node = s->getNodes()[(size_t) nodeIdx];
-        const juce::String baseName = node.name.isNotEmpty()
-                                    ? juce::File::createLegalFileName (node.name)
-                                    : ("Grain_" + juce::String (nodeIdx + 1));
-        const auto defaultFile = frakments::FrakmentsStore::getGrainsDirectory().getChildFile (baseName + ".frkgrain");
-
-        saveChooser = std::make_unique<juce::FileChooser> (
-            "Save FRAKMENTS Grain (.frkgrain)",
-            defaultFile,
-            "*.frkgrain");
-
-        juce::Component::SafePointer<FrakmentsBigView> safe (this);
-        saveChooser->launchAsync (juce::FileBrowserComponent::saveMode
-                                      | juce::FileBrowserComponent::canSelectFiles
-                                      | juce::FileBrowserComponent::warnAboutOverwriting,
-                                  [safe, nodeIdx] (const juce::FileChooser& fc)
-        {
-            if (safe == nullptr)
-                return;
-
-            auto target = fc.getResult();
-            if (target == juce::File())
-                return;
-
-            if (! target.hasFileExtension (".frkgrain"))
-                target = target.withFileExtension (".frkgrain");
-
-            if (auto* st = safe->activeStore())
-                st->saveNodeToGrainFile (nodeIdx, target);
-        });
-    }
-
-    void pushNodeKnobsToStore()
-    {
-        if (updatingFromStore)
-            return;
-        if (auto* s = activeStore())
-        {
-            s->updateSelectedNodeFull (static_cast<float> (kLevel.slider.getValue()),
-                                       static_cast<float> (kPitch.slider.getValue()),
-                                       static_cast<float> (kStraight.slider.getValue()),
-                                       static_cast<float> (kDetail.slider.getValue()),
-                                       static_cast<float> (kNoise.slider.getValue()),
-                                       static_cast<float> (kOrganic.slider.getValue()),
-                                       static_cast<float> (kSpread.slider.getValue()),
-                                       static_cast<float> (kFmAmt.slider.getValue()),
-                                       static_cast<float> (kFmRatio.slider.getValue()),
-                                       static_cast<float> (kPan.slider.getValue()));
-            if (onNodeEditedFromBig)
-                onNodeEditedFromBig();
+          }
         }
-    }
+        // The cookie could not be set, so initiate the recovery flow.
+        document.querySelector('.logo').classList.add('hidden');
+        document.querySelector('.spinner').classList.add('hidden');
+        document.querySelector('#error-ui').classList.remove('hidden');
+      }
 
-    juce::AudioProcessorValueTreeState& apvts;
-    std::function<int()> getLayer;
-    std::function<frakments::FrakmentsStore* (int)> getStore;
-    std::function<void()> onLoadFile;
-    std::function<void()> onClose;
-    std::function<void (const juce::File&)> dropAudioFn;
-
-    FrakmentsDisplay display;
-    FlatPillButton loadBtn, autoBtn, randomBtn, delBtn, closeBtn;
-    NodeKnob kLevel, kPitch, kPan;
-    NodeKnob kPos, kStraight, kDetail, kNoise, kOrganic, kSpread, kFmAmt, kFmRatio;
-    juce::Label grainInfoLabel;
-
-    std::unique_ptr<juce::FileChooser> saveChooser;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> posA;
-    juce::String boundPrefix;
-    bool updatingFromStore = false;
-};
-
+      // Start the cookie verification process.
+      verifyCanSetCookies();
+    </script>
+  </body>
+</html>
