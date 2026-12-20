@@ -1046,6 +1046,7 @@ namespace frakments
             std::array<float, kMaxPartials> noiseU {}, noiseV {}, noiseAlpha {}, noiseNorm {};
             std::array<uint32_t, kMaxPartials> rng {};
             float panL = 1.0f, panR = 1.0f, panStepL = 0.0f, panStepR = 0.0f, spread = 0.45f, spreadStep = 0.0f, organic = 0.25f, organicStep = 0.0f, noise = 0.0f, noiseStep = 0.0f;
+            int activePn = 0;
             bool init = false;
         };
         struct NodeEnvState { int stage = 0; float level = 0.0f; };
@@ -1065,32 +1066,48 @@ namespace frakments
             {
                 nodeGainSmooth[(size_t) ni] += nodeGainStep[(size_t) ni];
                 const float ng = nodeGainSmooth[(size_t) ni];
+                if (ng <= 8.0e-4f) continue;
                 const auto& node = snap->nodes[(size_t) ni];
-                if (ng <= 1.0e-5f || node.audio == nullptr) continue;
-                auto& st = nodeState[(size_t) ni]; const int pn = std::min (kMaxPartials, node.audio->numPartials);
+                if (node.audio == nullptr) continue;
+                auto& st = nodeState[(size_t) ni];
+                const int pn = st.activePn;
+                if (pn <= 0) continue;
                 st.panL += st.panStepL; st.panR += st.panStepR; st.spread += st.spreadStep; st.organic += st.organicStep; st.noise += st.noiseStep;
                 const float noise = std::clamp (st.noise, 0.0f, 1.0f), organic = std::clamp (st.organic, 0.0f, 1.0f), spread = std::clamp (st.spread, 0.0f, 1.0f);
-                const float fmAmt = std::clamp (node.fmAmt + (hasGlobalCtrl ? globalCtrl.fmAmt : 0.0f), 0.0f, 1.0f), fmRatio = (hasGlobalCtrl && globalCtrl.fmAmt > 0.005f) ? globalCtrl.fmRatio : node.fmRatio;
+                const float fmAmt = std::clamp (node.fmAmt + (hasGlobalCtrl ? globalCtrl.fmAmt : 0.0f), 0.0f, 1.0f);
+                const float fmRatio = (hasGlobalCtrl && globalCtrl.fmAmt > 0.005f) ? globalCtrl.fmRatio : node.fmRatio;
                 const float tonalMix = std::cos (noise * 1.5707963f), noiseMix = std::sin (noise * 1.5707963f);
                 uint32_t fmModOffset = 0u;
                 if (fmAmt > 0.002f) { fmPhase += (uint32_t) (std::clamp (baseDt * (double) node.pitchRatio * (double) fmRatio, 0.0, 0.45) * kPhaseScale32); fmModOffset = (uint32_t) (int32_t) ((double) sLut[fmPhase >> 20] * (double) fmAmt * 0.24 * kPhaseScale32); }
-                const float stereoPanSpan = spread * 0.92f; const uint32_t spread32 = (uint32_t) ((double) (spread * 1.45f) * (kPhaseScale32 / kTwoPiD));
+                const float stereoPanSpan = spread * 0.414f;
+                const uint32_t spread32 = (uint32_t) ((double) (spread * 1.45f) * (kPhaseScale32 / kTwoPiD));
                 float nodeL = 0.0f, nodeR = 0.0f;
+                const bool hasNoise = (noise > 0.005f);
                 for (int p = 0; p < pn; ++p)
                 {
                     st.gainL[(size_t) p] += st.gainStepL[(size_t) p]; st.gainR[(size_t) p] += st.gainStepR[(size_t) p];
                     const float gL = st.gainL[(size_t) p], gR = st.gainR[(size_t) p]; const uint32_t inc = st.inc[(size_t) p];
-                    if (inc == 0u || (gL + gR) <= 1.0e-5f) { st.phase[(size_t) p] += inc; continue; }
+                    if (inc == 0u || (gL + gR) <= 4.0e-4f) { st.phase[(size_t) p] += inc; continue; }
                     const uint32_t ph = st.phase[(size_t) p]; st.phase[(size_t) p] = ph + inc;
-                    const uint32_t localFm = (p < 4) ? (fmModOffset >> p) : 0u, spreadOff = (p > 0) ? ((p & 1) ? spread32 : (uint32_t) (-(int32_t) spread32)) : 0u;
-                    const uint32_t phL = ph + localFm + spreadOff, phR = ph + st.diff[(size_t) p] + localFm - spreadOff;
-                    const uint32_t iL = phL >> 20, iR = phR >> 20;
-                    const float cL = cLut[iL] + (cLut[iL + 1u] - cLut[iL]) * ((float) (phL & 0xFFFFFu) * (1.0f / 1048576.0f));
-                    const float cR = cLut[iR] + (cLut[iR + 1u] - cLut[iR]) * ((float) (phR & 0xFFFFFu) * (1.0f / 1048576.0f));
-                    float sigL = cL, sigR = cR;
-                    if (noise > 0.005f) { const float w1 = (float) (int32_t) xorshift (st.rng[(size_t) p]) * (1.0f / 2147483648.0f), w2 = (float) (int32_t) xorshift (st.rng[(size_t) p]) * (1.0f / 2147483648.0f), a = st.noiseAlpha[(size_t) p]; st.noiseU[(size_t) p] += (w1 - st.noiseU[(size_t) p]) * a; st.noiseV[(size_t) p] += (w2 - st.noiseV[(size_t) p]) * a; const float norm = st.noiseNorm[(size_t) p] * 1.45f; sigL = cL * tonalMix + ((st.noiseU[(size_t) p] * norm * cL - st.noiseV[(size_t) p] * norm * sLut[iL]) * 0.70710678f) * noiseMix; sigR = cR * tonalMix + ((st.noiseU[(size_t) p] * norm * cR - st.noiseV[(size_t) p] * norm * sLut[iR]) * 0.70710678f) * noiseMix; }
-                    const float pPan = (p == 0) ? 0.0f : (((p & 1) ? 1.0f : -1.0f) * stereoPanSpan);
-                    nodeL += sigL * gL * (1.0f - pPan * 0.45f); nodeR += sigR * gR * (1.0f + pPan * 0.45f);
+                    const uint32_t localFm = (p < 4) ? (fmModOffset >> p) : 0u;
+                    const uint32_t spreadOff = (p > 0) ? ((p & 1) ? spread32 : (uint32_t) (-(int32_t) spread32)) : 0u;
+                    const uint32_t iL = (ph + localFm + spreadOff) >> 20;
+                    const uint32_t iR = (ph + st.diff[(size_t) p] + localFm - spreadOff) >> 20;
+                    float sigL = cLut[iL], sigR = cLut[iR];
+                    if (hasNoise)
+                    {
+                        const float w1 = (float) (int32_t) xorshift (st.rng[(size_t) p]) * (1.0f / 2147483648.0f);
+                        const float w2 = (float) (int32_t) xorshift (st.rng[(size_t) p]) * (1.0f / 2147483648.0f);
+                        const float a = st.noiseAlpha[(size_t) p];
+                        st.noiseU[(size_t) p] += (w1 - st.noiseU[(size_t) p]) * a;
+                        st.noiseV[(size_t) p] += (w2 - st.noiseV[(size_t) p]) * a;
+                        const float norm = st.noiseNorm[(size_t) p] * 1.45f;
+                        sigL = sigL * tonalMix + ((st.noiseU[(size_t) p] * norm * sigL - st.noiseV[(size_t) p] * norm * sLut[iL]) * 0.70710678f) * noiseMix;
+                        sigR = sigR * tonalMix + ((st.noiseU[(size_t) p] * norm * sigR - st.noiseV[(size_t) p] * norm * sLut[iR]) * 0.70710678f) * noiseMix;
+                    }
+                    const float pPan = (p == 0) ? 0.0f : ((p & 1) ? stereoPanSpan : -stereoPanSpan);
+                    nodeL += sigL * gL * (1.0f - pPan);
+                    nodeR += sigR * gR * (1.0f + pPan);
                 }
                 const float mid = 0.5f * (nodeL + nodeR), side = 0.5f * (nodeL - nodeR) * (1.0f + 0.55f * organic);
                 accL += (mid + side) * ng * st.panL; accR += (mid - side) * ng * st.panR;
@@ -1130,18 +1147,41 @@ namespace frakments
                 nodeGains[(size_t) i] = shaped;
                 activeSum += shaped;
             }
+            // Quedarnos con los 4 nodos activos más fuertes para mantener CPU baja sin cambiar el sonido
+            int topIdx[4] = { -1, -1, -1, -1 };
+            float topVal[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+            for (int i = 0; i < count; ++i)
+            {
+                const float v = nodeGains[(size_t) i];
+                if (v <= 8.0e-4f) { nodeGains[(size_t) i] = 0.0f; continue; }
+                for (int s = 0; s < 4; ++s)
+                {
+                    if (v > topVal[s])
+                    {
+                        for (int k = 3; k > s; --k) { topVal[k] = topVal[k - 1]; topIdx[k] = topIdx[k - 1]; }
+                        topVal[s] = v; topIdx[s] = i; break;
+                    }
+                }
+            }
+            float cappedSum = 0.0f;
+            for (int i = 0; i < count; ++i)
+            {
+                const bool keep = (i == topIdx[0] || i == topIdx[1] || i == topIdx[2] || i == topIdx[3]);
+                if (! keep) nodeGains[(size_t) i] = 0.0f;
+                cappedSum += nodeGains[(size_t) i];
+            }
             const float mixNorm = (std::clamp (snap->masterGain, 0.05f, 8.0f))
-                                / std::sqrt (1.0f + std::max (0.0f, activeSum - 1.0f) * 0.55f);
+                                / std::sqrt (1.0f + std::max (0.0f, cappedSum - 1.0f) * 0.55f);
             for (int g = 0; g < kChorusGroups; ++g)
             { const float rnd = (float) (int32_t) xorshift (driftRng) * (1.0f / 2147483648.0f); driftVel[(size_t) g] = driftVel[(size_t) g] * 0.955f + rnd * 0.085f; driftWalk[(size_t) g] = std::clamp (driftWalk[(size_t) g] * 0.988f + driftVel[(size_t) g] * 0.65f, -1.0f, 1.0f); }
-
             constexpr float invCtrl = 1.0f / (float) kCtrlInterval;
             for (int i = 0; i < count; ++i)
             {
                 const float targetNg = nodeGains[(size_t) i] * mixNorm;
                 nodeGainStep[(size_t) i] = (targetNg - nodeGainSmooth[(size_t) i]) * invCtrl;
                 const auto& bn = nodes[(size_t) i]; auto& st = nodeState[(size_t) i];
-                if ((targetNg <= 1.0e-5f && nodeGainSmooth[(size_t) i] <= 1.0e-5f) || bn.audio == nullptr) { nodeGainSmooth[(size_t) i] = 0.0f; nodeGainStep[(size_t) i] = 0.0f; st.init = false; continue; }
+                if ((targetNg <= 8.0e-4f && nodeGainSmooth[(size_t) i] <= 8.0e-4f) || bn.audio == nullptr)
+                { nodeGainSmooth[(size_t) i] = 0.0f; nodeGainStep[(size_t) i] = 0.0f; st.activePn = 0; st.init = false; continue; }
                 const auto& ba = *bn.audio; const int pn = std::min (kMaxPartials, ba.numPartials);
                 const float effDetail = std::clamp (bn.detailAmt * (hasGlobalCtrl ? globalCtrl.detail : 1.0f), 0.0f, 1.0f);
                 const float effStraight = std::clamp (bn.straightenAmt + (hasGlobalCtrl ? globalCtrl.straight : 0.0f), 0.0f, 1.0f);
@@ -1173,7 +1213,11 @@ namespace frakments
                     if (effNoise > 0.005f) { if (st.rng[(size_t) p] == 0u) st.rng[(size_t) p] = 0x9e3779b9u ^ (uint32_t) ((i + 1) * 7919 + (p + 1) * 104729); const double a = std::clamp (1.0 - std::exp (-kTwoPiD * std::clamp (safeInc * sampleRate * (0.045 + 0.12 * (double) effNoise), 18.0, 440.0) / sampleRate), 0.002, 0.45); st.noiseAlpha[(size_t) p] = (float) a; st.noiseNorm[(size_t) p] = (float) std::sqrt (3.0 * (2.0 - a) / a); }
                     if (st.phase[(size_t) p] == 0u) st.phase[(size_t) p] = phase01To32 (std::fmod ((double) (i + 1) * 0.173 + (double) p * 0.61803398875, 1.0));
                 }
-                for (int p = pn; p < kMaxPartials; ++p) { st.inc[(size_t) p] = 0u; st.gainL[(size_t) p] = st.gainR[(size_t) p] = st.gainStepL[(size_t) p] = st.gainStepR[(size_t) p] = 0.0f; }
+                int lastActive = 1;
+                for (int p = 1; p < pn; ++p)
+                    if (st.inc[(size_t) p] != 0u && (st.gainL[(size_t) p] + st.gainR[(size_t) p] > 4.0e-4f || st.gainStepL[(size_t) p] + st.gainStepR[(size_t) p] > 0.0f))
+                        lastActive = p + 1;
+                st.activePn = lastActive;
                 st.init = true;
             }
             hasInitControl = true;
