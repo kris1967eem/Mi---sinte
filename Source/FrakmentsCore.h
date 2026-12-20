@@ -166,6 +166,7 @@ namespace frakments
     struct Snapshot
     {
         uint64_t generation = 0;
+        float masterGain = 1.0f;
         std::vector<BakedNode> nodes;
     };
 
@@ -526,6 +527,13 @@ namespace frakments
             display.previewSlice.store (-1, std::memory_order_relaxed);
             rebake();
         }
+
+        void setMasterGain (float newGain)
+        {
+            const float clamped = juce::jlimit (0.1f, 8.0f, newGain);
+            if (std::abs (clamped - masterGain) > 1.0e-5f) { masterGain = clamped; rebake(); }
+        }
+        float getMasterGain() const noexcept { return masterGain; }
 
         bool loadFromSamplerData (const SamplerData& data, const juce::String& fullPath)
         {
@@ -948,7 +956,9 @@ namespace frakments
         void rebake (int forceNodeIdx = -1)
         {
             auto next = std::make_shared<Snapshot>();
-            next->generation = ++snapshotSeq; next->nodes.reserve (nodes.size());
+            next->generation = ++snapshotSeq;
+            next->masterGain = masterGain;
+            next->nodes.reserve (nodes.size());
             const auto prevSnap = snapshot;
             for (int idx = 0; idx < (int) nodes.size(); ++idx)
             {
@@ -987,6 +997,7 @@ namespace frakments
         int desiredSliceCount = 12, selectedNode = 0;
         bool autoPitch = false;
         float paletteHueOffset = 0.0f;
+        float masterGain = 1.0f;
         uint64_t cloudGeneration = 0, snapshotSeq = 0;
         juce::String sampleName, samplePath;
         std::shared_ptr<const Snapshot> snapshot;
@@ -1109,21 +1120,12 @@ namespace frakments
                     ne.stage = 4; ne.level -= dtSec / std::max (0.010f, nd.envReleaseMs * 0.001f);
                     if (ne.level <= 0.0f) { ne.level = 0.0f; ne.stage = 0; }
                 }
-                float edgeFade = 0.0f;
-                if (inside)
-                {
-                    const float lSpan = std::max (0.002f, nd.timelinePos - nd.regionStart01);
-                    const float rSpan = std::max (0.002f, nd.regionEnd01 - nd.timelinePos);
-                    const float u = (pos01 < nd.timelinePos)
-                                  ? std::clamp ((pos01 - nd.regionStart01) / lSpan, 0.0f, 1.0f)
-                                  : std::clamp ((nd.regionEnd01 - pos01) / rSpan, 0.0f, 1.0f);
-                    edgeFade = 0.5f - 0.5f * std::cos (3.14159265f * u);
-                }
-                const float adsrCurve = ne.level * ne.level * ne.level;
-                nodeGains[(size_t) i] = adsrCurve * edgeFade;
-                activeSum += nodeGains[(size_t) i];
+                const float shaped = ne.level * ne.level;
+                nodeGains[(size_t) i] = shaped;
+                activeSum += shaped;
             }
-            const float mixNorm = 1.0f / std::sqrt (1.0f + std::max (0.0f, activeSum - 1.0f) * 0.55f);
+            const float mixNorm = (std::clamp (snap->masterGain, 0.05f, 8.0f))
+                                / std::sqrt (1.0f + std::max (0.0f, activeSum - 1.0f) * 0.55f);
             for (int g = 0; g < kChorusGroups; ++g)
             { const float rnd = (float) (int32_t) xorshift (driftRng) * (1.0f / 2147483648.0f); driftVel[(size_t) g] = driftVel[(size_t) g] * 0.955f + rnd * 0.085f; driftWalk[(size_t) g] = std::clamp (driftWalk[(size_t) g] * 0.988f + driftVel[(size_t) g] * 0.65f, -1.0f, 1.0f); }
 

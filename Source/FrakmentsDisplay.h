@@ -164,8 +164,9 @@ public:
         if (sd != nullptr && sd->numSamples > 8 && ! sd->ch0.empty())
         {
             const float midY = wY + wH * 0.5f;
+            const float gainVis = std::clamp (store->getMasterGain(), 0.1f, 8.0f);
             const float maxHalfH = wH * 0.48f;
-            const float ampH = wH * 0.44f;
+            const float ampH = wH * 0.44f * gainVis;
             const int pixW = std::max (16, juce::roundToInt (wW));
 
             juce::Path wavePath;

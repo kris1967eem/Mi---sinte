@@ -103,6 +103,19 @@ public:
         setupNodeKnob (kLevel,    "LEVEL",      0.0,  1.5, 1.0,  false, false, accent);
         setupNodeKnob (kPitch,    "PITCH",     -24.0, 24.0, 0.0, true,  true,  juce::Colour (0xfff2ba49));
         setupNodeKnob (kPan,      "PAN",       -1.0,  1.0, 0.0,  true,  false, juce::Colour (0xff56b4ff));
+        setupNodeKnob (kGain,     "GAIN",       0.1,  6.0, 1.0,  false, false, juce::Colour (0xfff59e0b));
+        kGain.slider.setRange (0.1, 6.0, 0.01);
+        kGain.slider.textFromValueFunction = [] (double v) { return juce::String (v, 2) + "x"; };
+        kGain.slider.onValueChange = [this]
+        {
+            if (updatingFromStore) return;
+            if (auto* s = activeStore())
+            {
+                s->setMasterGain (static_cast<float> (kGain.slider.getValue()));
+                display.repaint();
+                if (onNodeEditedFromBig) onNodeEditedFromBig();
+            }
+        };
 
         kPitch.slider.textFromValueFunction = [] (double v)
         {
@@ -232,6 +245,7 @@ public:
         auto* s = activeStore();
         if (s == nullptr) return;
         autoPitchBtn.setToggleState (s->isAutoPitch(), juce::dontSendNotification);
+        kGain.slider.setValue (s->getMasterGain(), juce::dontSendNotification);
         if (const auto* n = s->getSelectedNode())
         {
             updatingFromStore = true;
@@ -304,10 +318,10 @@ public:
         r.removeFromBottom (6);
         display.setBounds (r);
 
-        NodeKnob* allKnobs[12] = { &kPos, &kSize, &kStraight, &kDetail, &kNoise, &kOrganic, &kSpread,
-                                   &kFmAmt, &kFmRatio, &kLevel, &kPitch, &kPan };
-        const int colW = knobsRow.getWidth() / 12;
-        for (int i = 0; i < 12; ++i)
+        NodeKnob* allKnobs[13] = { &kPos, &kSize, &kStraight, &kDetail, &kNoise, &kOrganic, &kSpread,
+                                   &kFmAmt, &kFmRatio, &kLevel, &kPitch, &kPan, &kGain };
+        const int colW = knobsRow.getWidth() / 13;
+        for (int i = 0; i < 13; ++i)
         {
             auto cell = knobsRow.removeFromLeft (colW);
             allKnobs[i]->label.setBounds  (cell.removeFromTop (18));
@@ -414,7 +428,7 @@ private:
     FrakmentsDisplay display;
     FlatPillButton loadBtn, saveGrainBtn, grainsDirBtn, sliceMinusBtn, slicePlusBtn;
     FlatPillButton autoPitchBtn, autoBtn, randomBtn, delBtn, resetBtn, closeBtn;
-    NodeKnob kLevel, kPitch, kPan;
+    NodeKnob kLevel, kPitch, kPan, kGain;
     NodeKnob kPos, kSize, kStraight, kDetail, kNoise, kOrganic, kSpread, kFmAmt, kFmRatio;
     juce::Label grainInfoLabel;
 
