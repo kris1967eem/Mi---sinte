@@ -30,20 +30,28 @@ public:
             if (onNodeEditedFromBig)
                 onNodeEditedFromBig();
         };
+        if (auto* s = activeStore())
+            s->onPreviewSnapshot = [this] (std::shared_ptr<const frakments::Snapshot> snap) { if (onPreviewSnapshot) onPreviewSnapshot (std::move (snap)); };
         addAndMakeVisible (display);
 
         const juce::Colour accent = diffrakt::oscAccent (diffrakt::OscFRK);
-        const juce::Colour dark (0xff081814);
+        const juce::Colour warm   (0xfff59e0b);
+        const juce::Colour danger (0xfff43f5e);
+        const juce::Colour dark   (0xff081814);
 
-        auto setupBtn = [&] (FlatPillButton& b, const juce::String& text, std::function<void()> fn)
+        auto setupBtn = [&] (FlatPillButton& b, const juce::String& text, juce::Colour col, std::function<void()> fn)
         {
             b.setButtonText (text);
-            b.setOnColour (accent, dark);
+            b.setOnColour (col, dark);
             b.onClick = std::move (fn);
             addAndMakeVisible (b);
         };
-        setupBtn (loadBtn,      "LOAD SAMPLE", [this] { if (onLoadFile) onLoadFile(); });
-        setupBtn (autoPitchBtn, "AUTO PITCH",  [this]
+        setupBtn (loadBtn,       "LOAD",       accent, [this] { if (onLoadFile) onLoadFile(); });
+        setupBtn (saveGrainBtn,  "SAVE GRAIN", warm,   [this] { saveSelectedGrainPreset(); });
+        setupBtn (grainsDirBtn,  "GRAINS DIR", warm,   [this] { frakments::FrakmentsStore::getGrainsDirectory().revealToUser(); });
+        setupBtn (sliceMinusBtn, "SL -",       accent, [this] { changeSliceCount (-2); });
+        setupBtn (slicePlusBtn,  "SL +",       accent, [this] { changeSliceCount (+2); });
+        setupBtn (autoPitchBtn,  "AUTO PITCH", accent, [this]
         {
             if (auto* s = activeStore())
             {
@@ -51,10 +59,11 @@ public:
                 autoPitchBtn.setToggleState (s->isAutoPitch(), juce::dontSendNotification);
             }
         });
-        setupBtn (autoBtn,      "AUTO 12",     [this] { if (auto* s = activeStore()) { s->autoPopulateTwelve(); syncNodeKnobsFromStore(); } });
-        setupBtn (randomBtn,    "RANDOM",      [this] { if (auto* s = activeStore()) { s->randomizeTimeline (static_cast<uint32_t> (juce::Time::getMillisecondCounter())); syncNodeKnobsFromStore(); } });
-        setupBtn (delBtn,       "DEL GRAIN",   [this] { if (auto* s = activeStore()) { s->removeNode (s->getSelectedNodeIndex()); syncNodeKnobsFromStore(); } });
-        setupBtn (closeBtn,     "CLOSE",       [this] { if (onClose) onClose(); });
+        setupBtn (autoBtn,       "AUTO",       accent, [this] { if (auto* s = activeStore()) { s->autoPopulateTwelve(); syncNodeKnobsFromStore(); } });
+        setupBtn (randomBtn,     "RANDOM",     accent, [this] { if (auto* s = activeStore()) { s->randomizeTimeline (static_cast<uint32_t> (juce::Time::getMillisecondCounter())); syncNodeKnobsFromStore(); } });
+        setupBtn (delBtn,        "DEL",        accent, [this] { if (auto* s = activeStore()) { s->removeNode (s->getSelectedNodeIndex()); syncNodeKnobsFromStore(); } });
+        setupBtn (resetBtn,      "RESET",      danger, [this] { if (auto* s = activeStore()) { s->clearAll(); syncNodeKnobsFromStore(); if (onNodeEditedFromBig) onNodeEditedFromBig(); } });
+        setupBtn (closeBtn,      "CLOSE",      accent, [this] { if (onClose) onClose(); });
 
         auto setupNodeKnob = [&] (NodeKnob& k, const juce::String& name, double minV, double maxV, double defV,
                                   bool bipolar, bool isPitch, juce::Colour col, bool isRatio = false)
@@ -68,8 +77,7 @@ public:
             k.slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
             k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 16);
             k.slider.setRange (minV, maxV, isPitch ? 1.0 : 0.005);
-            if (isRatio)
-                k.slider.setSkewFactorFromMidPoint (2.0);
+            if (isRatio) k.slider.setSkewFactorFromMidPoint (2.0);
             k.slider.setValue (defV, juce::dontSendNotification);
             k.slider.setDoubleClickReturnValue (true, defV);
             k.slider.setColour (juce::Slider::rotarySliderFillColourId, col);
@@ -77,12 +85,10 @@ public:
             k.slider.setColour (juce::Slider::thumbColourId, col.brighter (0.5f));
             k.slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
             k.slider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white.withAlpha (0.88f));
-            if (bipolar)
-                k.slider.getProperties().set ("bipolarArc", true);
+            if (bipolar) k.slider.getProperties().set ("bipolarArc", true);
             k.slider.onValueChange = [this] { pushNodeKnobsToStore(); };
             addAndMakeVisible (k.slider);
         };
-        // 11 controles INDIVIDUALES por grano seleccionado
         setupNodeKnob (kSize,     "SIZE",      40.0, 1100.0, 550.0, false, false, juce::Colour (0xff2ee6a6));
         kSize.slider.setRange (40.0, 1100.0, 5.0);
         kSize.slider.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v)) + " ms"; };
@@ -105,10 +111,8 @@ public:
         };
         kPan.slider.textFromValueFunction = [] (double v)
         {
-            if (std::abs (v) < 0.015)
-                return juce::String ("C");
-            const int pct = juce::roundToInt (std::abs (v) * 100.0);
-            return (v < 0.0 ? "L" : "R") + juce::String (pct);
+            if (std::abs (v) < 0.015) return juce::String ("C");
+            return (v < 0.0 ? "L" : "R") + juce::String (juce::roundToInt (std::abs (v) * 100.0));
         };
         kLevel.slider.textFromValueFunction = [&s = kLevel.slider] (double v)
         {
@@ -132,7 +136,7 @@ public:
 
         kPos.label.setText ("POS", juce::dontSendNotification);
         kPos.label.setJustificationType (juce::Justification::centred);
-        kPos.label.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.78f));
+        kPos.label.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.85f));
         kPos.label.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
         addAndMakeVisible (kPos.label);
 
@@ -153,6 +157,7 @@ public:
     }
 
     std::function<void()> onNodeEditedFromBig;
+    std::function<void (std::shared_ptr<const frakments::Snapshot>)> onPreviewSnapshot;
 
     void setAudioDropCallback (std::function<void (const juce::File&)> fn)
     {
@@ -208,6 +213,8 @@ public:
     {
         const int layer = getLayer();
         const auto p = diffrakt::unitPrefix (layer, diffrakt::OscFRK);
+        if (auto* s = activeStore())
+            s->onPreviewSnapshot = [this] (std::shared_ptr<const frakments::Snapshot> snap) { if (onPreviewSnapshot) onPreviewSnapshot (std::move (snap)); };
         display.setStore (activeStore(), p, true);
 
         if (boundPrefix != p)
@@ -241,28 +248,33 @@ public:
             kPan.slider.setValue      (n->pan,        juce::dontSendNotification);
             updatingFromStore = false;
 
-            grainInfoLabel.setText ("SELECTED GRAIN #" + juce::String (s->getSelectedNodeIndex() + 1)
-                                    + "  (" + n->name + ")  @  "
-                                    + juce::String (juce::roundToInt (n->timelinePos * 100.0f)) + "%",
+            const int inPct  = juce::roundToInt ((n->timelinePos - n->regionStart01) * 100.0f);
+            const int outPct = juce::roundToInt ((n->regionEnd01 - n->timelinePos) * 100.0f);
+            grainInfoLabel.setText ("SELECTED NODE #" + juce::String (s->getSelectedNodeIndex() + 1)
+                                    + "  (" + n->name + " / " + juce::String (s->getSliceCount()) + " slices)  @  "
+                                    + juce::String (juce::roundToInt (n->timelinePos * 100.0f))
+                                    + "%  |  IN " + juce::String (inPct) + "%  /  OUT " + juce::String (outPct) + "%",
                                     juce::dontSendNotification);
             grainInfoLabel.setColour (juce::Label::textColourId, n->colour);
         }
         else
         {
-            grainInfoLabel.setText ("NO GRAIN SELECTED", juce::dontSendNotification);
+            grainInfoLabel.setText ("EMPTY  -  LOAD AUDIO SAMPLE OR .FRKGRAIN", juce::dontSendNotification);
+            grainInfoLabel.setColour (juce::Label::textColourId, diffrakt::oscAccent (diffrakt::OscFRK));
         }
     }
+
     void paint (juce::Graphics& g) override
     {
         g.fillAll (juce::Colour (0xf4070a11));
         g.setColour (diffrakt::oscAccent (diffrakt::OscFRK));
-        g.setFont (juce::Font (juce::FontOptions (15.0f, juce::Font::bold)));
-        g.drawText ("FRAKMENTS TIMBRE CLOUD  -  LAYER " + juce::String (getLayer() == 0 ? "A" : "B"),
-                    16, 10, 360, 22, juce::Justification::left);
+        g.setFont (juce::Font (juce::FontOptions (14.5f, juce::Font::bold)));
+        g.drawText ("FRAKMENTS SLICER - LAYER " + juce::String (getLayer() == 0 ? "A" : "B"),
+                    16, 10, 260, 22, juce::Justification::left);
 
         g.setColour (juce::Colours::white.withAlpha (0.45f));
         g.setFont (juce::Font (juce::FontOptions (10.5f)));
-        g.drawText ("Click orb = preview  |  Drag orb to timeline  |  Double-click timeline grain = save .frkgrain  |  Right-click node = delete  |  Esc = close",
+        g.drawText ("Hold slice = preview  |  Click region bar = ADSR envelope  |  Drag handles = In/Out  |  Right-click node = delete  |  Esc = close",
                     16, getHeight() - 22, getWidth() - 32, 16, juce::Justification::left);
     }
 
@@ -270,14 +282,19 @@ public:
     {
         auto r = getLocalBounds().reduced (14, 10);
         auto top = r.removeFromTop (24);
-        top.removeFromLeft (360);
-        closeBtn.setBounds     (top.removeFromRight (64));  top.removeFromRight (6);
-        delBtn.setBounds       (top.removeFromRight (80));  top.removeFromRight (5);
-        randomBtn.setBounds    (top.removeFromRight (70));  top.removeFromRight (5);
-        autoBtn.setBounds      (top.removeFromRight (68));  top.removeFromRight (5);
-        autoPitchBtn.setBounds (top.removeFromRight (88));  top.removeFromRight (5);
-        loadBtn.setBounds      (top.removeFromRight (96));
+        top.removeFromLeft (210);
 
+        closeBtn.setBounds      (top.removeFromRight (48));  top.removeFromRight (3);
+        resetBtn.setBounds      (top.removeFromRight (48));  top.removeFromRight (3);
+        delBtn.setBounds        (top.removeFromRight (38));  top.removeFromRight (3);
+        randomBtn.setBounds     (top.removeFromRight (58));  top.removeFromRight (3);
+        autoBtn.setBounds       (top.removeFromRight (42));  top.removeFromRight (3);
+        autoPitchBtn.setBounds  (top.removeFromRight (74));  top.removeFromRight (3);
+        slicePlusBtn.setBounds  (top.removeFromRight (40));  top.removeFromRight (2);
+        sliceMinusBtn.setBounds (top.removeFromRight (40));  top.removeFromRight (3);
+        grainsDirBtn.setBounds  (top.removeFromRight (70));  top.removeFromRight (3);
+        saveGrainBtn.setBounds  (top.removeFromRight (72));  top.removeFromRight (3);
+        loadBtn.setBounds       (top.removeFromRight (46));
         r.removeFromBottom (18);
         auto knobsRow = r.removeFromBottom (104);
         auto infoRow  = r.removeFromBottom (22);
@@ -297,6 +314,7 @@ public:
             allKnobs[i]->slider.setBounds (cell);
         }
     }
+
     bool keyPressed (const juce::KeyPress& key) override
     {
         if (key == juce::KeyPress::escapeKey)
@@ -318,18 +336,19 @@ private:
     {
         return getStore ? getStore (getLayer()) : nullptr;
     }
-
-    void promptSaveGrain (int nodeIdx)
+    void saveSelectedGrainPreset()
     {
         auto* s = activeStore();
-        if (s == nullptr || nodeIdx < 0 || nodeIdx >= static_cast<int> (s->getNodes().size()))
-            return;
+        if (s == nullptr) return;
+        const int nodeIdx = s->getSelectedNodeIndex();
+        const auto* node = s->getSelectedNode();
+        if (nodeIdx < 0 || node == nullptr) return;
 
-        const auto& node = s->getNodes()[(size_t) nodeIdx];
-        const juce::String baseName = node.name.isNotEmpty()
-                                    ? juce::File::createLegalFileName (node.name)
+        const juce::String baseName = node->name.isNotEmpty()
+                                    ? juce::File::createLegalFileName (node->name)
                                     : ("Grain_" + juce::String (nodeIdx + 1));
-        const auto defaultFile = frakments::FrakmentsStore::getGrainsDirectory().getChildFile (baseName + ".frkgrain");
+        const auto defaultFile = frakments::FrakmentsStore::getGrainsDirectory()
+                                     .getNonexistentChildFile (baseName, ".frkgrain", false);
 
         saveChooser = std::make_unique<juce::FileChooser> (
             "Save FRAKMENTS Grain (.frkgrain)",
@@ -342,21 +361,27 @@ private:
                                       | juce::FileBrowserComponent::warnAboutOverwriting,
                                   [safe, nodeIdx] (const juce::FileChooser& fc)
         {
-            if (safe == nullptr)
-                return;
-
+            if (safe == nullptr) return;
             auto target = fc.getResult();
-            if (target == juce::File())
-                return;
-
+            if (target == juce::File()) return;
             if (! target.hasFileExtension (".frkgrain"))
                 target = target.withFileExtension (".frkgrain");
-
             if (auto* st = safe->activeStore())
                 st->saveNodeToGrainFile (nodeIdx, target);
         });
     }
 
+    void changeSliceCount (int delta)
+    {
+        if (auto* s = activeStore())
+        {
+            const int next = juce::jlimit (2, frakments::kMaxSlices, s->getSliceCount() + delta);
+            s->reslice (next);
+            syncNodeKnobsFromStore();
+            if (onNodeEditedFromBig)
+                onNodeEditedFromBig();
+        }
+    }
     void pushNodeKnobsToStore()
     {
         if (updatingFromStore)
@@ -387,7 +412,8 @@ private:
     std::function<void (const juce::File&)> dropAudioFn;
 
     FrakmentsDisplay display;
-    FlatPillButton loadBtn, autoPitchBtn, autoBtn, randomBtn, delBtn, closeBtn;
+    FlatPillButton loadBtn, saveGrainBtn, grainsDirBtn, sliceMinusBtn, slicePlusBtn;
+    FlatPillButton autoPitchBtn, autoBtn, randomBtn, delBtn, resetBtn, closeBtn;
     NodeKnob kLevel, kPitch, kPan;
     NodeKnob kPos, kSize, kStraight, kDetail, kNoise, kOrganic, kSpread, kFmAmt, kFmRatio;
     juce::Label grainInfoLabel;
@@ -397,3 +423,5 @@ private:
     juce::String boundPrefix;
     bool updatingFromStore = false;
 };
+
+

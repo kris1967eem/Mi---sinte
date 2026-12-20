@@ -478,6 +478,8 @@ public:
             }
             store->selectNode (nodeIdx);
             draggingTimelineNode = nodeIdx;
+            previewingTimelineNode = true;
+            store->previewTimelineNode (nodeIdx);
             if (onSelectionChanged) onSelectionChanged();
             repaint();
             return;
@@ -617,8 +619,9 @@ public:
     {
         if (store == nullptr) return;
 
-        if (store->display.previewSlice.exchange (-1, std::memory_order_relaxed) >= 0 && store->onPreviewStop)
+        if ((store->display.previewSlice.exchange (-1, std::memory_order_relaxed) >= 0 || previewingTimelineNode) && store->onPreviewStop)
             store->onPreviewStop();
+        previewingTimelineNode = false;
         draggingAdsrPoint = -1;
 
         if (draggingSliceIdx >= 0)
@@ -761,7 +764,7 @@ private:
     void timerCallback() override { if (store == nullptr || ! isVisible()) return; const uint32_t rev = store->getUiRevision(); const float ph = store->display.playhead01.load (std::memory_order_relaxed); const float bp = (posRaw != nullptr) ? posRaw->load (std::memory_order_relaxed) : 0.5f; if (rev != lastRev || std::abs (ph - lastPlayhead) > 0.002f || std::abs (bp - lastBasePos) > 0.002f) { lastRev = rev; lastPlayhead = ph; lastBasePos = bp; repaint(); } }
 
     juce::AudioProcessorValueTreeState& apvts; frakments::FrakmentsStore* store = nullptr; juce::String unitPrefix; std::atomic<float>* posRaw = nullptr;
-    bool bigMode = false, fileDragOver = false, draggingGrainPreset = false, resizingStartEdge = false, hoveredRegionLeftEdge = false, resizingRegionLeftEdge = false, adsrOverlayOpen = false;
+    bool bigMode = false, fileDragOver = false, draggingGrainPreset = false, resizingStartEdge = false, hoveredRegionLeftEdge = false, resizingRegionLeftEdge = false, adsrOverlayOpen = false, previewingTimelineNode = false;
     int hoveredSliceIdx = -1, hoveredEdgeSlice = -1, draggingSliceIdx = -1, draggingTimelineNode = -1, resizingSliceIdx = -1, hoveredRegionNode = -1, resizingRegionNode = -1, draggingAdsrPoint = -1, hoveredAdsrPoint = -1;
     juce::Point<float> dragPos; uint32_t lastRev = 0; float lastPlayhead = -2.0f, lastBasePos = -1.0f;
 };
