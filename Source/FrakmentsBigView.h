@@ -30,7 +30,6 @@ public:
             if (onNodeEditedFromBig)
                 onNodeEditedFromBig();
         };
-        display.onSaveNodeRequested = [this] (int nodeIdx) { promptSaveGrain (nodeIdx); };
         addAndMakeVisible (display);
 
         const juce::Colour accent = diffrakt::oscAccent (diffrakt::OscFRK);
