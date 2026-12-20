@@ -511,6 +511,18 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     setupFrkNodeKnob (frkNodeLevel, "LEVEL",   0.0,   1.5, 1.0, false, false, kFrk);
     setupFrkNodeKnob (frkNodePitch, "PITCH", -24.0,  24.0, 0.0, true,  true,  kAmber);
     setupFrkNodeKnob (frkNodePan,   "PAN",    -1.0,   1.0, 0.0, true,  false, juce::Colour (0xff56b4ff), true);
+    setupFrkNodeKnob (frkGain,      "GAIN",    0.1,   6.0, 1.0, false, false, kAmber);
+    frkGain.slider.setRange (0.1, 6.0, 0.01);
+    frkGain.slider.textFromValueFunction = [] (double val) { return juce::String (val, 2) + "x"; };
+    frkGain.slider.valueFromTextFunction = [] (const juce::String& str) { return (double) juce::jlimit (0.1f, 6.0f, str.getFloatValue()); };
+    frkGain.slider.onValueChange = [this]
+    {
+        if (frkSyncingKnobs) return;
+        auto& store = proc.getFrakmentsStore (activeLayer);
+        store.setMasterGain ((float) frkGain.slider.getValue());
+        frkDisplay.repaint();
+        if (frkBig.isVisible()) frkBig.syncNodeKnobsFromStore();
+    };
 
     // --- Oscilador KLOUDS ---
     addToPage (0, kldDisplay);
@@ -807,9 +819,10 @@ void MiSinteEditor::setupFrkNodeKnob (Knob& k, const juce::String& text, double 
 void MiSinteEditor::syncFrkNodeKnobs()
 {
     auto& store = proc.getFrakmentsStore (activeLayer);
+    frkSyncingKnobs = true;
+    frkGain.slider.setValue (store.getMasterGain(), juce::dontSendNotification);
     if (const auto* n = store.getSelectedNode())
     {
-        frkSyncingKnobs = true;
         frkNodeLevel.slider.setValue (n->level,      juce::dontSendNotification);
         frkNodePitch.slider.setValue (n->pitchSemis, juce::dontSendNotification);
         frkNodePan.slider.setValue   (n->pan,        juce::dontSendNotification);
@@ -822,6 +835,7 @@ void MiSinteEditor::syncFrkNodeKnobs()
     }
     else
     {
+        frkSyncingKnobs = false;
         frkGrainLabel.setText ("NO GRAIN", juce::dontSendNotification);
     }
 }
@@ -963,8 +977,9 @@ void MiSinteEditor::closeFrakmentsEditor()
 void MiSinteEditor::chooseFrakmentsFile()
 {
     chooser = std::make_unique<juce::FileChooser> (
-        "Choose an audio sample for FRAKMENTS",
-        juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.mp3");
+        "Choose an audio sample or .frkgrain for FRAKMENTS",
+        frakments::FrakmentsStore::getGrainsDirectory(),
+        "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.frkgrain");
 
     juce::Component::SafePointer<MiSinteEditor> safe (this);
     const int layer = activeLayer;
@@ -977,7 +992,24 @@ void MiSinteEditor::chooseFrakmentsFile()
             return;
 
         const auto file = fc.getResult();
-        if (file.existsAsFile() && safe->proc.loadFrakmentsFile (layer, file))
+        if (! file.existsAsFile())
+            return;
+
+        bool loaded = false;
+        if (file.getFileExtension().equalsIgnoreCase (".frkgrain"))
+        {
+            auto& store = safe->proc.getFrakmentsStore (layer);
+            const float pos01 = store.getNodes().empty()
+                ? 0.5f
+                : juce::jlimit (0.0f, 1.0f, (float) store.getNodes().size() * 0.12f);
+            loaded = store.loadGrainFile (file, pos01);
+        }
+        else
+        {
+            loaded = safe->proc.loadFrakmentsFile (layer, file);
+        }
+
+        if (loaded)
         {
             safe->activeLayer = layer;
             safe->activeOscTab = diffrakt::OscFRK;
@@ -1761,7 +1793,7 @@ void MiSinteEditor::updateOscVisibility()
     frkExpandBtn.setVisible  (onOsc && isFrk);
     frkGrainLabel.setVisible (onOsc && isFrk);
     for (auto* k : { &frkPos, &frkStraight, &frkDetail, &frkNoise, &frkOrganic, &frkSpread,
-                     &frkFmAmt, &frkFmRatio, &frkNodeLevel, &frkNodePitch, &frkNodePan })
+                     &frkFmAmt, &frkFmRatio, &frkNodeLevel, &frkNodePitch, &frkNodePan, &frkGain })
         setKnobVisible (*k, onOsc && isFrk);
     // Controles del oscilador espectral
     const bool spRes = isSp && spModeBox.getSelectedItemIndex() == 1;
@@ -2713,11 +2745,12 @@ void MiSinteEditor::resized()
     placeKnob (frkNoise,     522, 224, 58, 54, s);
     placeKnob (frkOrganic,   582, 224, 58, 54, s);
     placeKnob (frkSpread,    642, 224, 58, 54, s);
-    placeKnob (frkFmAmt,     342, 298, 66, 54, s);
-    placeKnob (frkFmRatio,   410, 298, 66, 54, s);
-    placeKnob (frkNodeLevel, 478, 298, 66, 54, s);
-    placeKnob (frkNodePitch, 546, 298, 66, 54, s);
-    placeKnob (frkNodePan,   614, 298, 66, 54, s);
+    placeKnob (frkFmAmt,     342, 298, 58, 54, s);
+    placeKnob (frkFmRatio,   402, 298, 58, 54, s);
+    placeKnob (frkNodeLevel, 462, 298, 58, 54, s);
+    placeKnob (frkNodePitch, 522, 298, 58, 54, s);
+    placeKnob (frkNodePan,   582, 298, 58, 54, s);
+    placeKnob (frkGain,      642, 298, 58, 54, s);
 
     // Oscilador KLOUDS
     kldDisplay.setBounds       (S (20),  S (114), S (298), S (100));

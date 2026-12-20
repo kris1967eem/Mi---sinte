@@ -242,7 +242,7 @@ private:
     FlatPillButton frkExpandBtn { "EXPAND", juce::Colour (0xff2ee6a6), juce::Colour (0xff081814) };
     juce::Label frkGrainLabel;
     Knob frkPos, frkStraight, frkDetail, frkNoise, frkOrganic, frkSpread, frkFmAmt, frkFmRatio;
-    Knob frkNodeLevel, frkNodePitch, frkNodePan;
+    Knob frkNodeLevel, frkNodePitch, frkNodePan, frkGain;
     bool frkSyncingKnobs = false;
 
     // --- Controles del oscilador KLOUDS ---

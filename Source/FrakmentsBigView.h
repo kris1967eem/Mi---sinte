@@ -194,7 +194,9 @@ public:
             {
                 if (auto* s = activeStore())
                 {
-                    const float normX = juce::jlimit (0.0f, 1.0f, static_cast<float> (x) / static_cast<float> (std::max (1, getWidth())));
+                    const float localX = static_cast<float> (x - display.getX()) - 19.0f;
+                    const float lineW  = std::max (8.0f, static_cast<float> (display.getWidth()) - 38.0f);
+                    const float normX  = juce::jlimit (0.0f, 1.0f, localX / lineW);
                     if (s->loadGrainFile (file, normX))
                     {
                         const auto p = diffrakt::unitPrefix (getLayer(), diffrakt::OscFRK);

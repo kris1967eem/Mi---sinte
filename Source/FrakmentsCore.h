@@ -494,7 +494,7 @@ namespace frakments
         std::function<void (std::shared_ptr<const Snapshot>)> onPreviewSnapshot;
         std::function<void()> onPreviewStop;
 
-        FrakmentsStore() { resetToDefault(); }
+        FrakmentsStore() { clearAll(); }
 
         static juce::File getGrainsDirectory()
         {
@@ -846,7 +846,7 @@ namespace frakments
 
         juce::String serialiseNodes() const
         {
-            juce::String out = "S:";
+            juce::String out = "G:" + juce::String (masterGain, 4) + "|S:";
             for (int i = 0; i < (int) slices.size(); ++i)
             {
                 if (i > 0) out << ",";
@@ -866,9 +866,15 @@ namespace frakments
             }
             return out;
         }
-        void deserialiseNodes (const juce::String& text)
+        void deserialiseNodes (const juce::String& rawText)
         {
-            if (text.isEmpty()) return;
+            if (rawText.isEmpty()) return;
+            juce::String text = rawText;
+            if (text.startsWith ("G:"))
+            {
+                const int pipeIdx = text.indexOfChar ('|');
+                if (pipeIdx > 2) { masterGain = juce::jlimit (0.1f, 8.0f, text.substring (2, pipeIdx).getFloatValue()); text = text.substring (pipeIdx + 1); }
+            }
             juce::String nPart = text;
             const int nPos = text.indexOf ("|N:");
             if (text.startsWith ("S:") && nPos >= 0)
