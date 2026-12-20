@@ -1,167 +1,375 @@
 #pragma once
+#include <juce_audio_formats/juce_audio_formats.h>
 #include <array>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <vector>
 
-// Fixed-size, allocation-free custom filter: editable peaking nodes followed by a
-// resonant low-pass stage. Frequencies are logarithmic (20 Hz..20 kHz).
-class CustomFilterDSP
+namespace custom_filter
 {
-public:
-    static constexpr int kPoints = 8;
+    inline constexpr int kTableSize = 2048;
+    inline constexpr int kNumBands  = 16;
 
-    void prepare (double sr) noexcept
+    class CustomFilterStore
     {
-        sampleRate = (sr > 1000.0 ? sr : 44100.0);
-        smoothing = 1.0 - std::exp (-1.0 / (0.010 * sampleRate));
-        reset();
-        dirty = true;
-    }
+    public:
+        CustomFilterStore() { resetToDefault(); }
 
-    void reset() noexcept
-    {
-        for (auto& s : states) s = {};
-        for (auto& c : currentCoeffs) c = {};
-        cutoffState = {};
-        currentCutoffCoeffs = {};
-    }
-
-    void setControls (double cutoffHz, double resonance01) noexcept
-    {
-        const double fc = std::clamp (cutoffHz, 20.0, 0.45 * sampleRate);
-        const double r = std::clamp (resonance01, 0.0, 1.0);
-        if (std::abs (fc - cutoffHzCurrent) > 0.1 || std::abs (r - resonanceCurrent) > 1.0e-5)
+        void resetToDefault()
         {
-            cutoffHzCurrent = fc;
-            resonanceCurrent = r;
+            const juce::SpinLock::ScopedLockType sl (lock);
+            tables[0].fill (0.0f);
+            tables[1].fill (0.0f);
+            version.fetch_add (1, std::memory_order_release);
+        }
+
+        void setSample (int slot, int idx, float db) noexcept
+        {
+            if (slot < 0 || slot > 1 || idx < 0 || idx >= kTableSize) return;
+            tables[(size_t) slot][(size_t) idx] = std::clamp (db, -24.0f, 24.0f);
+        }
+
+        void notifyChanged() noexcept { version.fetch_add (1, std::memory_order_release); }
+        uint32_t getVersion() const noexcept { return version.load (std::memory_order_acquire); }
+
+        void copySlot (int slot, std::array<float, kTableSize>& dst) const noexcept
+        {
+            const juce::SpinLock::ScopedLockType sl (lock);
+            dst = tables[(size_t) std::clamp (slot, 0, 1)];
+        }
+        void applyTool (int slot, int toolId)
+        {
+            const int s = std::clamp (slot, 0, 1);
+            const juce::SpinLock::ScopedLockType sl (lock);
+            auto& t = tables[(size_t) s];
+
+            if (toolId == 0)
+            {
+                t.fill (0.0f);
+            }
+            else if (toolId == 1)
+            {
+                auto tmp = t;
+                for (int i = 1; i < kTableSize - 1; ++i)
+                    t[(size_t) i] = 0.25f * tmp[(size_t) (i - 1)] + 0.5f * tmp[(size_t) i] + 0.25f * tmp[(size_t) (i + 1)];
+            }
+            else if (toolId == 2)
+            {
+                for (int i = 0; i < kTableSize / 2; ++i)
+                    t[(size_t) (kTableSize - 1 - i)] = t[(size_t) i];
+            }
+            else if (toolId == 3)
+            {
+                for (auto& v : t) v = -v;
+            }
+            else if (toolId == 4)
+            {
+                float mx = 0.001f;
+                for (float v : t) mx = std::max (mx, std::abs (v));
+                const float scale = 18.0f / mx;
+                for (auto& v : t) v = std::clamp (v * scale, -24.0f, 24.0f);
+            }
+            else if (toolId == 5)
+            {
+                for (int i = 0; i < kTableSize; ++i)
+                    t[(size_t) i] = 14.0f * std::cos (6.2831853f * 8.0f * (float) i / (float) kTableSize);
+            }
+            else if (toolId == 6)
+            {
+                static constexpr float centers[4] = { 0.28f, 0.45f, 0.68f, 0.82f };
+                for (int i = 0; i < kTableSize; ++i)
+                {
+                    const float x = (float) i / (float) kTableSize;
+                    float sum = -8.0f;
+                    for (float c : centers)
+                    {
+                        const float d = (x - c) / 0.035f;
+                        sum += 22.0f * std::exp (-0.5f * d * d);
+                    }
+                    t[(size_t) i] = std::clamp (sum, -24.0f, 24.0f);
+                }
+            }
+            else if (toolId == 7)
+            {
+                for (int i = 0; i < kTableSize; ++i)
+                {
+                    const int step = (i * 6) / kTableSize;
+                    t[(size_t) i] = (step % 2 == 0) ? 12.0f : -14.0f;
+                }
+            }
+            version.fetch_add (1, std::memory_order_release);
+        }
+        bool loadWavCycle (int slot, const juce::File& file)
+        {
+            juce::AudioFormatManager fm;
+            fm.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (file));
+            if (r == nullptr || r->lengthInSamples < 4) return false;
+
+            const int len = (int) juce::jmin<juce::int64> (r->lengthInSamples, 65536);
+            juce::AudioBuffer<float> buf (1, len);
+            r->read (&buf, 0, len, 0, true, false);
+            const float* src = buf.getReadPointer (0);
+
+            float peak = 0.0001f;
+            for (int i = 0; i < len; ++i) peak = std::max (peak, std::abs (src[i]));
+
+            const int s = std::clamp (slot, 0, 1);
+            const juce::SpinLock::ScopedLockType sl (lock);
+            for (int i = 0; i < kTableSize; ++i)
+            {
+                const double pos = (double) i * (double) (len - 1) / (double) (kTableSize - 1);
+                const int i0 = (int) pos;
+                const int i1 = std::min (i0 + 1, len - 1);
+                const float fr = (float) (pos - (double) i0);
+                const float v = (src[i0] + (src[i1] - src[i0]) * fr) / peak;
+                tables[(size_t) s][(size_t) i] = std::clamp (v * 18.0f, -24.0f, 24.0f);
+            }
+            version.fetch_add (1, std::memory_order_release);
+            return true;
+        }
+
+        static juce::File getPresetsDirectory()
+        {
+            auto dir = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+                           .getChildFile ("DIFFRAKT").getChildFile ("CustomFilters");
+            if (! dir.exists()) dir.createDirectory();
+            return dir;
+        }
+
+        bool savePreset (int slot, const juce::File& file) const
+        {
+            std::array<float, kTableSize> copy;
+            copySlot (slot, copy);
+            juce::MemoryBlock mb (copy.data(), sizeof (float) * kTableSize);
+            return file.replaceWithData (mb.getData(), mb.getSize());
+        }
+
+        bool loadPreset (int slot, const juce::File& file)
+        {
+            juce::MemoryBlock mb;
+            if (! file.loadFileAsData (mb) || mb.getSize() < sizeof (float) * kTableSize)
+                return false;
+            const auto* src = static_cast<const float*> (mb.getData());
+            const int s = std::clamp (slot, 0, 1);
+            const juce::SpinLock::ScopedLockType sl (lock);
+            for (int i = 0; i < kTableSize; ++i)
+                tables[(size_t) s][(size_t) i] = std::clamp (src[i], -24.0f, 24.0f);
+            version.fetch_add (1, std::memory_order_release);
+            return true;
+        }
+        juce::String serialiseBothSlots() const
+        {
+            const juce::SpinLock::ScopedLockType sl (lock);
+            juce::MemoryBlock mb (sizeof (float) * kTableSize * 2);
+            std::memcpy (mb.getData(), tables[0].data(), sizeof (float) * kTableSize);
+            std::memcpy (static_cast<char*> (mb.getData()) + sizeof (float) * kTableSize,
+                         tables[1].data(), sizeof (float) * kTableSize);
+            return mb.toBase64Encoding();
+        }
+
+        void deserialiseBothSlots (const juce::String& b64)
+        {
+            juce::MemoryBlock mb;
+            if (! mb.fromBase64Encoding (b64) || mb.getSize() < sizeof (float) * kTableSize * 2)
+                return;
+            const auto* src = static_cast<const float*> (mb.getData());
+            const juce::SpinLock::ScopedLockType sl (lock);
+            std::memcpy (tables[0].data(), src, sizeof (float) * kTableSize);
+            std::memcpy (tables[1].data(), src + kTableSize, sizeof (float) * kTableSize);
+            version.fetch_add (1, std::memory_order_release);
+        }
+
+    private:
+        mutable juce::SpinLock lock;
+        std::array<std::array<float, kTableSize>, 2> tables {};
+        std::atomic<uint32_t> version { 1 };
+    };
+}
+    class CustomFilterDSP
+    {
+    public:
+        void prepare (double sr) noexcept
+        {
+            sampleRate = (sr > 1000.0 ? sr : 44100.0);
+            smoothing = 1.0 - std::exp (-1.0 / (0.008 * sampleRate));
+            reset();
             dirty = true;
         }
-    }
 
-    void setPoint (int index, double normalizedFrequency, double gainDb, bool enabled) noexcept
-    {
-        if (index < 0 || index >= kPoints) return;
-        const double x = std::clamp (normalizedFrequency, 0.0, 1.0);
-        const double g = std::clamp (gainDb, -18.0, 18.0);
-        if (std::abs (x - points[(size_t) index].x) > 1.0e-5 || std::abs (g - points[(size_t) index].gain) > 1.0e-4 || enabled != points[(size_t) index].enabled)
+        void reset() noexcept
         {
-            points[(size_t) index] = { x, g, enabled };
-            dirty = true;
+            for (auto& s : states) s = {};
+            for (auto& c : currentCoeffs) c = {};
+            lpState = {};
+            currentLpCoeffs = {};
+            fbL = fbR = 0.0;
         }
-    }
 
-    void update() noexcept
-    {
-        if (! dirty) return;
-        // Sort by frequency without allocation. Equal/near-equal nodes remain stable.
-        auto sorted = points;
-        // Bounded insertion sort: exactly eight elements, no heap allocation on the audio thread.
-        for (int i = 1; i < kPoints; ++i)
+        void setStore (const CustomFilterStore* s) noexcept
         {
-            const auto value = sorted[(size_t) i];
-            int j = i - 1;
-            while (j >= 0 && sorted[(size_t) j].x > value.x)
+            if (store != s)
             {
-                sorted[(size_t) (j + 1)] = sorted[(size_t) j];
-                --j;
+                store = s;
+                cachedVersion = 0;
+                dirty = true;
             }
-            sorted[(size_t) (j + 1)] = value;
         }
-        for (int i = 0; i < kPoints; ++i)
+
+        void setControls (double cutoffHz, double resonance01, double morph01) noexcept
         {
-            // CUTOFF moves the complete user-drawn response along the log-frequency axis.
-            const double f = (20.0 * std::pow (1000.0, sorted[(size_t) i].x))
-                           * (cutoffHzCurrent / 20000.0);
-            const double gain = sorted[(size_t) i].gain;
-            auto& c = coeffs[(size_t) i];
-            if (! sorted[(size_t) i].enabled || std::abs (gain) < 0.015)
+            const double fc = std::clamp (cutoffHz, 20.0, 0.45 * sampleRate);
+            const double r  = std::clamp (resonance01, 0.0, 1.0);
+            const double m  = std::clamp (morph01, 0.0, 1.0);
+            if (std::abs (fc - cutoffHzCurrent) > 0.1
+                || std::abs (r - resonanceCurrent) > 1.0e-5
+                || std::abs (m - morphCurrent) > 1.0e-5)
             {
-                c = { 1.0, 0.0, 0.0, 0.0, 0.0 };
-                continue;
+                cutoffHzCurrent  = fc;
+                resonanceCurrent = r;
+                morphCurrent     = m;
+                dirty = true;
             }
-            const double q = 1.8 + 10.2 * resonanceCurrent;
-            const double A = std::pow (10.0, gain / 40.0);
-            const double w = 2.0 * 3.14159265358979323846 * std::clamp (f, 20.0, 0.45 * sampleRate) / sampleRate;
-            const double sn = std::sin (w), cs = std::cos (w);
-            const double alpha = sn / (2.0 * q);
-            const double a0 = 1.0 + alpha / A;
-            c.b0 = (1.0 + alpha * A) / a0;
-            c.b1 = (-2.0 * cs) / a0;
-            c.b2 = (1.0 - alpha * A) / a0;
-            c.a1 = (-2.0 * cs) / a0;
-            c.a2 = (1.0 - alpha / A) / a0;
         }
 
-        // The Custom curve is hosted inside a real resonant low-pass stage:
-        // CUTOFF and RESO therefore remain functional even with a flat curve.
-        const double w = 2.0 * 3.14159265358979323846 * std::clamp (cutoffHzCurrent, 20.0, 0.45 * sampleRate) / sampleRate;
-        const double cs = std::cos (w), sn = std::sin (w);
-        const double q = 0.7071067811865476 * std::pow (12.0 / 0.7071067811865476, std::pow (resonanceCurrent, 1.12));
-        const double alpha = sn / (2.0 * q);
-        const double a0 = 1.0 + alpha;
-        cutoffCoeffs.b0 = ((1.0 - cs) * 0.5) / a0;
-        cutoffCoeffs.b1 = (1.0 - cs) / a0;
-        cutoffCoeffs.b2 = cutoffCoeffs.b0;
-        cutoffCoeffs.a1 = (-2.0 * cs) / a0;
-        cutoffCoeffs.a2 = (1.0 - alpha) / a0;
-        dirty = false;
-    }
+        void setPoint (int, double, double, bool) noexcept {}
 
-    void process (double inL, double inR, float& outL, float& outR) noexcept
-    {
-        update();
-        double l = inL, r = inR;
-        for (int i = 0; i < kPoints; ++i)
+        void update() noexcept
         {
-            auto& c = currentCoeffs[(size_t) i];
-            const auto& target = coeffs[(size_t) i];
-            c.b0 += (target.b0 - c.b0) * smoothing;
-            c.b1 += (target.b1 - c.b1) * smoothing;
-            c.b2 += (target.b2 - c.b2) * smoothing;
-            c.a1 += (target.a1 - c.a1) * smoothing;
-            c.a2 += (target.a2 - c.a2) * smoothing;
-            auto& s = states[(size_t) i];
-            const double yl = c.b0 * l + s.z1L;
-            s.z1L = c.b1 * l - c.a1 * yl + s.z2L;
-            s.z2L = c.b2 * l - c.a2 * yl;
-            const double yr = c.b0 * r + s.z1R;
-            s.z1R = c.b1 * r - c.a1 * yr + s.z2R;
-            s.z2R = c.b2 * r - c.a2 * yr;
-            l = yl; r = yr;
+            if (store != nullptr)
+            {
+                const uint32_t v = store->getVersion();
+                if (v != cachedVersion)
+                {
+                    store->copySlot (0, tableA);
+                    store->copySlot (1, tableB);
+                    cachedVersion = v;
+                    dirty = true;
+                }
+            }
+            if (! dirty) return;
+
+            constexpr double kTwoPi = 6.28318530718;
+            const double cutoffRatio = cutoffHzCurrent / 20000.0;
+            const double qBand = 2.6 + 8.5 * resonanceCurrent;
+
+            for (int b = 0; b < kNumBands; ++b)
+            {
+                const double normX = ((double) b + 0.5) / (double) kNumBands;
+                const double idxF = normX * (double) (kTableSize - 1);
+                const int i0 = std::clamp ((int) idxF, 0, kTableSize - 1);
+                const int i1 = std::min (i0 + 1, kTableSize - 1);
+                const double fr = idxF - (double) i0;
+
+                const double gA = (double) tableA[(size_t) i0] + ((double) tableA[(size_t) i1] - (double) tableA[(size_t) i0]) * fr;
+                const double gB = (double) tableB[(size_t) i0] + ((double) tableB[(size_t) i1] - (double) tableB[(size_t) i0]) * fr;
+                const double gainDb = gA + (gB - gA) * morphCurrent;
+
+                const double fBase = 20.0 * std::pow (1000.0, normX);
+                const double f = std::clamp (fBase * cutoffRatio, 20.0, 0.45 * sampleRate);
+
+                auto& c = targetCoeffs[(size_t) b];
+                if (std::abs (gainDb) < 0.05)
+                {
+                    c = { 1.0, 0.0, 0.0, 0.0, 0.0 };
+                }
+                else
+                {
+                    const double A = std::pow (10.0, gainDb / 40.0);
+                    const double w = kTwoPi * f / sampleRate;
+                    const double sn = std::sin (w), cs = std::cos (w);
+                    const double alpha = sn / (2.0 * qBand);
+                    const double a0 = 1.0 + alpha / A;
+                    c.b0 = (1.0 + alpha * A) / a0;
+                    c.b1 = (-2.0 * cs) / a0;
+                    c.b2 = (1.0 - alpha * A) / a0;
+                    c.a1 = (-2.0 * cs) / a0;
+                    c.a2 = (1.0 - alpha / A) / a0;
+                }
+            }
+
+            const double w = kTwoPi * std::clamp (cutoffHzCurrent, 20.0, 0.45 * sampleRate) / sampleRate;
+            const double cs = std::cos (w), sn = std::sin (w);
+            const double qLp = 0.70710678 * std::pow (10.0, std::pow (resonanceCurrent, 1.15));
+            const double alpha = sn / (2.0 * qLp);
+            const double a0 = 1.0 + alpha;
+            targetLpCoeffs.b0 = ((1.0 - cs) * 0.5) / a0;
+            targetLpCoeffs.b1 = (1.0 - cs) / a0;
+            targetLpCoeffs.b2 = targetLpCoeffs.b0;
+            targetLpCoeffs.a1 = (-2.0 * cs) / a0;
+            targetLpCoeffs.a2 = (1.0 - alpha) / a0;
+            dirty = false;
         }
 
-        auto& c = currentCutoffCoeffs;
-        c.b0 += (cutoffCoeffs.b0 - c.b0) * smoothing;
-        c.b1 += (cutoffCoeffs.b1 - c.b1) * smoothing;
-        c.b2 += (cutoffCoeffs.b2 - c.b2) * smoothing;
-        c.a1 += (cutoffCoeffs.a1 - c.a1) * smoothing;
-        c.a2 += (cutoffCoeffs.a2 - c.a2) * smoothing;
-        const double yl = c.b0 * l + cutoffState.z1L;
-        cutoffState.z1L = c.b1 * l - c.a1 * yl + cutoffState.z2L;
-        cutoffState.z2L = c.b2 * l - c.a2 * yl;
-        const double yr = c.b0 * r + cutoffState.z1R;
-        cutoffState.z1R = c.b1 * r - c.a1 * yr + cutoffState.z2R;
-        cutoffState.z2R = c.b2 * r - c.a2 * yr;
-        outL = (float) yl; outR = (float) yr;
-    }
+        void process (double inL, double inR, float& outL, float& outR) noexcept
+        {
+            update();
+            const double fbAmt = 0.22 * resonanceCurrent * resonanceCurrent;
+            double l = std::tanh (inL - fbAmt * std::tanh (fbL));
+            double r = std::tanh (inR - fbAmt * std::tanh (fbR));
 
-private:
-    struct Point { double x = 0.0, gain = 0.0; bool enabled = false; };
-    struct Coeff { double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0; };
-    struct State { double z1L = 0.0, z2L = 0.0, z1R = 0.0, z2R = 0.0; };
-    double sampleRate = 44100.0;
-    std::array<Point, kPoints> points {{
-        {0.0,0.0,false},{1.0/7.0,0.0,false},{2.0/7.0,0.0,false},{3.0/7.0,0.0,false},
-        {4.0/7.0,0.0,false},{5.0/7.0,0.0,false},{6.0/7.0,0.0,false},{1.0,0.0,false}
-    }};
-    std::array<Coeff, kPoints> coeffs {};
-    std::array<Coeff, kPoints> currentCoeffs {};
-    Coeff cutoffCoeffs {};
-    Coeff currentCutoffCoeffs {};
-    State cutoffState {};
-    double cutoffHzCurrent = 20000.0;
-    double resonanceCurrent = 0.1;
-    std::array<State, kPoints> states {};
-    double smoothing = 0.002;
-    bool dirty = true;
-};
+            for (int b = 0; b < kNumBands; ++b)
+            {
+                auto& c = currentCoeffs[(size_t) b];
+                const auto& t = targetCoeffs[(size_t) b];
+                c.b0 += (t.b0 - c.b0) * smoothing;
+                c.b1 += (t.b1 - c.b1) * smoothing;
+                c.b2 += (t.b2 - c.b2) * smoothing;
+                c.a1 += (t.a1 - c.a1) * smoothing;
+                c.a2 += (t.a2 - c.a2) * smoothing;
+
+                auto& s = states[(size_t) b];
+                const double yl = c.b0 * l + s.z1L;
+                s.z1L = c.b1 * l - c.a1 * yl + s.z2L;
+                s.z2L = c.b2 * l - c.a2 * yl;
+                const double yr = c.b0 * r + s.z1R;
+                s.z1R = c.b1 * r - c.a1 * yr + s.z2R;
+                s.z2R = c.b2 * r - c.a2 * yr;
+                l = yl; r = yr;
+            }
+
+            auto& lp = currentLpCoeffs;
+            lp.b0 += (targetLpCoeffs.b0 - lp.b0) * smoothing;
+            lp.b1 += (targetLpCoeffs.b1 - lp.b1) * smoothing;
+            lp.b2 += (targetLpCoeffs.b2 - lp.b2) * smoothing;
+            lp.a1 += (targetLpCoeffs.a1 - lp.a1) * smoothing;
+            lp.a2 += (targetLpCoeffs.a2 - lp.a2) * smoothing;
+
+            const double yl = lp.b0 * l + lpState.z1L;
+            lpState.z1L = lp.b1 * l - lp.a1 * yl + lpState.z2L;
+            lpState.z2L = lp.b2 * l - lp.a2 * yl;
+            const double yr = lp.b0 * r + lpState.z1R;
+            lpState.z1R = lp.b1 * r - lp.a1 * yr + lpState.z2R;
+            lpState.z2R = lp.b2 * r - lp.a2 * yr;
+
+            fbL = yl;
+            fbR = yr;
+            outL = (float) yl;
+            outR = (float) yr;
+        }
+
+    private:
+        struct Coeff { double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0; };
+        struct State { double z1L = 0.0, z2L = 0.0, z1R = 0.0, z2R = 0.0; };
+
+        const CustomFilterStore* store = nullptr;
+        uint32_t cachedVersion = 0;
+        std::array<float, kTableSize> tableA {};
+        std::array<float, kTableSize> tableB {};
+
+        double sampleRate = 44100.0;
+        double cutoffHzCurrent = 20000.0, resonanceCurrent = 0.1, morphCurrent = 0.0;
+        double smoothing = 0.002, fbL = 0.0, fbR = 0.0;
+        bool dirty = true;
+
+        std::array<Coeff, kNumBands> targetCoeffs {};
+        std::array<Coeff, kNumBands> currentCoeffs {};
+        std::array<State, kNumBands> states {};
+        Coeff targetLpCoeffs {}, currentLpCoeffs {};
+        State lpState {};
+    };
+}
