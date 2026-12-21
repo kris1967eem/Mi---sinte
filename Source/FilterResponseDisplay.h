@@ -6,12 +6,14 @@
 #include <complex>
 #include "DiffraktParams.h"
 #include "CreativeFilter.h"
+#include "CustomFilterDSP.h"
 
 struct FilterDisplayState
 {
     std::atomic<float> cutoff { 20000.0f };
-    std::atomic<float> reso { 0.1f };
-    std::atomic<int> writes { 0 };
+    std::atomic<float> reso   { 0.1f };
+    std::atomic<float> morph  { 0.0f };
+    std::atomic<int> writes   { 0 };
     std::atomic<float> sampleRate { 44100.0f };
 };
 
@@ -27,39 +29,52 @@ public:
         startTimerHz (30);
     }
 
+    void setAccentColour (juce::Colour col)
+    {
+        if (accent != col) { accent = col; repaint(); }
+    }
+
     void setActiveUnit (int layer, int osc)
     {
         const int l = juce::jlimit (0, diffrakt::kNumLayers - 1, layer);
         const int o = juce::jlimit (0, diffrakt::kNumOscKinds - 1, osc);
-        setCustomPrefix (diffrakt::unitPrefix (l, o), displays[(size_t) l][(size_t) o]);
+        setAccentColour (diffrakt::oscAccent (o));
+        setCustomPrefix (diffrakt::unitPrefix (l, o), displays[(size_t) l][(size_t) o], nullptr);
     }
 
-    void setCustomPrefix (const juce::String& prefix, FilterDisplayState& stateRef)
+    void setCustomPrefix (const juce::String& prefix, FilterDisplayState& stateRef,
+                          custom_filter::CustomFilterStore* storePtr = nullptr)
     {
         activeDisplay = &stateRef;
+        if (storePtr != nullptr)
+            customStore = storePtr;
         typeRaw   = apvts.getRawParameterValue (prefix + "ftype");
         cutoffRaw = apvts.getRawParameterValue (prefix + "cutoff");
         resoRaw   = apvts.getRawParameterValue (prefix + "resonance");
+        morphRaw  = apvts.getRawParameterValue (prefix + "cf_morph");
         activePrefix = prefix;
-        for (int point = 0; point < 8; ++point)
-        {
-            const auto suffix = juce::String (point);
-            customFreqRaw[(size_t) point] = apvts.getRawParameterValue (prefix + "cf" + suffix + "x");
-            customGainRaw[(size_t) point] = apvts.getRawParameterValue (prefix + "cf" + suffix + "g");
-            customEnabledRaw[(size_t) point] = apvts.getRawParameterValue (prefix + "cf" + suffix + "on");
-        }
-        selectedPoint = -1;
 
         if (cutoffRaw != nullptr)
             smoothLogCutoff = std::log (juce::jlimit (20.0, 20000.0, (double) cutoffRaw->load()));
         if (resoRaw != nullptr)
             smoothReso = (double) resoRaw->load();
+        if (morphRaw != nullptr)
+            smoothMorph = (double) morphRaw->load();
 
         drawnLogCutoff = -1000.0;
         drawnReso = -1.0;
+        drawnMorph = -1.0;
         drawnType = -1;
+        drawnStoreVer = 0;
         lastWrites = activeDisplay->writes.load (std::memory_order_relaxed);
         idleTicks = 1000;
+        repaint();
+    }
+
+    void setCustomStore (custom_filter::CustomFilterStore* storePtr)
+    {
+        customStore = storePtr;
+        drawnStoreVer = 0;
         repaint();
     }
 
@@ -67,222 +82,298 @@ public:
     {
         const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
 
-        g.setColour (juce::Colour (0xff0f1119));
+        // Fondo carbón moderno (estilo referencia visual)
+        juce::ColourGradient bg (juce::Colour (0xff191b1f), bounds.getX(), bounds.getY(),
+                                 juce::Colour (0xff121417), bounds.getX(), bounds.getBottom(), false);
+        g.setGradientFill (bg);
         g.fillRoundedRectangle (bounds, 6.0f);
-        g.setColour (juce::Colour (0xff2e3447));
-        g.drawRoundedRectangle (bounds, 6.0f, 1.2f);
+        g.setColour (juce::Colour (0xff2c313c));
+        g.drawRoundedRectangle (bounds, 6.0f, 1.1f);
+
+        const auto area = bounds.reduced (10.0f, 12.0f);
+        if (area.getWidth() <= 16.0f || area.getHeight() <= 16.0f)
+            return;
+
+        // Cuadrícula fina y limpia
+        g.setColour (juce::Colours::white.withAlpha (0.045f));
+        for (int i = 1; i < 6; ++i)
+        {
+            const float gx = area.getX() + area.getWidth() * ((float) i / 6.0f);
+            g.drawVerticalLine (juce::roundToInt (gx), area.getY(), area.getBottom());
+        }
+        for (int i = 1; i < 4; ++i)
+        {
+            const float gy = area.getY() + area.getHeight() * ((float) i / 4.0f);
+            g.drawHorizontalLine (juce::roundToInt (gy), area.getX(), area.getRight());
+        }
 
         if (typeRaw == nullptr || cutoffRaw == nullptr || resoRaw == nullptr || activeDisplay == nullptr)
             return;
 
-        const auto area = bounds.reduced (12.0f, 14.0f);
         const int type = (int) typeRaw->load();
         const double fs = (double) activeDisplay->sampleRate.load();
         const double fc = std::exp (smoothLogCutoff);
 
-        constexpr double dbMin = -40.0;
-        constexpr double dbMax = 30.0;
-
+        constexpr double dbMin = -36.0;
+        constexpr double dbMax = 24.0;
         auto dbToY = [&] (double db)
         {
             const double t = (juce::jlimit (dbMin, dbMax, db) - dbMin) / (dbMax - dbMin);
             return (float) ((double) area.getBottom() - t * (double) area.getHeight());
         };
 
-        g.setColour (juce::Colours::white.withAlpha (0.07f));
-        g.drawHorizontalLine ((int) dbToY (0.0), area.getX(), area.getRight());
+        g.setColour (juce::Colours::white.withAlpha (0.09f));
+        g.drawHorizontalLine (juce::roundToInt (dbToY (0.0)), area.getX(), area.getRight());
 
         if (type == CreativeFilter::Custom)
         {
-            juce::Path customPath;
-            const int customSteps = juce::jmax (64, (int) area.getWidth());
-            for (int i = 0; i <= customSteps; ++i)
-            {
-                const double xNorm = (double) i / (double) customSteps;
-                const double freqHz = 20.0 * std::pow (1000.0, xNorm);
-                const double fc = cutoffRaw != nullptr ? juce::jlimit (20.0, 20000.0, (double) cutoffRaw->load()) : 20000.0;
-                const double reso = resoRaw != nullptr ? juce::jlimit (0.0, 1.0, (double) resoRaw->load()) : 0.1;
-                const double ratio = freqHz / fc;
-                double db = -10.0 * std::log10 (1.0 + ratio * ratio * ratio * ratio);
-                const double resonanceWidth = 0.18 + 0.18 * (1.0 - reso);
-                const double resonancePos = std::log2 (freqHz / fc) / resonanceWidth;
-                db += 12.0 * reso * std::exp (-0.5 * resonancePos * resonancePos);
-                for (int point = 0; point < 8; ++point)
-                {
-                    const double px = customFreqRaw[(size_t) point] ? customFreqRaw[(size_t) point]->load() : (double) point / 7.0;
-                    const double pg = customGainRaw[(size_t) point] ? customGainRaw[(size_t) point]->load() : 0.0;
-                    const bool enabled = customEnabledRaw[(size_t) point] && customEnabledRaw[(size_t) point]->load() > 0.5f;
-                    if (enabled)
-                    {
-                        const double d = (xNorm - px) * 7.0;
-                        db += pg * std::exp (-0.5 * d * d / (0.32 * 0.32));
-                    }
-                }
-                const float x = area.getX() + area.getWidth() * (float) xNorm;
-                const float y = dbToY (db);
-                if (i == 0) customPath.startNewSubPath (x, y); else customPath.lineTo (x, y);
-            }
-            g.setColour (juce::Colour (0xff36d8e6).withAlpha (0.18f));
-            g.strokePath (customPath, juce::PathStrokeType (4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-            g.setColour (juce::Colour (0xff36d8e6));
-            g.strokePath (customPath, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-            for (int point = 0; point < 8; ++point)
-            {
-                const float px = customFreqRaw[(size_t) point] ? customFreqRaw[(size_t) point]->load() : (float) point / 7.0f;
-                const float pg = customGainRaw[(size_t) point] ? customGainRaw[(size_t) point]->load() : 0.0f;
-                const bool enabled = customEnabledRaw[(size_t) point] && customEnabledRaw[(size_t) point]->load() > 0.5f;
-                if (enabled)
-                {
-                    const float x = area.getX() + area.getWidth() * px;
-                    const float y = dbToY (pg);
-                    g.setColour (juce::Colour (0xff0f1119)); g.fillEllipse (x - 4.0f, y - 4.0f, 8.0f, 8.0f);
-                    g.setColour (juce::Colour (0xff36d8e6)); g.drawEllipse (x - 4.0f, y - 4.0f, 8.0f, 8.0f, 1.5f);
-                }
-            }
-            g.setColour (juce::Colours::white.withAlpha (0.42f));
-            g.setFont (8.0f);
-            g.drawText ("Doble clic: añadir  ·  Arrastrar: editar  ·  Clic derecho: eliminar",
-                        area.toNearestInt().removeFromBottom (11), juce::Justification::centred, false);
+            paintCustomCurve (g, area, fc, smoothReso, smoothMorph, dbToY);
             return;
         }
 
         juce::Path p;
-        const int steps = juce::jmax (32, (int) area.getWidth());
+        const int steps = juce::jmax (48, (int) area.getWidth());
+        float minY = area.getBottom();
         for (int i = 0; i <= steps; ++i)
         {
             const double t = (double) i / (double) steps;
             const double f = 20.0 * std::pow (1000.0, t);
-
             const float x = area.getX() + area.getWidth() * (float) t;
             const float y = dbToY (responseDb (type, f, fc, smoothReso, fs));
-
+            minY = std::min (minY, y);
             if (i == 0) p.startNewSubPath (x, y);
             else        p.lineTo (x, y);
         }
 
-        const juce::PathStrokeType glow (4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
-        const juce::PathStrokeType line (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
-        g.setColour (juce::Colours::white.withAlpha (0.18f));
-        g.strokePath (p, glow);
-        g.setColour (juce::Colours::white.withAlpha (0.95f));
-        g.strokePath (p, line);
+        drawStyledCurve (g, p, area, minY, accent);
     }
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        if (typeRaw == nullptr || (int) typeRaw->load() != CreativeFilter::Custom)
+        if (typeRaw == nullptr || (int) typeRaw->load() != CreativeFilter::Custom || customStore == nullptr)
             return;
-        const auto area = getLocalBounds().toFloat().reduced (13.0f, 15.0f);
-        float best = 14.0f;
-        selectedPoint = -1;
-        for (int i = 0; i < 8; ++i)
-        {
-            if (customFreqRaw[(size_t) i] == nullptr || customGainRaw[(size_t) i] == nullptr
-                || customEnabledRaw[(size_t) i] == nullptr || customEnabledRaw[(size_t) i]->load() < 0.5f)
-                continue;
-            const float x = area.getX() + area.getWidth() * customFreqRaw[(size_t) i]->load();
-            const float y = area.getCentreY() - (customGainRaw[(size_t) i]->load() / 36.0f) * area.getHeight();
-            const float d = e.position.getDistanceFrom ({ x, y });
-            if (d < best) { best = d; selectedPoint = i; }
-        }
-        if (selectedPoint >= 0 && e.mods.isRightButtonDown())
-        {
-            setCustomEnabled (selectedPoint, false);
-            selectedPoint = -1;
-            repaint();
-            return;
-        }
-        if (selectedPoint < 0 && ! e.mods.isRightButtonDown())
-        {
-            // Single-click on empty space creates a new node; keep dragging to draw it.
-            for (int i = 0; i < 8; ++i)
-                if (customEnabledRaw[(size_t) i] == nullptr || customEnabledRaw[(size_t) i]->load() < 0.5f)
-                {
-                    selectedPoint = i;
-                    setCustomEnabled (selectedPoint, true);
-                    break;
-                }
-        }
-        if (selectedPoint >= 0)
-        {
-            beginCustomGesture (selectedPoint, true);
-            beginCustomGesture (selectedPoint, false);
-            updateSelectedPoint (e.position, area);
-        }
-    }
 
-    void mouseDoubleClick (const juce::MouseEvent& e) override
-    {
-        if (typeRaw == nullptr || (int) typeRaw->load() != CreativeFilter::Custom || selectedPoint >= 0)
+        if (btnSlotA.contains (e.position)) { editSlot = 0; repaint(); return; }
+        if (btnSlotB.contains (e.position)) { editSlot = 1; repaint(); return; }
+        if (btnTools.contains (e.position) || e.mods.isRightButtonDown())
+        {
+            showToolsMenu();
             return;
-        int freePoint = -1;
-        for (int i = 0; i < 8; ++i)
-            if (customEnabledRaw[(size_t) i] == nullptr || customEnabledRaw[(size_t) i]->load() < 0.5f) { freePoint = i; break; }
-        if (freePoint < 0) return;
-        const auto area = getLocalBounds().toFloat().reduced (13.0f, 15.0f);
-        const float x = juce::jlimit (0.0f, 1.0f, (e.position.x - area.getX()) / area.getWidth());
-        const float gain = juce::jlimit (-18.0f, 18.0f, (area.getCentreY() - e.position.y) / area.getHeight() * 36.0f);
-        beginCustomGesture (freePoint, true);
-        beginCustomGesture (freePoint, false);
-        setCustomValue (freePoint, false, x);
-        setCustomValue (freePoint, true, gain);
-        setCustomEnabled (freePoint, true);
-        endCustomGesture (freePoint, true);
-        endCustomGesture (freePoint, false);
-        repaint();
+        }
+
+        isDrawing = true;
+        lastDrawIdx = -1;
+        applyBrushAt (e.position);
     }
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
-        if (selectedPoint < 0) return;
-        updateSelectedPoint (e.position, getLocalBounds().toFloat().reduced (13.0f, 15.0f));
+        if (isDrawing)
+            applyBrushAt (e.position);
     }
 
     void mouseUp (const juce::MouseEvent&) override
     {
-        if (selectedPoint >= 0)
-        {
-            endCustomGesture (selectedPoint, true);
-            endCustomGesture (selectedPoint, false);
-            selectedPoint = -1;
-        }
+        isDrawing = false;
+        lastDrawIdx = -1;
     }
 
 private:
-    void updateSelectedPoint (juce::Point<float> pos, juce::Rectangle<float> area)
+    void drawStyledCurve (juce::Graphics& g, const juce::Path& curve, juce::Rectangle<float> area,
+                          float peakY, juce::Colour col) const
     {
-        if (selectedPoint < 0 || area.isEmpty()) return;
-        const float x = juce::jlimit (0.0f, 1.0f, (pos.x - area.getX()) / area.getWidth());
-        const float gain = juce::jlimit (-18.0f, 18.0f, (area.getCentreY() - pos.y) / area.getHeight() * 36.0f);
-        setCustomValue (selectedPoint, false, x);
-        setCustomValue (selectedPoint, true, gain);
+        juce::Path fill (curve);
+        fill.lineTo (area.getRight(), area.getBottom());
+        fill.lineTo (area.getX(), area.getBottom());
+        fill.closeSubPath();
+
+        juce::ColourGradient grad (col.withAlpha (0.34f), 0.0f, juce::jmax (area.getY(), peakY),
+                                   col.withAlpha (0.00f), 0.0f, area.getBottom(), false);
+        g.setGradientFill (grad);
+        g.fillPath (fill);
+
+        g.setColour (col.withAlpha (0.16f));
+        g.strokePath (curve, juce::PathStrokeType (6.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour (col.withAlpha (0.32f));
+        g.strokePath (curve, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour (col.brighter (0.35f));
+        g.strokePath (curve, juce::PathStrokeType (1.65f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+
+    template <typename DbToYFn>
+    void paintCustomCurve (juce::Graphics& g, juce::Rectangle<float> area,
+                           double fc, double reso, double morph, DbToYFn&& dbToY)
+    {
+        std::array<float, custom_filter::kTableSize> tA {}, tB {};
+        if (customStore != nullptr)
+        {
+            customStore->copySlot (0, tA);
+            customStore->copySlot (1, tB);
+        }
+
+        const int steps = juce::jmax (64, (int) area.getWidth());
+        const double fcShift = std::log (fc / 20000.0) / 6.907755278982137;
+        const double resoBoost = 1.0 + 0.55 * reso;
+
+        juce::Path ghostPath, mainPath;
+        float minY = area.getBottom();
+        const auto& ghostTbl = (editSlot == 0) ? tB : tA;
+
+        for (int i = 0; i <= steps; ++i)
+        {
+            const double xNorm = (double) i / (double) steps;
+            const float x = area.getX() + area.getWidth() * (float) xNorm;
+
+            // Curva fantasma del slot inactivo (referencia de edicion 0..1)
+            const int gIdx = juce::jlimit (0, custom_filter::kTableSize - 1,
+                                           juce::roundToInt (xNorm * (double) (custom_filter::kTableSize - 1)));
+            const float gy = dbToY ((double) ghostTbl[(size_t) gIdx]);
+            if (i == 0) ghostPath.startNewSubPath (x, gy);
+            else        ghostPath.lineTo (x, gy);
+
+            // Curva resultante en tiempo real (A->B con Morph + anclaje logaritmico a Cutoff + Reso)
+            const double shiftedX = xNorm - fcShift;
+            double db = -36.0;
+            if (shiftedX >= 0.0 && shiftedX <= 1.0)
+            {
+                const double idxF = shiftedX * (double) (custom_filter::kTableSize - 1);
+                const int i0 = juce::jlimit (0, custom_filter::kTableSize - 1, (int) idxF);
+                const int i1 = std::min (i0 + 1, custom_filter::kTableSize - 1);
+                const double fr = idxF - (double) i0;
+                const double vA = (double) tA[(size_t) i0] + ((double) tA[(size_t) i1] - (double) tA[(size_t) i0]) * fr;
+                const double vB = (double) tB[(size_t) i0] + ((double) tB[(size_t) i1] - (double) tB[(size_t) i0]) * fr;
+                db = (vA + (vB - vA) * morph) * resoBoost;
+            }
+            const double ratio = (20.0 * std::pow (1000.0, xNorm)) / fc;
+            db -= 6.0 * std::log10 (1.0 + ratio * ratio * ratio * ratio);
+
+            const float y = dbToY (db);
+            minY = std::min (minY, y);
+            if (i == 0) mainPath.startNewSubPath (x, y);
+            else        mainPath.lineTo (x, y);
+        }
+
+        g.setColour (juce::Colours::white.withAlpha (0.16f));
+        g.strokePath (ghostPath, juce::PathStrokeType (1.0f));
+        drawStyledCurve (g, mainPath, area, minY, accent);
+
+        // Barra superior compacta dentro del visor: [A] [B] y [TOOLS]
+        const float topY = area.getY() - 6.0f;
+        btnSlotA = { area.getX(), topY, 20.0f, 14.0f };
+        btnSlotB = { area.getX() + 23.0f, topY, 20.0f, 14.0f };
+        btnTools = { area.getRight() - 46.0f, topY, 46.0f, 14.0f };
+
+        auto drawMiniBtn = [&] (juce::Rectangle<float> r, const juce::String& txt, bool on)
+        {
+            g.setColour (on ? accent : juce::Colour (0xff232730));
+            g.fillRoundedRectangle (r, 3.0f);
+            g.setColour (on ? juce::Colour (0xff0c0e12) : juce::Colours::white.withAlpha (0.80f));
+            g.setFont (juce::Font (juce::FontOptions (8.5f, juce::Font::bold)));
+            g.drawText (txt, r.toNearestInt(), juce::Justification::centred, false);
+        };
+
+        drawMiniBtn (btnSlotA, "A", editSlot == 0);
+        drawMiniBtn (btnSlotB, "B", editSlot == 1);
+        drawMiniBtn (btnTools, "TOOLS", false);
+    }
+
+    void applyBrushAt (juce::Point<float> pos)
+    {
+        if (customStore == nullptr) return;
+        const auto area = getLocalBounds().toFloat().reduced (11.0f, 13.0f);
+        if (area.getWidth() <= 8.0f || area.getHeight() <= 8.0f) return;
+
+        const float xNorm = juce::jlimit (0.0f, 1.0f, (pos.x - area.getX()) / area.getWidth());
+        const float yNorm = juce::jlimit (0.0f, 1.0f, (area.getBottom() - pos.y) / area.getHeight());
+        const float db = -24.0f + yNorm * 48.0f;
+
+        const int idx = juce::jlimit (0, custom_filter::kTableSize - 1,
+                                      juce::roundToInt (xNorm * (float) (custom_filter::kTableSize - 1)));
+        if (lastDrawIdx < 0)
+        {
+            customStore->setSample (editSlot, idx, db);
+        }
+        else
+        {
+            const int a = std::min (lastDrawIdx, idx);
+            const int b = std::max (lastDrawIdx, idx);
+            for (int i = a; i <= b; ++i)
+            {
+                const float t = (b > a) ? (float) (i - lastDrawIdx) / (float) (idx - lastDrawIdx) : 1.0f;
+                const float v = lastDrawDb + (db - lastDrawDb) * t;
+                customStore->setSample (editSlot, i, v);
+            }
+        }
+        lastDrawIdx = idx;
+        lastDrawDb = db;
+        customStore->notifyChanged();
         repaint();
     }
 
-    void setCustomValue (int point, bool gain, float value)
+    void showToolsMenu()
     {
-        const auto id = activePrefix + "cf" + juce::String (point) + (gain ? "g" : "x");
-        if (auto* parameter = apvts.getParameter (id))
-            parameter->setValueNotifyingHost (parameter->convertTo0to1 (value));
-    }
+        if (customStore == nullptr) return;
+        juce::PopupMenu m;
+        m.addItem (1, "Smooth (Suavizar)");
+        m.addItem (2, "Symmetry (Simetria)");
+        m.addItem (3, "Invert (Invertir)");
+        m.addItem (4, "Normalize (Normalizar)");
+        m.addSeparator();
+        m.addItem (5, "Gen: Comb (Peine)");
+        m.addItem (6, "Gen: Formants");
+        m.addItem (7, "Gen: Steps (Escalon)");
+        m.addItem (10, "Reset Flat");
+        m.addSeparator();
+        m.addItem (20, "Load Single-Cycle WAV...");
+        m.addItem (21, "Save Filter Preset...");
+        m.addItem (22, "Load Filter Preset...");
 
-    void setCustomEnabled (int point, bool enabled)
-    {
-        const auto id = activePrefix + "cf" + juce::String (point) + "on";
-        if (auto* parameter = apvts.getParameter (id))
-            parameter->setValueNotifyingHost (enabled ? 1.0f : 0.0f);
-    }
+        juce::Component::SafePointer<FilterResponseDisplay> safe (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [safe] (int res)
+        {
+            if (safe == nullptr || safe->customStore == nullptr || res <= 0) return;
+            if (res <= 7) { safe->customStore->applyTool (safe->editSlot, res); safe->repaint(); return; }
+            if (res == 10) { safe->customStore->applyTool (safe->editSlot, 0); safe->repaint(); return; }
 
-    void beginCustomGesture (int point, bool gain)
-    {
-        const auto id = activePrefix + "cf" + juce::String (point) + (gain ? "g" : "x");
-        if (auto* parameter = apvts.getParameter (id)) parameter->beginChangeGesture();
-    }
-
-    void endCustomGesture (int point, bool gain)
-    {
-        const auto id = activePrefix + "cf" + juce::String (point) + (gain ? "g" : "x");
-        if (auto* parameter = apvts.getParameter (id)) parameter->endChangeGesture();
+            if (res == 20)
+            {
+                safe->chooser = std::make_unique<juce::FileChooser> ("Load Single-Cycle WAV", juce::File(), "*.wav;*.aif;*.flac");
+                safe->chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                    [safe] (const juce::FileChooser& fc)
+                    {
+                        if (safe != nullptr && safe->customStore != nullptr && fc.getResult().existsAsFile())
+                        {
+                            safe->customStore->loadWavCycle (safe->editSlot, fc.getResult());
+                            safe->repaint();
+                        }
+                    });
+            }
+            else if (res == 21)
+            {
+                safe->chooser = std::make_unique<juce::FileChooser> ("Save Custom Filter Preset",
+                    custom_filter::CustomFilterStore::getPresetsDirectory(), "*.frkfilter");
+                safe->chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+                    [safe] (const juce::FileChooser& fc)
+                    {
+                        if (safe != nullptr && safe->customStore != nullptr && fc.getResult() != juce::File())
+                            safe->customStore->savePreset (safe->editSlot, fc.getResult().withFileExtension (".frkfilter"));
+                    });
+            }
+            else if (res == 22)
+            {
+                safe->chooser = std::make_unique<juce::FileChooser> ("Load Custom Filter Preset",
+                    custom_filter::CustomFilterStore::getPresetsDirectory(), "*.frkfilter");
+                safe->chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                    [safe] (const juce::FileChooser& fc)
+                    {
+                        if (safe != nullptr && safe->customStore != nullptr && fc.getResult().existsAsFile())
+                        {
+                            safe->customStore->loadPreset (safe->editSlot, fc.getResult());
+                            safe->repaint();
+                        }
+                    });
+            }
+        });
     }
 
     static std::complex<double> svfH (int svfType, double f, double fc, double k, double fs)
@@ -290,9 +381,7 @@ private:
         const double pi = juce::MathConstants<double>::pi;
         const double wc = std::tan (pi * juce::jmin (fc, 0.45 * fs) / fs);
         const double wf = std::tan (pi * juce::jmin (f, 0.49 * fs) / fs);
-        const double x = wf / wc;
-
-        const std::complex<double> s (0.0, x);
+        const std::complex<double> s (0.0, wf / wc);
         const std::complex<double> den = s * s + k * s + 1.0;
 
         std::complex<double> num;
@@ -316,9 +405,7 @@ private:
 
         switch (type)
         {
-            case CreativeFilter::LP12:
-            case CreativeFilter::HP12:
-            case CreativeFilter::BP12:
+            case CreativeFilter::LP12: case CreativeFilter::HP12: case CreativeFilter::BP12:
                 return 20.0 * std::log10 (juce::jmax (std::abs (svfH (type, f, fc, k, fs)), 1.0e-6));
 
             case CreativeFilter::Notch:
@@ -329,37 +416,25 @@ private:
             }
 
             case CreativeFilter::LP24:
-            {
-                const auto h1 = svfH (0, f, fc, k, fs);
-                const auto h2 = svfH (0, f, fc, std::max (0.6, std::sqrt (k)), fs);
-                return 20.0 * std::log10 (juce::jmax (std::abs (h1 * h2), 1.0e-6));
-            }
+                return 20.0 * std::log10 (juce::jmax (std::abs (svfH (0, f, fc, k, fs) * svfH (0, f, fc, std::max (0.6, std::sqrt (k)), fs)), 1.0e-6));
 
             case CreativeFilter::HP24:
-            {
-                const auto h1 = svfH (1, f, fc, k, fs);
-                const auto h2 = svfH (1, f, fc, std::max (0.6, std::sqrt (k)), fs);
-                return 20.0 * std::log10 (juce::jmax (std::abs (h1 * h2), 1.0e-6));
-            }
+                return 20.0 * std::log10 (juce::jmax (std::abs (svfH (1, f, fc, k, fs) * svfH (1, f, fc, std::max (0.6, std::sqrt (k)), fs)), 1.0e-6));
 
             case CreativeFilter::Acid:
             {
                 const double kAcid = 1.0 / (0.6 + reso * 14.0);
-                const auto h1 = svfH (0, f, fc, 1.2, fs);
-                const auto h2 = svfH (0, f, fc, kAcid, fs);
-                return 20.0 * std::log10 (juce::jmax (std::abs (h1 * h2) * (1.0 + 0.5 * reso), 1.0e-6));
+                return 20.0 * std::log10 (juce::jmax (std::abs (svfH (0, f, fc, 1.2, fs) * svfH (0, f, fc, kAcid, fs)) * (1.0 + 0.5 * reso), 1.0e-6));
             }
 
-            case CreativeFilter::CombPlus:
-            case CreativeFilter::CombMinus:
+            case CreativeFilter::CombPlus: case CreativeFilter::CombMinus:
             {
                 const double D = std::clamp (fs / std::max (fc, 20.0), 2.0, 4090.0);
                 const double fb = 0.10 + 0.78 * reso;
                 const double polarity = (type == CreativeFilter::CombMinus) ? -1.0 : 1.0;
                 const double w = 2.0 * pi * f / fs;
                 const std::complex<double> zD (std::cos (-w * D), std::sin (-w * D));
-                const std::complex<double> H = 0.5 * (1.0 + polarity * zD) / (1.0 - fb * zD);
-                return 20.0 * std::log10 (juce::jmax (std::abs (H), 1.0e-6));
+                return 20.0 * std::log10 (juce::jmax (std::abs (0.5 * (1.0 + polarity * zD) / (1.0 - fb * zD)), 1.0e-6));
             }
 
             case CreativeFilter::Formant:
@@ -385,64 +460,33 @@ private:
                 return 20.0 * std::log10 (juce::jmax (std::abs (H), 1.0e-6));
             }
 
-            case CreativeFilter::Resonator:
-            {
-                static constexpr double ratios[5] = { 1.0, 2.0, 3.0, 4.0, 5.0 };
-                static constexpr double gains[5] = { 1.00, 0.72, 0.52, 0.38, 0.28 };
-                const double q = 2.2 + 22.0 * std::pow (reso, 1.35);
-                std::complex<double> H (0.0, 0.0);
-                for (int band = 0; band < 5; ++band)
-                {
-                    const double fBand = std::min (0.45 * fs, fc * ratios[band]);
-                    H += 0.68 * gains[band] * svfH (2, f, fBand, 1.0 / q, fs);
-                }
-                H = 0.32 * std::complex<double> (1.0, 0.0) + H;
-                H *= std::pow ((2.2 + reso * 3.8) / 2.2, 0.20);
-                return 20.0 * std::log10 (juce::jmax (std::abs (H), 1.0e-6));
-            }
-
             case CreativeFilter::Phaser:
             {
                 const double g = std::tan (pi * juce::jmin (fc, 0.45 * fs) / fs);
                 const double wf = std::tan (pi * juce::jmin (f, 0.49 * fs) / fs);
                 const std::complex<double> s (0.0, wf / std::max (g, 1.0e-6));
-                const std::complex<double> ap1 = (1.0 - s) / (1.0 + s);
-                const auto ap6 = std::pow (ap1, 6);
+                const auto ap6 = std::pow ((1.0 - s) / (1.0 + s), 6);
                 const double fb = 0.965 * std::pow (reso, 1.45);
-                const auto H = 0.55 * (1.0 + ap6) / (1.0 + fb * ap6);
-                return 20.0 * std::log10 (juce::jmax (std::abs (H), 1.0e-6));
+                return 20.0 * std::log10 (juce::jmax (std::abs (0.55 * (1.0 + ap6) / (1.0 + fb * ap6)), 1.0e-6));
             }
-
 
             case CreativeFilter::Flanger:
             {
                 const double norm = std::clamp (std::log (fc / 20.0) / 6.907755278982137, 0.0, 1.0);
-                const double ms = 12.0 * std::pow (0.15 / 12.0, norm);
-                const double D = std::clamp (ms * 0.001 * fs, 2.0, 4090.0);
+                const double D = std::clamp (12.0 * std::pow (0.15 / 12.0, norm) * 0.001 * fs, 2.0, 4090.0);
                 const double fb = 0.10 + 0.78 * reso;
                 const double w = 2.0 * pi * f / fs;
                 const std::complex<double> zD (std::cos (-w * D), std::sin (-w * D));
-                const auto H = 0.5 * (1.0 + zD) / (1.0 - fb * zD);
-                return 20.0 * std::log10 (juce::jmax (std::abs (H), 1.0e-6));
+                return 20.0 * std::log10 (juce::jmax (std::abs (0.5 * (1.0 + zD) / (1.0 - fb * zD)), 1.0e-6));
             }
 
             case CreativeFilter::DjFilter:
             {
                 const double norm = std::clamp (std::log (fc / 20.0) / 6.907755278982137, 0.0, 1.0);
-                if (norm < 0.48)
-                {
-                    const double fcDj = 20.0 * std::pow (1000.0, norm / 0.48);
-                    return 20.0 * std::log10 (juce::jmax (std::abs (svfH (0, f, fcDj, k, fs)), 1.0e-6));
-                }
-                if (norm > 0.52)
-                {
-                    const double fcDj = 20.0 * std::pow (1000.0, (norm - 0.52) / 0.48);
-                    return 20.0 * std::log10 (juce::jmax (std::abs (svfH (1, f, fcDj, k, fs)), 1.0e-6));
-                }
+                if (norm < 0.48) return 20.0 * std::log10 (juce::jmax (std::abs (svfH (0, f, 20.0 * std::pow (1000.0, norm / 0.48), k, fs)), 1.0e-6));
+                if (norm > 0.52) return 20.0 * std::log10 (juce::jmax (std::abs (svfH (1, f, 20.0 * std::pow (1000.0, (norm - 0.52) / 0.48), k, fs)), 1.0e-6));
                 return 0.0;
             }
-
-
 
             case CreativeFilter::LoFiSH:
                 return 20.0 * std::log10 (juce::jmax (std::abs (svfH (0, f, std::min (fc, 0.45 * std::min (fc * 2.4, fs)), k, fs)), 1.0e-6));
@@ -458,36 +502,32 @@ private:
             return;
 
         const int w = activeDisplay->writes.load (std::memory_order_relaxed);
-        if (w != lastWrites)
-        {
-            lastWrites = w;
-            idleTicks = 0;
-        }
-        else if (idleTicks < 1000)
-        {
-            ++idleTicks;
-        }
+        if (w != lastWrites) { lastWrites = w; idleTicks = 0; }
+        else if (idleTicks < 1000) { ++idleTicks; }
         const bool active = idleTicks < 4;
 
-        const double targetCutoff = active ? (double) activeDisplay->cutoff.load (std::memory_order_relaxed)
-                                           : (double) cutoffRaw->load();
-        const double targetReso = active ? (double) activeDisplay->reso.load (std::memory_order_relaxed)
-                                         : (double) resoRaw->load();
+        const double targetCutoff = active ? (double) activeDisplay->cutoff.load (std::memory_order_relaxed) : (double) cutoffRaw->load();
+        const double targetReso   = active ? (double) activeDisplay->reso.load (std::memory_order_relaxed)   : (double) resoRaw->load();
+        const double targetMorph  = active ? (double) activeDisplay->morph.load (std::memory_order_relaxed)
+                                           : (morphRaw != nullptr ? (double) morphRaw->load() : 0.0);
 
-        const double targetLog = std::log (juce::jlimit (20.0, 20000.0, targetCutoff));
-        smoothLogCutoff += (targetLog - smoothLogCutoff) * 0.4;
-        smoothReso += (juce::jlimit (0.0, 1.0, targetReso) - smoothReso) * 0.4;
+        smoothLogCutoff += (std::log (juce::jlimit (20.0, 20000.0, targetCutoff)) - smoothLogCutoff) * 0.4;
+        smoothReso      += (juce::jlimit (0.0, 1.0, targetReso) - smoothReso) * 0.4;
+        smoothMorph     += (juce::jlimit (0.0, 1.0, targetMorph) - smoothMorph) * 0.4;
 
         const int type = (int) typeRaw->load();
-        if (type == CreativeFilter::Custom) { repaint(); return; }
+        const uint32_t ver = (customStore != nullptr) ? customStore->getVersion() : 0;
 
         if (std::abs (smoothLogCutoff - drawnLogCutoff) > 0.002
             || std::abs (smoothReso - drawnReso) > 0.002
-            || type != drawnType)
+            || std::abs (smoothMorph - drawnMorph) > 0.002
+            || type != drawnType || ver != drawnStoreVer)
         {
             drawnLogCutoff = smoothLogCutoff;
             drawnReso = smoothReso;
+            drawnMorph = smoothMorph;
             drawnType = type;
+            drawnStoreVer = ver;
             repaint();
         }
     }
@@ -495,24 +535,27 @@ private:
     juce::AudioProcessorValueTreeState& apvts;
     DisplayMatrix& displays;
     FilterDisplayState* activeDisplay = nullptr;
-
-    // Active filter namespace and the eight persistent custom-curve control points.
-    // These are pointers to APVTS-owned atomics; this component does not own them.
+    custom_filter::CustomFilterStore* customStore = nullptr;
+    juce::Colour accent { 0xff36d8e6 };
     juce::String activePrefix;
-    std::array<std::atomic<float>*, 8> customFreqRaw {};
-    std::array<std::atomic<float>*, 8> customGainRaw {};
-    std::array<std::atomic<float>*, 8> customEnabledRaw {};
-    int selectedPoint = -1;
 
     std::atomic<float>* typeRaw = nullptr;
     std::atomic<float>* cutoffRaw = nullptr;
     std::atomic<float>* resoRaw = nullptr;
+    std::atomic<float>* morphRaw = nullptr;
 
-    double smoothLogCutoff = 0.0;
-    double smoothReso = 0.0;
-    double drawnLogCutoff = -1000.0;
-    double drawnReso = -1.0;
+    int editSlot = 0;
+    bool isDrawing = false;
+    int lastDrawIdx = -1;
+    float lastDrawDb = 0.0f;
+    juce::Rectangle<float> btnSlotA, btnSlotB, btnTools;
+    std::unique_ptr<juce::FileChooser> chooser;
+
+    double smoothLogCutoff = 0.0, smoothReso = 0.0, smoothMorph = 0.0;
+    double drawnLogCutoff = -1000.0, drawnReso = -1.0, drawnMorph = -1.0;
     int drawnType = -1;
-    int lastWrites = 0;
-    int idleTicks = 1000;
+    uint32_t drawnStoreVer = 0;
+    int lastWrites = 0, idleTicks = 1000;
 };
+
+
