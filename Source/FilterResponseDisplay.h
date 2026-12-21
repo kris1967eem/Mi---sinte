@@ -75,6 +75,27 @@ public:
         repaint();
     }
 
+    void setEditSlot (int slot)
+    {
+        editSlot = juce::jlimit (0, 1, slot);
+        showMorphedPreview = false;
+        repaint();
+    }
+
+    int getEditSlot() const noexcept { return editSlot; }
+
+    void resetCurrentSlot()
+    {
+        if (customStore != nullptr)
+        {
+            customStore->resetSlot (editSlot);
+            showMorphedPreview = false;
+            repaint();
+        }
+    }
+
+    void openToolsMenu() { showToolsMenu(); }
+
     void paint (juce::Graphics& g) override
     {
         const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
@@ -153,11 +174,6 @@ public:
             if (e.mods.isRightButtonDown()) showToolsMenu();
             return;
         }
-
-        if (btnSlotA.expanded (2.0f).contains (e.position)) { editSlot = 0; showMorphedPreview = false; repaint(); return; }
-        if (btnSlotB.expanded (2.0f).contains (e.position)) { editSlot = 1; showMorphedPreview = false; repaint(); return; }
-        if (btnReset.expanded (2.0f).contains (e.position)) { customStore->resetSlot (editSlot); showMorphedPreview = false; repaint(); return; }
-        if (btnTools.expanded (2.0f).contains (e.position)) { showToolsMenu(); return; }
 
         showMorphedPreview = false;
         isDrawing = true;
@@ -262,26 +278,6 @@ private:
         g.setColour (juce::Colours::white.withAlpha (0.14f));
         g.strokePath (otherSlotPath, juce::PathStrokeType (1.0f));
         drawStyledCurve (g, mainPath, area, minY, accent);
-
-        const float topY = area.getY() - 7.0f;
-        btnSlotA = { area.getX(), topY, 20.0f, 14.0f };
-        btnSlotB = { area.getX() + 23.0f, topY, 20.0f, 14.0f };
-        btnReset = { area.getRight() - 82.0f, topY, 32.0f, 14.0f };
-        btnTools = { area.getRight() - 46.0f, topY, 46.0f, 14.0f };
-
-        auto drawMiniBtn = [&] (juce::Rectangle<float> r, const juce::String& txt, bool on)
-        {
-            g.setColour (on ? accent : juce::Colour (0xff232730));
-            g.fillRoundedRectangle (r, 3.0f);
-            g.setColour (on ? juce::Colour (0xff0c0e12) : juce::Colours::white.withAlpha (0.85f));
-            g.setFont (juce::Font (juce::FontOptions (8.5f, juce::Font::bold)));
-            g.drawText (txt, r.toNearestInt(), juce::Justification::centred, false);
-        };
-
-        drawMiniBtn (btnSlotA, "A", editSlot == 0);
-        drawMiniBtn (btnSlotB, "B", editSlot == 1);
-        drawMiniBtn (btnReset, "RST", false);
-        drawMiniBtn (btnTools, "TOOLS", false);
     }
 
     void applyBrushAt (juce::Point<float> pos)
@@ -536,7 +532,6 @@ private:
     bool showMorphedPreview = false, isDrawing = false;
     int lastDrawIdx = -1;
     float lastDrawDb = 0.0f;
-    juce::Rectangle<float> btnSlotA, btnSlotB, btnReset, btnTools;
     std::unique_ptr<juce::FileChooser> chooser;
     double smoothLogCutoff = 0.0, smoothReso = 0.0, smoothMorph = 0.0;
     double drawnLogCutoff = -1000.0, drawnReso = -1.0, drawnMorph = -1.0;
@@ -544,5 +539,4 @@ private:
     uint32_t drawnStoreVer = 0;
     int lastWrites = 0, idleTicks = 1000;
 };
-
 
