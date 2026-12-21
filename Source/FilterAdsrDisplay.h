@@ -27,11 +27,7 @@ public:
 
     void setAccentColour (juce::Colour col)
     {
-        if (accent != col)
-        {
-            accent = col;
-            repaint();
-        }
+        if (accent != col) { accent = col; repaint(); }
     }
 
     void paint (juce::Graphics& g) override
@@ -43,10 +39,8 @@ public:
         g.drawRoundedRectangle (bounds, 6.0f, 1.0f);
 
         const auto area = bounds.reduced (10.0f, 12.0f).withTrimmedBottom (10.0f);
-        if (area.getWidth() <= 10.0f || area.getHeight() <= 10.0f)
-            return;
+        if (area.getWidth() <= 10.0f || area.getHeight() <= 10.0f) return;
 
-        // Rejilla sutil
         g.setColour (juce::Colours::white.withAlpha (0.04f));
         for (int i = 1; i < 4; ++i)
         {
@@ -55,6 +49,7 @@ public:
             const float gy = area.getY() + area.getHeight() * ((float) i / 4.0f);
             g.drawHorizontalLine (juce::roundToInt (gy), area.getX(), area.getRight());
         }
+
         const float aNorm = getNorm ("fattack");
         const float dNorm = getNorm ("fdecay");
         const float sNorm = getNorm ("fsustain");
@@ -66,23 +61,33 @@ public:
         const float yBot = area.getBottom();
         const float yTop = area.getY();
 
-        // Proporción estilo Operator (Ableton Live): ocupa ~2/3 en reposo y se llena hacia la derecha al subir Release
-        const float xA = x0 + w * (0.04f + 0.24f * aNorm);
-        const float xD = xA + w * (0.08f + 0.26f * dNorm);
+        // En 0 ms: línea totalmente vertical (90 grados), sin desplazamiento ni rabito curvo
+        const float xA = (aNorm <= 0.005f) ? x0 : (x0 + w * (0.28f * aNorm));
+        const float xD = (dNorm <= 0.005f) ? xA : (xA + w * (0.04f + 0.30f * dNorm));
         const float yS = yBot - h * sNorm;
         const float xS = xD + w * 0.24f;
-        const float xR = juce::jmin (area.getRight(), xS + w * (0.08f + 0.26f * rNorm));
+        const float xR = (rNorm <= 0.005f) ? xS : juce::jmin (area.getRight(), xS + w * (0.04f + 0.30f * rNorm));
 
         pA = { xA, yTop };
         pD = { xD, yS };
         pR = { xR, yBot };
 
+        const float cDecY = yS + (yTop - yS) * (0.5f - decayCurve * 0.45f);
+        const float cRelY = yBot + (yS - yBot) * (0.5f - releaseCurve * 0.45f);
+        pSegDec = { 0.5f * (xA + xD), cDecY };
+        pSegRel = { 0.5f * (xS + xR), cRelY };
+
         juce::Path curve;
         curve.startNewSubPath (x0, yBot);
         curve.lineTo (xA, yTop);
-        curve.quadraticTo (xA + (xD - xA) * 0.35f, yS, xD, yS);
+
+        if (xD - xA <= 0.5f) curve.lineTo (xD, yS);
+        else                 curve.quadraticTo (xA + (xD - xA) * 0.42f, cDecY, xD, yS);
+
         curve.lineTo (xS, yS);
-        curve.quadraticTo (xS + (xR - xS) * 0.35f, yBot, xR, yBot);
+
+        if (xR - xS <= 0.5f || sNorm <= 0.005f) curve.lineTo (xR, yBot);
+        else                                    curve.quadraticTo (xS + (xR - xS) * 0.42f, cRelY, xR, yBot);
 
         juce::Path fill (curve);
         fill.lineTo (xR, yBot);
@@ -99,10 +104,19 @@ public:
         g.setColour (accent.brighter (0.15f));
         g.strokePath (curve, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
+        // Guías cruzadas al arrastrar un nodo
+        if (dragMode >= 0 && dragMode <= 2)
+        {
+            const auto targetPt = (dragMode == 0) ? pA : (dragMode == 1 ? pD : pR);
+            g.setColour (accent.withAlpha (0.25f));
+            g.drawVerticalLine (juce::roundToInt (targetPt.x), yTop, yBot);
+            g.drawHorizontalLine (juce::roundToInt (targetPt.y), x0, area.getRight());
+        }
+
         const juce::Point<float> pts[3] = { pA, pD, pR };
         for (int i = 0; i < 3; ++i)
         {
-            const bool active = (dragNode == i);
+            const bool active = (dragMode == i);
             const float rad = active ? 5.2f : 4.0f;
             g.setColour (accent.withAlpha (0.35f));
             g.fillEllipse (pts[i].x - rad * 1.7f, pts[i].y - rad * 1.7f, rad * 3.4f, rad * 3.4f);
@@ -125,53 +139,56 @@ public:
     void mouseDown (const juce::MouseEvent& e) override
     {
         const juce::Point<float> pts[3] = { pA, pD, pR };
-        float best = 16.0f;
-        dragNode = -1;
+        float best = 14.0f;
+        dragMode = -1;
         for (int i = 0; i < 3; ++i)
         {
             const float d = e.position.getDistanceFrom (pts[i]);
-            if (d < best) { best = d; dragNode = i; }
+            if (d < best) { best = d; dragMode = i; }
         }
-        if (dragNode == 0) beginParam ("fattack");
-        else if (dragNode == 1) { beginParam ("fdecay"); beginParam ("fsustain"); }
-        else if (dragNode == 2) beginParam ("frelease");
+        if (dragMode < 0)
+        {
+            if (e.position.getDistanceFrom (pSegDec) < 18.0f && (pD.x - pA.x) > 4.0f) { dragMode = 3; dragStartY = e.position.y; dragStartCurve = decayCurve; }
+            else if (e.position.getDistanceFrom (pSegRel) < 18.0f && (pR.x - pD.x - getWidth() * 0.2f) > 4.0f) { dragMode = 4; dragStartY = e.position.y; dragStartCurve = releaseCurve; }
+        }
+        if (dragMode == 0) beginParam ("fattack");
+        else if (dragMode == 1) { beginParam ("fdecay"); beginParam ("fsustain"); }
+        else if (dragMode == 2) beginParam ("frelease");
     }
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
-        if (dragNode < 0) return;
-        const auto area = getLocalBounds().toFloat().reduced (11.0f, 13.0f).withTrimmedBottom (10.0f);
+        if (dragMode < 0) return;
+        const auto area = getLocalBounds().toFloat().reduced (10.0f, 12.0f).withTrimmedBottom (10.0f);
         if (area.getWidth() <= 10.0f || area.getHeight() <= 10.0f) return;
 
         const float w = area.getWidth();
         const float x0 = area.getX();
-        if (dragNode == 0)
+        if (dragMode == 0)
+            setNorm ("fattack", juce::jlimit (0.0f, 1.0f, (e.position.x - x0) / (w * 0.28f)));
+        else if (dragMode == 1)
         {
-            const float a = juce::jlimit (0.0f, 1.0f, ((e.position.x - x0) / w - 0.04f) / 0.24f);
-            setNorm ("fattack", a);
+            setNorm ("fdecay", juce::jlimit (0.0f, 1.0f, ((e.position.x - pA.x) / w - 0.04f) / 0.30f));
+            setNorm ("fsustain", juce::jlimit (0.0f, 1.0f, (area.getBottom() - e.position.y) / area.getHeight()));
         }
-        else if (dragNode == 1)
-        {
-            const float d = juce::jlimit (0.0f, 1.0f, ((e.position.x - pA.x) / w - 0.08f) / 0.26f);
-            const float s = juce::jlimit (0.0f, 1.0f, (area.getBottom() - e.position.y) / area.getHeight());
-            setNorm ("fdecay", d);
-            setNorm ("fsustain", s);
-        }
-        else if (dragNode == 2)
+        else if (dragMode == 2)
         {
             const float xS = pD.x + w * 0.24f;
-            const float r = juce::jlimit (0.0f, 1.0f, ((e.position.x - xS) / w - 0.08f) / 0.26f);
-            setNorm ("frelease", r);
+            setNorm ("frelease", juce::jlimit (0.0f, 1.0f, ((e.position.x - xS) / w - 0.04f) / 0.30f));
         }
+        else if (dragMode == 3)
+            decayCurve = juce::jlimit (-1.0f, 1.0f, dragStartCurve + (e.position.y - dragStartY) / 45.0f);
+        else if (dragMode == 4)
+            releaseCurve = juce::jlimit (-1.0f, 1.0f, dragStartCurve + (e.position.y - dragStartY) / 45.0f);
         repaint();
     }
 
     void mouseUp (const juce::MouseEvent&) override
     {
-        if (dragNode == 0) endParam ("fattack");
-        else if (dragNode == 1) { endParam ("fdecay"); endParam ("fsustain"); }
-        else if (dragNode == 2) endParam ("frelease");
-        dragNode = -1;
+        if (dragMode == 0) endParam ("fattack");
+        else if (dragMode == 1) { endParam ("fdecay"); endParam ("fsustain"); }
+        else if (dragMode == 2) endParam ("frelease");
+        dragMode = -1;
         repaint();
     }
 
@@ -180,7 +197,7 @@ public:
         const juce::Point<float> pts[3] = { pA, pD, pR };
         for (int i = 0; i < 3; ++i)
         {
-            if (e.position.getDistanceFrom (pts[i]) < 16.0f)
+            if (e.position.getDistanceFrom (pts[i]) < 14.0f)
             {
                 if (i == 0) resetParam ("fattack");
                 else if (i == 1) { resetParam ("fdecay"); resetParam ("fsustain"); }
@@ -189,13 +206,14 @@ public:
                 return;
             }
         }
+        if (e.position.getDistanceFrom (pSegDec) < 18.0f) { decayCurve = 0.25f; repaint(); }
+        else if (e.position.getDistanceFrom (pSegRel) < 18.0f) { releaseCurve = 0.25f; repaint(); }
     }
 
 private:
     float getNorm (const char* suffix) const
     {
-        if (auto* p = apvts.getParameter (activePrefix + suffix))
-            return p->getValue();
+        if (auto* p = apvts.getParameter (activePrefix + suffix)) return p->getValue();
         return 0.0f;
     }
 
@@ -221,6 +239,7 @@ private:
     {
         if (raw == nullptr) return "0ms";
         const float sec = raw->load();
+        if (sec < 0.0015f) return "0ms";
         if (sec < 1.0f) return juce::String (juce::roundToInt (sec * 1000.0f)) + "ms";
         return juce::String (sec, 2) + "s";
     }
@@ -246,6 +265,8 @@ private:
     std::atomic<float>* susRaw = nullptr;
     std::atomic<float>* relRaw = nullptr;
     float lastA = -1.0f, lastD = -1.0f, lastS = -1.0f, lastR = -1.0f;
-    juce::Point<float> pA, pD, pR;
-    int dragNode = -1;
+    float decayCurve = 0.25f, releaseCurve = 0.25f;
+    float dragStartY = 0.0f, dragStartCurve = 0.0f;
+    juce::Point<float> pA, pD, pR, pSegDec, pSegRel;
+    int dragMode = -1;
 };

@@ -218,24 +218,28 @@ public:
     }
 
     void drawComboBox (juce::Graphics& g, int width, int height, bool,
-                       int, int, int, int, juce::ComboBox&) override
+                       int, int, int, int, juce::ComboBox& box) override
     {
-        const auto bounds = juce::Rectangle<float> (0.0f, 0.0f, (float) width, (float) height).reduced (0.5f);
-        const float corner = 5.0f;
+        const bool borderless = (bool) box.getProperties().getWithDefault ("borderlessBox", false);
+        if (! borderless)
+        {
+            const auto bounds = juce::Rectangle<float> (0.0f, 0.0f, (float) width, (float) height).reduced (0.5f);
+            const float corner = 5.0f;
 
-        juce::ColourGradient bg (juce::Colour (0xff191f2e), 0.0f, 0.0f,
-                                 juce::Colour (0xff0f131d), 0.0f, (float) height, false);
-        g.setGradientFill (bg);
-        g.fillRoundedRectangle (bounds, corner);
+            juce::ColourGradient bg (juce::Colour (0xff191f2e), 0.0f, 0.0f,
+                                     juce::Colour (0xff0f131d), 0.0f, (float) height, false);
+            g.setGradientFill (bg);
+            g.fillRoundedRectangle (bounds, corner);
 
-        g.setColour (juce::Colour (0xff2d4e78));
-        g.drawRoundedRectangle (bounds, corner, 1.0f);
+            g.setColour (juce::Colour (0xff2d4e78));
+            g.drawRoundedRectangle (bounds, corner, 1.0f);
+        }
 
-        const float ax = (float) width - 13.0f;
+        const float ax = (float) width - 10.0f;
         const float ay = (float) height * 0.5f;
         juce::Path arrow;
-        arrow.addTriangle (ax - 3.5f, ay - 2.0f, ax + 3.5f, ay - 2.0f, ax, ay + 2.8f);
-        g.setColour (juce::Colours::white.withAlpha (0.78f));
+        arrow.addTriangle (ax - 3.2f, ay - 2.0f, ax + 3.2f, ay - 2.0f, ax, ay + 2.6f);
+        g.setColour (juce::Colours::white.withAlpha (0.82f));
         g.fillPath (arrow);
     }
 };

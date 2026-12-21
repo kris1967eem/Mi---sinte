@@ -685,6 +685,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     addToPage (0, chordLabel);
 
     fillCombo (proc.apvts, filterBox, defP + "ftype");
+    filterBox.getProperties().set ("borderlessBox", true);
     filterBox.onChange = [this] { updateOscVisibility(); };
     addToPage (0, filterBox);
     addToPage (0, filterDisplay);
