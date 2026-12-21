@@ -167,6 +167,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
                    [this] (int layer) { return proc.getWavetable (layer); },
                    [this] (int layer, const juce::File& f) { loadWavetableFile (layer, f); }),
       filterDisplay (p.apvts, p.getFilterDisplays()),
+      filterAdsrDisplay (p.apvts),
       effectsPage (p.apvts, p.getEffectChain()),
       keyboardBar (p.getKeyboardState())
 {
@@ -685,6 +686,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
 
     fillCombo (proc.apvts, filterBox, defP + "ftype");
     addToPage (0, filterBox);
+    filterBox.onChange = [this] { updateOscVisibility(); };
     addToPage (0, filterDisplay);
 
     setupKnob (cutoff,      "CUTOFF",    defP + "cutoff",    KnobFormat::Percent, kOrange);
@@ -692,16 +694,14 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     setupKnob (envAmt,      "ENV AMT",   defP + "envamt",    KnobFormat::Bipolar, kOrange);
     setupKnob (keyTrack,    "KEY TRACK", defP + "keytrack",  KnobFormat::Percent, kOrange);
     setupKnob (filterDrive, "DRIVE",     defP + "drive",     KnobFormat::Decibels, kOrange);
+    setupKnob (filterMorph, "MORPH",     defP + "cf_morph",  KnobFormat::Percent, kOrange);
 
     setupKnob (attack,  "ATTACK",  defP + "attack",  KnobFormat::Percent, kGreen);
     setupKnob (decay,   "DECAY",   defP + "decay",   KnobFormat::Percent, kGreen);
     setupKnob (sustain, "SUSTAIN", defP + "sustain", KnobFormat::Percent, kGreen);
     setupKnob (release, "RELEASE", defP + "release", KnobFormat::Percent, kGreen);
 
-    setupKnob (fAttack,  "ATTACK",  defP + "fattack",   KnobFormat::Percent, kPink);
-    setupKnob (fDecay,   "DECAY",   defP + "fdecay",    KnobFormat::Percent, kPink);
-    setupKnob (fSustain, "SUSTAIN", defP + "fsustain",  KnobFormat::Percent, kPink);
-    setupKnob (fRelease, "RELEASE", defP + "frelease",  KnobFormat::Percent, kPink);
+    addToPage (0, filterAdsrDisplay);
 
     addToPage (0, softClipBtn);
     softClipAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "softClip", softClipBtn);
@@ -1196,6 +1196,14 @@ void MiSinteEditor::rebindActiveUnit()
     rebindKnob (envAmt, p + "envamt");
     rebindKnob (keyTrack, p + "keytrack");
     rebindKnob (filterDrive, p + "drive");
+    rebindKnob (filterMorph, p + "cf_morph");
+
+    const juce::Colour unitAccent = isNs ? kAmber : diffrakt::oscAccent (unitOsc);
+    for (auto* fk : { &cutoff, &reso, &envAmt, &keyTrack, &filterDrive, &filterMorph })
+    {
+        fk->slider.setColour (juce::Slider::rotarySliderFillColourId, unitAccent);
+        fk->slider.setColour (juce::Slider::thumbColourId, unitAccent.brighter (0.5f));
+    }
 
     if (isFm)
     {
@@ -1213,17 +1221,23 @@ void MiSinteEditor::rebindActiveUnit()
         rebindKnob (release, p + "release");
     }
 
-    rebindKnob (fAttack,  p + "fattack");
-    rebindKnob (fDecay,   p + "fdecay");
-    rebindKnob (fSustain, p + "fsustain");
-    rebindKnob (fRelease, p + "frelease");
+    filterAdsrDisplay.setUnitPrefix (p, unitAccent);
 
     if (isNoise)
-        filterDisplay.setCustomPrefix ("noise_", proc.getNoiseFilterDisplay());
+    {
+        filterDisplay.setAccentColour (unitAccent);
+        filterDisplay.setCustomPrefix ("noise_", proc.getNoiseFilterDisplay(), &proc.getNoiseCustomFilter());
+    }
     else if (isSampler)
-        filterDisplay.setCustomPrefix ("smp_", proc.getSamplerFilterDisplay());
+    {
+        filterDisplay.setAccentColour (unitAccent);
+        filterDisplay.setCustomPrefix ("smp_", proc.getSamplerFilterDisplay(), &proc.getSamplerCustomFilter());
+    }
     else
+    {
         filterDisplay.setActiveUnit (activeLayer, unitOsc);
+        filterDisplay.setCustomStore (&proc.getUnitCustomFilter (activeLayer, unitOsc));
+    }
 
     if (! isNoise)
     {
@@ -1743,6 +1757,9 @@ void MiSinteEditor::updateOscVisibility()
 
     setKnobVisible (keyTrack, onOsc);
     setKnobVisible (filterDrive, onOsc);
+    const bool isCustomFilter = (filterBox.getSelectedItemIndex() == CreativeFilter::Custom);
+    setKnobVisible (filterMorph, onOsc && isCustomFilter);
+    setKnobEnabled (filterMorph, isCustomFilter);
 
     const float s = (float) getWidth() / (float) kDesignW;
     auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
@@ -2816,8 +2833,9 @@ void MiSinteEditor::resized()
         k.slider.setBounds (S (x), S (labelY + 18), S (w), S (dialH));
     };
 
-    placeFilterKnob (keyTrack,    776, 204, 76, 62);
-    placeFilterKnob (filterDrive, 852, 204, 76, 62);
+    placeFilterKnob (keyTrack,    726, 204, 76, 62);
+    placeFilterKnob (filterDrive, 814, 204, 76, 62);
+    placeFilterKnob (filterMorph, 902, 204, 76, 62);
 
     placeFilterKnob (cutoff, 716, 286, 88, 76);
     placeFilterKnob (reso,   808, 286, 88, 76);
@@ -2833,10 +2851,7 @@ void MiSinteEditor::resized()
     polyBox.setBounds     (S (390), S (452), S (110), S (24));
     softClipBtn.setBounds (S (524), S (454), S (100), S (22));
 
-    placeKnob (fAttack,  680, kBottomY, 72, 92, s);
-    placeKnob (fDecay,   756, kBottomY, 72, 92, s);
-    placeKnob (fSustain, 832, kBottomY, 72, 92, s);
-    placeKnob (fRelease, 908, kBottomY, 72, 92, s);
+    filterAdsrDisplay.setBounds (S (684), S (kBottomY + 4), S (292), S (118));
 
     for (int i = 0; i < kNumLfos; ++i)
         layoutLfo (lfoUI[i], i, s);
