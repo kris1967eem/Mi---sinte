@@ -33,22 +33,30 @@ public:
     void paint (juce::Graphics& g) override
     {
         const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
-        g.setColour (juce::Colour (0xff12151c));
+        juce::ColourGradient bg (juce::Colour (0xff191b1f), bounds.getX(), bounds.getY(),
+                                 juce::Colour (0xff121417), bounds.getX(), bounds.getBottom(), false);
+        g.setGradientFill (bg);
         g.fillRoundedRectangle (bounds, 6.0f);
-        g.setColour (juce::Colour (0xff2a3244));
-        g.drawRoundedRectangle (bounds, 6.0f, 1.0f);
+        g.setColour (juce::Colour (0xff2c313c));
+        g.drawRoundedRectangle (bounds, 6.0f, 1.1f);
 
+        const auto gridArea = bounds.reduced (10.0f, 12.0f);
+        if (gridArea.getWidth() > 16.0f && gridArea.getHeight() > 16.0f)
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.045f));
+            for (int i = 1; i < 6; ++i)
+            {
+                const float gx = gridArea.getX() + gridArea.getWidth() * ((float) i / 6.0f);
+                g.drawVerticalLine (juce::roundToInt (gx), gridArea.getY(), gridArea.getBottom());
+            }
+            for (int i = 1; i < 4; ++i)
+            {
+                const float gy = gridArea.getY() + gridArea.getHeight() * ((float) i / 4.0f);
+                g.drawHorizontalLine (juce::roundToInt (gy), gridArea.getX(), gridArea.getRight());
+            }
+        }
         const auto area = bounds.reduced (10.0f, 12.0f).withTrimmedBottom (10.0f);
         if (area.getWidth() <= 10.0f || area.getHeight() <= 10.0f) return;
-
-        g.setColour (juce::Colours::white.withAlpha (0.04f));
-        for (int i = 1; i < 4; ++i)
-        {
-            const float gx = area.getX() + area.getWidth() * ((float) i / 4.0f);
-            g.drawVerticalLine (juce::roundToInt (gx), area.getY(), area.getBottom());
-            const float gy = area.getY() + area.getHeight() * ((float) i / 4.0f);
-            g.drawHorizontalLine (juce::roundToInt (gy), area.getX(), area.getRight());
-        }
 
         const float aNorm = getNorm ("fattack");
         const float dNorm = getNorm ("fdecay");
@@ -61,7 +69,6 @@ public:
         const float yBot = area.getBottom();
         const float yTop = area.getY();
 
-        // En 0 ms: línea totalmente vertical (90 grados), sin desplazamiento ni rabito curvo
         const float xA = (aNorm <= 0.005f) ? x0 : (x0 + w * (0.28f * aNorm));
         const float xD = (dNorm <= 0.005f) ? xA : (xA + w * (0.04f + 0.30f * dNorm));
         const float yS = yBot - h * sNorm;
@@ -94,17 +101,17 @@ public:
         fill.lineTo (x0, yBot);
         fill.closeSubPath();
 
-        juce::ColourGradient grad (accent.withAlpha (0.28f), 0.0f, yTop,
-                                   accent.withAlpha (0.01f), 0.0f, yBot, false);
+        juce::ColourGradient grad (accent.withAlpha (0.34f), 0.0f, yTop,
+                                   accent.withAlpha (0.00f), 0.0f, yBot, false);
         g.setGradientFill (grad);
         g.fillPath (fill);
 
-        g.setColour (accent.withAlpha (0.24f));
-        g.strokePath (curve, juce::PathStrokeType (4.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        g.setColour (accent.brighter (0.15f));
-        g.strokePath (curve, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-
-        // Guías cruzadas al arrastrar un nodo
+        g.setColour (accent.withAlpha (0.16f));
+        g.strokePath (curve, juce::PathStrokeType (6.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour (accent.withAlpha (0.32f));
+        g.strokePath (curve, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour (accent.brighter (0.35f));
+        g.strokePath (curve, juce::PathStrokeType (1.65f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         if (dragMode >= 0 && dragMode <= 2)
         {
             const auto targetPt = (dragMode == 0) ? pA : (dragMode == 1 ? pD : pR);
@@ -155,7 +162,6 @@ public:
         else if (dragMode == 1) { beginParam ("fdecay"); beginParam ("fsustain"); }
         else if (dragMode == 2) beginParam ("frelease");
     }
-
     void mouseDrag (const juce::MouseEvent& e) override
     {
         if (dragMode < 0) return;
