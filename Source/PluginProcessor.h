@@ -135,6 +135,13 @@ public:
     const std::atomic<float>* getSamplerPlayheadPtr() const { return &samplerPlayhead01; }
     FilterDisplayState& getNoiseFilterDisplay()   { return noiseFilterDisplay; }
     FilterDisplayState& getSamplerFilterDisplay() { return samplerFilterDisplay; }
+    custom_filter::CustomFilterStore& getUnitCustomFilter (int layer, int osc)
+    {
+        return unitCustomFilters[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)]
+                                [(size_t) juce::jlimit (0, diffrakt::kNumOscKinds - 1, osc)];
+    }
+    custom_filter::CustomFilterStore& getNoiseCustomFilter()   { return noiseCustomFilter; }
+    custom_filter::CustomFilterStore& getSamplerCustomFilter() { return samplerCustomFilter; }
 
     void initPatch();
 
@@ -191,6 +198,9 @@ private:
     NoiseParams noiseParams;
     FilterDisplayState noiseFilterDisplay;
     FilterDisplayState samplerFilterDisplay;
+    std::array<std::array<custom_filter::CustomFilterStore, diffrakt::kNumOscKinds>, diffrakt::kNumLayers> unitCustomFilters;
+    custom_filter::CustomFilterStore noiseCustomFilter;
+    custom_filter::CustomFilterStore samplerCustomFilter;
 
     FilterResponseDisplay::DisplayMatrix filterDisplays;
     std::array<WtDisplayState, diffrakt::kNumLayers> wtDisplays;
