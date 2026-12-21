@@ -7,6 +7,7 @@
 #include "GranularWaveDisplay.h"
 #include "LfoWaveDisplay.h"
 #include "FilterResponseDisplay.h"
+#include "FilterAdsrDisplay.h"
 #include "FM/FMDisplayComponents.h"
 #include "EffectsPage.h"
 #include "SpectralDisplay.h"
@@ -290,7 +291,8 @@ private:
 
     juce::ComboBox filterBox;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> filterAttach;
-    Knob cutoff, reso, envAmt, keyTrack, filterDrive, fAttack, fDecay, fSustain, fRelease;
+    Knob cutoff, reso, envAmt, keyTrack, filterDrive, filterMorph;
+    FilterAdsrDisplay filterAdsrDisplay;
     Knob attack, decay, sustain, release;
 
     RoundLedButton softClipBtn { "LIMITER", juce::Colour (0xff89eb36) };
