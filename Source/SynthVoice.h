@@ -72,6 +72,8 @@ struct OscUnitParams
     std::atomic<float>* envAmount  = nullptr;
     std::atomic<float>* keyTrack   = nullptr;
     std::atomic<float>* filterDrive= nullptr;
+    std::atomic<float>* filterMorph= nullptr;
+    custom_filter::CustomFilterStore* customFilterStore = nullptr;
 
     std::atomic<float>* attack  = nullptr;
     std::atomic<float>* decay   = nullptr;
@@ -873,6 +875,7 @@ private:
     static constexpr int kDestFrkSpread = 23;
     static constexpr int kDestFrkFmAmt  = 24;
     static constexpr int kDestKldPos    = 25;
+    static constexpr int kDestFiltMorph = 26;
 
     struct OscUnitRuntime
     {
@@ -920,7 +923,7 @@ private:
         double reso = 0.0, syncSt = 0.0, wtPosMod = 0.0, wtWarpMod = 0.0, graPosMod = 0.0;
         double spMorphMod = 0.0, spFormMod = 0.0, spShiftMod = 0.0, spScanMod = 0.0;
         double frkPosMod = 0.0, frkDetMod = 0.0, frkNoiMod = 0.0, frkOrgMod = 0.0, frkSprMod = 0.0, frkFmMod = 0.0;
-        double kldPosMod = 0.0;
+        double kldPosMod = 0.0, filtMorphMod = 0.0;
         bool hasFrkPos = false, hasKldPos = false;
         double rateNew[kNumLfos] = {};
 
@@ -986,6 +989,9 @@ private:
                     if (std::abs (c.amt) > 1.0e-4)
                         hasKldPos = true;
                     break;
+                case kDestFiltMorph:
+                    filtMorphMod += v * c.amt;
+                    break;
                 default:
                     if (c.dest >= kDestLfoRate && c.dest < kDestLfoRate + kNumLfos)
                         rateNew[c.dest - kLfoDestFirstRate] += v * c.amt * 3.0;
@@ -1015,6 +1021,7 @@ private:
         lfoHasFrkPos = hasFrkPos;
         lfoKldPos = kldPosMod;
         lfoHasKldPos = hasKldPos;
+        lfoFiltMorph = filtMorphMod;
         for (int l = 0; l < kNumLfos; ++l)
             lfoRateOct[l] = rateNew[l];
         lfoVol = (float) juce::jlimit (0.0, 2.0, 1.0 + vol);
@@ -1352,12 +1359,17 @@ private:
                     const double mod = std::pow (2.0, envAmt * 7.0 * (double) fenv + lfoCut);
                     const double keyOctaves = ((rt.glideNote - 60.0) / 12.0) * keyTrack;
                     const double fc = juce::jlimit (20.0, 0.45 * sr, cutoffBase * mod * std::exp2 (keyOctaves));
+                    const double morphBase = (up.filterMorph != nullptr) ? (double) up.filterMorph->load (std::memory_order_relaxed) : 0.0;
+                    const double morphEff = juce::jlimit (0.0, 1.0, morphBase + lfoFiltMorph);
+                    rt.filter.setCustomStore (up.customFilterStore);
+                    rt.filter.setCustomMorph (morphEff);
                     rt.filter.setParams (filterType, fc, resoEff);
 
                     if (up.dispFilter != nullptr && noteId == params.noteCounter->load (std::memory_order_relaxed))
                     {
                         up.dispFilter->cutoff.store ((float) fc, std::memory_order_relaxed);
                         up.dispFilter->reso.store ((float) resoEff, std::memory_order_relaxed);
+                        up.dispFilter->morph.store ((float) morphEff, std::memory_order_relaxed);
                         up.dispFilter->writes.fetch_add (1, std::memory_order_relaxed);
                     }
                 }
@@ -1387,12 +1399,17 @@ private:
                 const double mod = std::pow (2.0, envAmt * 7.0 * (double) fenv + lfoCut);
                 const double keyOctaves = ((rt.glideNote - 60.0) / 12.0) * keyTrack;
                 const double fc = juce::jlimit (20.0, 0.45 * sr, cutoffBase * mod * std::exp2 (keyOctaves));
+                const double morphBase = (up.filterMorph != nullptr) ? (double) up.filterMorph->load (std::memory_order_relaxed) : 0.0;
+                const double morphEff = juce::jlimit (0.0, 1.0, morphBase + lfoFiltMorph);
+                rt.filter.setCustomStore (up.customFilterStore);
+                rt.filter.setCustomMorph (morphEff);
                 rt.filter.setParams (filterType, fc, resoEff);
 
                 if (up.dispFilter != nullptr && noteId == params.noteCounter->load (std::memory_order_relaxed))
                 {
                     up.dispFilter->cutoff.store ((float) fc, std::memory_order_relaxed);
                     up.dispFilter->reso.store ((float) resoEff, std::memory_order_relaxed);
+                    up.dispFilter->morph.store ((float) morphEff, std::memory_order_relaxed);
                     up.dispFilter->writes.fetch_add (1, std::memory_order_relaxed);
                 }
             }
@@ -1631,6 +1648,7 @@ private:
     bool lfoHasFrkPos = false;
     double lfoKldPos = 0.0;
     bool lfoHasKldPos = false;
+    double lfoFiltMorph = 0.0;
     float lfoVol = 1.0f;
     double bpm = 120.0;
 
