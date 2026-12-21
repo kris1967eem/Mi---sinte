@@ -126,9 +126,8 @@ struct NoiseParams
     std::atomic<float>* envamt    = nullptr;
     std::atomic<float>* keytrack  = nullptr;
     std::atomic<float>* drive     = nullptr;
-    std::array<std::atomic<float>*, 8> customFreq {};
-    std::array<std::atomic<float>*, 8> customGain {};
-    std::array<std::atomic<float>*, 8> customEnabled {};
+    std::atomic<float>* morph     = nullptr;
+    custom_filter::CustomFilterStore* customStore = nullptr;
 
     std::atomic<float>* attack  = nullptr;
     std::atomic<float>* decay   = nullptr;
@@ -274,19 +273,16 @@ public:
                 const double mod = std::pow (2.0, envAmt * 7.0 * (double) fenv);
                 const double keyOctaves = (((double) lastMidiNote - 60.0) / 12.0) * keyTrack;
                 const double fc = std::clamp (cutBase * mod * std::exp2 (keyOctaves), 20.0, 0.45 * sampleRate);
+                filter.setCustomStore (p.customStore);
+                const double morphVal = (p.morph != nullptr) ? (double) p.morph->load (std::memory_order_relaxed) : 0.0;
+                filter.setCustomMorph (morphVal);
                 filter.setParams (ftype, fc, reso);
-                for (int point = 0; point < 8; ++point)
-                {
-                    const double x = p.customFreq[(size_t) point] ? p.customFreq[(size_t) point]->load (std::memory_order_relaxed) : (double) point / 7.0;
-                    const double g = p.customGain[(size_t) point] ? p.customGain[(size_t) point]->load (std::memory_order_relaxed) : 0.0;
-                    const bool enabled = p.customEnabled[(size_t) point] && p.customEnabled[(size_t) point]->load (std::memory_order_relaxed) > 0.5f;
-                    filter.setCustomPoint (point, x, g, enabled);
-                }
 
                 if (i == 0 && p.dispFilter != nullptr)
                 {
                     p.dispFilter->cutoff.store ((float) fc, std::memory_order_relaxed);
                     p.dispFilter->reso.store ((float) reso, std::memory_order_relaxed);
+                    p.dispFilter->morph.store ((float) morphVal, std::memory_order_relaxed);
                     p.dispFilter->writes.fetch_add (1, std::memory_order_relaxed);
                 }
 
@@ -545,9 +541,8 @@ struct SamplerParams
     std::atomic<float>* envamt    = nullptr;
     std::atomic<float>* keytrack  = nullptr;
     std::atomic<float>* drive     = nullptr;
-    std::array<std::atomic<float>*, 8> customFreq {};
-    std::array<std::atomic<float>*, 8> customGain {};
-    std::array<std::atomic<float>*, 8> customEnabled {};
+    std::atomic<float>* morph     = nullptr;
+    custom_filter::CustomFilterStore* customStore = nullptr;
 
     std::atomic<float>* attack  = nullptr;
     std::atomic<float>* decay   = nullptr;
@@ -924,19 +919,16 @@ private:
         const double mod = std::pow (2.0, envAmt * 7.0 * (double) fenv);
         const double keyOctaves = (((double) baseNote - 60.0) / 12.0) * keyTrack;
         const double fc = std::clamp (cutBase * mod * std::exp2 (keyOctaves), 20.0, 0.45 * hostSr);
+        filter.setCustomStore (params.customStore);
+        const double morphVal = (params.morph != nullptr) ? (double) params.morph->load (std::memory_order_relaxed) : 0.0;
+        filter.setCustomMorph (morphVal);
         filter.setParams (ftype, fc, reso);
-        for (int point = 0; point < 8; ++point)
-        {
-            const double x = params.customFreq[(size_t) point] ? params.customFreq[(size_t) point]->load (std::memory_order_relaxed) : (double) point / 7.0;
-            const double g = params.customGain[(size_t) point] ? params.customGain[(size_t) point]->load (std::memory_order_relaxed) : 0.0;
-            const bool enabled = params.customEnabled[(size_t) point] && params.customEnabled[(size_t) point]->load (std::memory_order_relaxed) > 0.5f;
-            filter.setCustomPoint (point, x, g, enabled);
-        }
 
         if (publishDisplays && dispFilter != nullptr)
         {
             dispFilter->cutoff.store ((float) fc, std::memory_order_relaxed);
             dispFilter->reso.store ((float) reso, std::memory_order_relaxed);
+            dispFilter->morph.store ((float) morphVal, std::memory_order_relaxed);
             dispFilter->writes.fetch_add (1, std::memory_order_relaxed);
         }
     }
