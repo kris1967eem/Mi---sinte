@@ -46,8 +46,7 @@ public:
                           custom_filter::CustomFilterStore* storePtr = nullptr)
     {
         activeDisplay = &stateRef;
-        if (storePtr != nullptr)
-            customStore = storePtr;
+        if (storePtr != nullptr) customStore = storePtr;
         typeRaw   = apvts.getRawParameterValue (prefix + "ftype");
         cutoffRaw = apvts.getRawParameterValue (prefix + "cutoff");
         resoRaw   = apvts.getRawParameterValue (prefix + "resonance");
@@ -56,10 +55,8 @@ public:
 
         if (cutoffRaw != nullptr)
             smoothLogCutoff = std::log (juce::jlimit (20.0, 20000.0, (double) cutoffRaw->load()));
-        if (resoRaw != nullptr)
-            smoothReso = (double) resoRaw->load();
-        if (morphRaw != nullptr)
-            smoothMorph = (double) morphRaw->load();
+        if (resoRaw != nullptr) smoothReso = (double) resoRaw->load();
+        if (morphRaw != nullptr) smoothMorph = (double) morphRaw->load();
 
         drawnLogCutoff = -1000.0;
         drawnReso = -1.0;
@@ -77,7 +74,6 @@ public:
         drawnStoreVer = 0;
         repaint();
     }
-
     void paint (juce::Graphics& g) override
     {
         const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
@@ -90,8 +86,7 @@ public:
         g.drawRoundedRectangle (bounds, 6.0f, 1.1f);
 
         const auto area = bounds.reduced (10.0f, 12.0f);
-        if (area.getWidth() <= 16.0f || area.getHeight() <= 16.0f)
-            return;
+        if (area.getWidth() <= 16.0f || area.getHeight() <= 16.0f) return;
 
         g.setColour (juce::Colours::white.withAlpha (0.045f));
         for (int i = 1; i < 6; ++i)
@@ -142,7 +137,6 @@ public:
             if (i == 0) p.startNewSubPath (x, y);
             else        p.lineTo (x, y);
         }
-
         drawStyledCurve (g, p, area, minY, accent);
     }
 
@@ -151,32 +145,10 @@ public:
         if (typeRaw == nullptr || (int) typeRaw->load() != CreativeFilter::Custom || customStore == nullptr)
             return;
 
-        if (btnSlotA.expanded (2.0f).contains (e.position))
-        {
-            editSlot = 0;
-            showMorphedPreview = false;
-            repaint();
-            return;
-        }
-        if (btnSlotB.expanded (2.0f).contains (e.position))
-        {
-            editSlot = 1;
-            showMorphedPreview = false;
-            repaint();
-            return;
-        }
-        if (btnReset.expanded (2.0f).contains (e.position))
-        {
-            customStore->resetSlot (editSlot);
-            showMorphedPreview = false;
-            repaint();
-            return;
-        }
-        if (btnTools.expanded (2.0f).contains (e.position) || e.mods.isRightButtonDown())
-        {
-            showToolsMenu();
-            return;
-        }
+        if (btnSlotA.expanded (2.0f).contains (e.position)) { editSlot = 0; showMorphedPreview = false; repaint(); return; }
+        if (btnSlotB.expanded (2.0f).contains (e.position)) { editSlot = 1; showMorphedPreview = false; repaint(); return; }
+        if (btnReset.expanded (2.0f).contains (e.position)) { customStore->resetSlot (editSlot); showMorphedPreview = false; repaint(); return; }
+        if (btnTools.expanded (2.0f).contains (e.position) || e.mods.isRightButtonDown()) { showToolsMenu(); return; }
 
         showMorphedPreview = false;
         isDrawing = true;
@@ -184,18 +156,8 @@ public:
         applyBrushAt (e.position);
     }
 
-    void mouseDrag (const juce::MouseEvent& e) override
-    {
-        if (isDrawing)
-            applyBrushAt (e.position);
-    }
-
-    void mouseUp (const juce::MouseEvent&) override
-    {
-        isDrawing = false;
-        lastDrawIdx = -1;
-    }
-
+    void mouseDrag (const juce::MouseEvent& e) override { if (isDrawing) applyBrushAt (e.position); }
+    void mouseUp (const juce::MouseEvent&) override { isDrawing = false; lastDrawIdx = -1; }
 private:
     void drawStyledCurve (juce::Graphics& g, const juce::Path& curve, juce::Rectangle<float> area,
                           float peakY, juce::Colour col) const
@@ -233,45 +195,58 @@ private:
         const double fcShift = std::log (fc / 20000.0) / 6.907755278982137;
         const double resoBoost = 1.0 + 0.45 * reso;
 
-        juce::Path activeEditPath, liveResultPath;
+        juce::Path mainPath, otherSlotPath;
         float minY = area.getBottom();
         const auto& activeTbl = (editSlot == 0) ? tA : tB;
+        const auto& otherTbl  = (editSlot == 0) ? tB : tA;
 
         for (int i = 0; i <= steps; ++i)
         {
             const double xNorm = (double) i / (double) steps;
             const float x = area.getX() + area.getWidth() * (float) xNorm;
 
-            const double editIdxF = xNorm * (double) (custom_filter::kTableSize - 1);
-            const int e0 = juce::jlimit (0, custom_filter::kTableSize - 1, (int) editIdxF);
-            const int e1 = std::min (e0 + 1, custom_filter::kTableSize - 1);
-            const double eFr = editIdxF - (double) e0;
-            const double editDb = (double) activeTbl[(size_t) e0] + ((double) activeTbl[(size_t) e1] - (double) activeTbl[(size_t) e0]) * eFr;
-            const float ey = dbToY (editDb);
-            if (i == 0) activeEditPath.startNewSubPath (x, ey);
-            else        activeEditPath.lineTo (x, ey);
+            // Curva secundaria (el otro slot fijo como referencia visual)
+            const double oIdxF = xNorm * (double) (custom_filter::kTableSize - 1);
+            const int o0 = juce::jlimit (0, custom_filter::kTableSize - 1, (int) oIdxF);
+            const int o1 = std::min (o0 + 1, custom_filter::kTableSize - 1);
+            const double oFr = oIdxF - (double) o0;
+            const double otherDb = (double) otherTbl[(size_t) o0] + ((double) otherTbl[(size_t) o1] - (double) otherTbl[(size_t) o0]) * oFr;
+            const float oy = dbToY (otherDb);
+            if (i == 0) otherSlotPath.startNewSubPath (x, oy);
+            else        otherSlotPath.lineTo (x, oy);
 
-            const double shiftedX = std::clamp (xNorm - fcShift, 0.0, 1.0);
+            // Curva principal: siempre responde a Cutoff + Reso (y a Morph cuando se mueve Morph)
+            const double shiftedX = std::clamp (xNorm - fcShift * 0.65, 0.0, 1.0);
             const double idxF = shiftedX * (double) (custom_filter::kTableSize - 1);
             const int i0 = juce::jlimit (0, custom_filter::kTableSize - 1, (int) idxF);
             const int i1 = std::min (i0 + 1, custom_filter::kTableSize - 1);
             const double fr = idxF - (double) i0;
-            const double vA = (double) tA[(size_t) i0] + ((double) tA[(size_t) i1] - (double) tA[(size_t) i0]) * fr;
-            const double vB = (double) tB[(size_t) i0] + ((double) tB[(size_t) i1] - (double) tB[(size_t) i0]) * fr;
-            double db = (vA + (vB - vA) * morph) * resoBoost;
+
+            double db = 0.0;
+            if (showMorphedPreview)
+            {
+                const double vA = (double) tA[(size_t) i0] + ((double) tA[(size_t) i1] - (double) tA[(size_t) i0]) * fr;
+                const double vB = (double) tB[(size_t) i0] + ((double) tB[(size_t) i1] - (double) tB[(size_t) i0]) * fr;
+                db = (vA + (vB - vA) * morph) * resoBoost;
+            }
+            else
+            {
+                const double vAct = (double) activeTbl[(size_t) i0] + ((double) activeTbl[(size_t) i1] - (double) activeTbl[(size_t) i0]) * fr;
+                db = vAct * resoBoost;
+            }
 
             const double ratio = (20.0 * std::pow (1000.0, xNorm)) / fc;
-            db -= 6.0 * std::log10 (1.0 + ratio * ratio * ratio * ratio);
+            db -= 3.5 * std::log10 (1.0 + ratio * ratio);
 
             const float y = dbToY (db);
-            minY = std::min (minY, showMorphedPreview ? y : ey);
-            if (i == 0) liveResultPath.startNewSubPath (x, y);
-            else        liveResultPath.lineTo (x, y);
+            minY = std::min (minY, y);
+            if (i == 0) mainPath.startNewSubPath (x, y);
+            else        mainPath.lineTo (x, y);
         }
 
-        g.setColour (juce::Colours::white.withAlpha (0.20f));
-        g.strokePath (showMorphedPreview ? activeEditPath : liveResultPath, juce::PathStrokeType (1.0f));
-        drawStyledCurve (g, showMorphedPreview ? liveResultPath : activeEditPath, area, minY, accent);
+        g.setColour (juce::Colours::white.withAlpha (0.14f));
+        g.strokePath (otherSlotPath, juce::PathStrokeType (1.0f));
+        drawStyledCurve (g, mainPath, area, minY, accent);
 
         const float topY = area.getY() - 7.0f;
         btnSlotA = { area.getX(), topY, 20.0f, 14.0f };
@@ -415,8 +390,7 @@ private:
 
     static double responseDb (int type, double f, double fc, double reso, double fs)
     {
-        const double qMain = 0.7071067811865476
-                           * std::pow (12.0 / 0.7071067811865476, std::pow (reso, 1.12));
+        const double qMain = 0.7071067811865476 * std::pow (12.0 / 0.7071067811865476, std::pow (reso, 1.12));
         const double k = 1.0 / qMain;
         const double pi = juce::MathConstants<double>::pi;
 
@@ -424,26 +398,14 @@ private:
         {
             case CreativeFilter::LP12: case CreativeFilter::HP12: case CreativeFilter::BP12:
                 return 20.0 * std::log10 (juce::jmax (std::abs (svfH (type, f, fc, k, fs)), 1.0e-6));
-
             case CreativeFilter::Notch:
-            {
-                const auto notch = svfH (3, f, fc, k, fs);
-                const auto peak = svfH (2, f, fc, k, fs) * (10.0 * std::pow (reso, 1.25));
-                return 20.0 * std::log10 (juce::jmax (std::abs (notch + peak), 1.0e-6));
-            }
-
+                return 20.0 * std::log10 (juce::jmax (std::abs (svfH (3, f, fc, k, fs) + svfH (2, f, fc, k, fs) * (10.0 * std::pow (reso, 1.25))), 1.0e-6));
             case CreativeFilter::LP24:
                 return 20.0 * std::log10 (juce::jmax (std::abs (svfH (0, f, fc, k, fs) * svfH (0, f, fc, std::max (0.6, std::sqrt (k)), fs)), 1.0e-6));
-
             case CreativeFilter::HP24:
                 return 20.0 * std::log10 (juce::jmax (std::abs (svfH (1, f, fc, k, fs) * svfH (1, f, fc, std::max (0.6, std::sqrt (k)), fs)), 1.0e-6));
-
             case CreativeFilter::Acid:
-            {
-                const double kAcid = 1.0 / (0.6 + reso * 14.0);
-                return 20.0 * std::log10 (juce::jmax (std::abs (svfH (0, f, fc, 1.2, fs) * svfH (0, f, fc, kAcid, fs)) * (1.0 + 0.5 * reso), 1.0e-6));
-            }
-
+                return 20.0 * std::log10 (juce::jmax (std::abs (svfH (0, f, fc, 1.2, fs) * svfH (0, f, fc, 1.0 / (0.6 + reso * 14.0), fs)) * (1.0 + 0.5 * reso), 1.0e-6));
             case CreativeFilter::CombPlus: case CreativeFilter::CombMinus:
             {
                 const double D = std::clamp (fs / std::max (fc, 20.0), 2.0, 4090.0);
@@ -453,30 +415,18 @@ private:
                 const std::complex<double> zD (std::cos (-w * D), std::sin (-w * D));
                 return 20.0 * std::log10 (juce::jmax (std::abs (0.5 * (1.0 + polarity * zD) / (1.0 - fb * zD)), 1.0e-6));
             }
-
             case CreativeFilter::Formant:
             {
-                static constexpr double formants[5][5] = {
-                    { 800.0, 1200.0, 2500.0, 3500.0, 4500.0 },
-                    { 400.0, 2000.0, 2600.0, 3500.0, 4500.0 },
-                    { 300.0, 2300.0, 3000.0, 3800.0, 4600.0 },
-                    { 500.0,  900.0, 2500.0, 3500.0, 4500.0 },
-                    { 350.0,  800.0, 2200.0, 3300.0, 4300.0 }
-                };
+                static constexpr double formants[5][5] = { { 800, 1200, 2500, 3500, 4500 }, { 400, 2000, 2600, 3500, 4500 }, { 300, 2300, 3000, 3800, 4600 }, { 500, 900, 2500, 3500, 4500 }, { 350, 800, 2200, 3300, 4300 } };
                 static constexpr double gains[5] = { 1.00, 0.86, 0.66, 0.43, 0.28 };
-                const double position = std::clamp (std::log (fc / 20.0) / 6.907755278982137, 0.0, 1.0) * 4.0;
-                const int vowel = std::min (3, (int) position);
-                const double morph = position - (double) vowel;
+                const double pos = std::clamp (std::log (fc / 20.0) / 6.907755278982137, 0.0, 1.0) * 4.0;
+                const int v = std::min (3, (int) pos);
+                const double m = pos - (double) v;
                 const double q = 2.4 + reso * 3.6;
                 std::complex<double> H (0.12, 0.0);
-                for (int band = 0; band < 5; ++band)
-                {
-                    const double fBand = formants[vowel][band] + (formants[vowel + 1][band] - formants[vowel][band]) * morph;
-                    H += 0.88 * (gains[band] / 3.23) * svfH (2, f, fBand, 1.0 / q, fs);
-                }
+                for (int b = 0; b < 5; ++b) H += 0.88 * (gains[b] / 3.23) * svfH (2, f, formants[v][b] + (formants[v + 1][b] - formants[v][b]) * m, 1.0 / q, fs);
                 return 20.0 * std::log10 (juce::jmax (std::abs (H), 1.0e-6));
             }
-
             case CreativeFilter::Phaser:
             {
                 const double g = std::tan (pi * juce::jmin (fc, 0.45 * fs) / fs);
@@ -486,7 +436,6 @@ private:
                 const double fb = 0.965 * std::pow (reso, 1.45);
                 return 20.0 * std::log10 (juce::jmax (std::abs (0.55 * (1.0 + ap6) / (1.0 + fb * ap6)), 1.0e-6));
             }
-
             case CreativeFilter::Flanger:
             {
                 const double norm = std::clamp (std::log (fc / 20.0) / 6.907755278982137, 0.0, 1.0);
@@ -496,7 +445,6 @@ private:
                 const std::complex<double> zD (std::cos (-w * D), std::sin (-w * D));
                 return 20.0 * std::log10 (juce::jmax (std::abs (0.5 * (1.0 + zD) / (1.0 - fb * zD)), 1.0e-6));
             }
-
             case CreativeFilter::DjFilter:
             {
                 const double norm = std::clamp (std::log (fc / 20.0) / 6.907755278982137, 0.0, 1.0);
@@ -504,19 +452,15 @@ private:
                 if (norm > 0.52) return 20.0 * std::log10 (juce::jmax (std::abs (svfH (1, f, 20.0 * std::pow (1000.0, (norm - 0.52) / 0.48), k, fs)), 1.0e-6));
                 return 0.0;
             }
-
             case CreativeFilter::LoFiSH:
                 return 20.0 * std::log10 (juce::jmax (std::abs (svfH (0, f, std::min (fc, 0.45 * std::min (fc * 2.4, fs)), k, fs)), 1.0e-6));
-
-            default:
-                return 0.0;
+            default: return 0.0;
         }
     }
+
     void timerCallback() override
     {
-        if (typeRaw == nullptr || cutoffRaw == nullptr || resoRaw == nullptr || activeDisplay == nullptr)
-            return;
-
+        if (typeRaw == nullptr || cutoffRaw == nullptr || resoRaw == nullptr || activeDisplay == nullptr) return;
         const int w = activeDisplay->writes.load (std::memory_order_relaxed);
         if (w != lastWrites) { lastWrites = w; idleTicks = 0; }
         else if (idleTicks < 1000) { ++idleTicks; }
@@ -533,20 +477,13 @@ private:
 
         const int type = (int) typeRaw->load();
         const uint32_t ver = (customStore != nullptr) ? customStore->getVersion() : 0;
+        if (std::abs (smoothMorph - drawnMorph) > 0.004) showMorphedPreview = true;
 
-        if (std::abs (smoothMorph - drawnMorph) > 0.004)
-            showMorphedPreview = true;
-
-        if (std::abs (smoothLogCutoff - drawnLogCutoff) > 0.002
-            || std::abs (smoothReso - drawnReso) > 0.002
-            || std::abs (smoothMorph - drawnMorph) > 0.002
-            || type != drawnType || ver != drawnStoreVer)
+        if (std::abs (smoothLogCutoff - drawnLogCutoff) > 0.002 || std::abs (smoothReso - drawnReso) > 0.002
+            || std::abs (smoothMorph - drawnMorph) > 0.002 || type != drawnType || ver != drawnStoreVer)
         {
-            drawnLogCutoff = smoothLogCutoff;
-            drawnReso = smoothReso;
-            drawnMorph = smoothMorph;
-            drawnType = type;
-            drawnStoreVer = ver;
+            drawnLogCutoff = smoothLogCutoff; drawnReso = smoothReso; drawnMorph = smoothMorph;
+            drawnType = type; drawnStoreVer = ver;
             repaint();
         }
     }
@@ -557,20 +494,16 @@ private:
     custom_filter::CustomFilterStore* customStore = nullptr;
     juce::Colour accent { 0xff36d8e6 };
     juce::String activePrefix;
-
     std::atomic<float>* typeRaw = nullptr;
     std::atomic<float>* cutoffRaw = nullptr;
     std::atomic<float>* resoRaw = nullptr;
     std::atomic<float>* morphRaw = nullptr;
-
     int editSlot = 0;
-    bool showMorphedPreview = false;
-    bool isDrawing = false;
+    bool showMorphedPreview = false, isDrawing = false;
     int lastDrawIdx = -1;
     float lastDrawDb = 0.0f;
     juce::Rectangle<float> btnSlotA, btnSlotB, btnReset, btnTools;
     std::unique_ptr<juce::FileChooser> chooser;
-
     double smoothLogCutoff = 0.0, smoothReso = 0.0, smoothMorph = 0.0;
     double drawnLogCutoff = -1000.0, drawnReso = -1.0, drawnMorph = -1.0;
     int drawnType = -1;
