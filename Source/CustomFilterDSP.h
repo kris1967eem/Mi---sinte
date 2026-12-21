@@ -49,6 +49,7 @@ namespace custom_filter
             const juce::SpinLock::ScopedLockType sl (lock);
             dst = tables[(size_t) std::clamp (slot, 0, 1)];
         }
+
         void applyTool (int slot, int toolId)
         {
             const int s = std::clamp (slot, 0, 1);
@@ -115,6 +116,7 @@ namespace custom_filter
             }
             version.fetch_add (1, std::memory_order_release);
         }
+
         bool loadWavCycle (int slot, const juce::File& file)
         {
             juce::AudioFormatManager fm;
@@ -202,12 +204,14 @@ namespace custom_filter
         std::array<std::array<float, kTableSize>, 2> tables {};
         std::atomic<uint32_t> version { 1 };
     };
+
     class CustomFilterDSP
     {
     public:
         void prepare (double sr) noexcept
         {
             sampleRate = (sr > 1000.0 ? sr : 44100.0);
+            coeffSmooth = 1.0 - std::exp (-1.0 / (0.0025 * sampleRate));
             reset();
             dirty = true;
         }
@@ -217,17 +221,13 @@ namespace custom_filter
             for (auto& s : states) s = {};
             lpState = {};
             fbL = fbR = 0.0;
+            needsSnap = true;
             dirty = true;
         }
 
         void setStore (const CustomFilterStore* s) noexcept
         {
-            if (store != s)
-            {
-                store = s;
-                cachedVersion = 0;
-                dirty = true;
-            }
+            if (store != s) { store = s; cachedVersion = 0; dirty = true; }
         }
 
         void setControls (double cutoffHz, double resonance01, double morph01) noexcept
@@ -266,7 +266,6 @@ namespace custom_filter
             constexpr double kTwoPi = 6.28318530718;
             const double cutoffRatio = cutoffHzCurrent / 20000.0;
             const double qBand = 2.2 + 6.5 * resonanceCurrent;
-            activeBands = 0;
 
             for (int b = 0; b < kNumBands; ++b)
             {
@@ -280,9 +279,6 @@ namespace custom_filter
                 const double gB = (double) tableB[(size_t) i0] + ((double) tableB[(size_t) i1] - (double) tableB[(size_t) i0]) * fr;
                 const double gainDb = gA + (gB - gA) * morphCurrent;
 
-                if (std::abs (gainDb) < 0.15)
-                    continue;
-
                 const double fBase = 20.0 * std::pow (1000.0, normX);
                 const double f = std::clamp (fBase * cutoffRatio, 20.0, 0.45 * sampleRate);
                 const double A = std::pow (10.0, gainDb / 40.0);
@@ -291,7 +287,7 @@ namespace custom_filter
                 const double alpha = sn / (2.0 * qBand);
                 const double a0 = 1.0 + alpha / A;
 
-                auto& c = coeffs[(size_t) activeBands++];
+                auto& c = targetCoeffs[(size_t) b];
                 c.b0 = (1.0 + alpha * A) / a0;
                 c.b1 = (-2.0 * cs) / a0;
                 c.b2 = (1.0 - alpha * A) / a0;
@@ -304,24 +300,38 @@ namespace custom_filter
             const double qLp = 0.70710678 * std::pow (9.0, std::pow (resonanceCurrent, 1.15));
             const double alpha = sn / (2.0 * qLp);
             const double a0 = 1.0 + alpha;
-            lpCoeffs.b0 = ((1.0 - cs) * 0.5) / a0;
-            lpCoeffs.b1 = (1.0 - cs) / a0;
-            lpCoeffs.b2 = lpCoeffs.b0;
-            lpCoeffs.a1 = (-2.0 * cs) / a0;
-            lpCoeffs.a2 = (1.0 - alpha) / a0;
+            targetLpCoeffs.b0 = ((1.0 - cs) * 0.5) / a0;
+            targetLpCoeffs.b1 = (1.0 - cs) / a0;
+            targetLpCoeffs.b2 = targetLpCoeffs.b0;
+            targetLpCoeffs.a1 = (-2.0 * cs) / a0;
+            targetLpCoeffs.a2 = (1.0 - alpha) / a0;
+
+            if (needsSnap)
+            {
+                currentCoeffs = targetCoeffs;
+                currentLpCoeffs = targetLpCoeffs;
+                needsSnap = false;
+            }
             dirty = false;
         }
 
         inline void process (double inL, double inR, float& outL, float& outR) noexcept
         {
             update();
-            const double fbAmt = 0.18 * resonanceCurrent * resonanceCurrent;
+            const double fbAmt = 0.16 * resonanceCurrent * resonanceCurrent;
             double l = inL - fbAmt * std::tanh (fbL);
             double r = inR - fbAmt * std::tanh (fbR);
 
-            for (int b = 0; b < activeBands; ++b)
+            for (int b = 0; b < kNumBands; ++b)
             {
-                const auto& c = coeffs[(size_t) b];
+                auto& c = currentCoeffs[(size_t) b];
+                const auto& t = targetCoeffs[(size_t) b];
+                c.b0 += (t.b0 - c.b0) * coeffSmooth;
+                c.b1 += (t.b1 - c.b1) * coeffSmooth;
+                c.b2 += (t.b2 - c.b2) * coeffSmooth;
+                c.a1 += (t.a1 - c.a1) * coeffSmooth;
+                c.a2 += (t.a2 - c.a2) * coeffSmooth;
+
                 auto& s = states[(size_t) b];
                 const double yl = c.b0 * l + s.z1L;
                 s.z1L = c.b1 * l - c.a1 * yl + s.z2L;
@@ -332,12 +342,19 @@ namespace custom_filter
                 l = yl; r = yr;
             }
 
-            const double yl = lpCoeffs.b0 * l + lpState.z1L;
-            lpState.z1L = lpCoeffs.b1 * l - lpCoeffs.a1 * yl + lpState.z2L;
-            lpState.z2L = lpCoeffs.b2 * l - lpCoeffs.a2 * yl;
-            const double yr = lpCoeffs.b0 * r + lpState.z1R;
-            lpState.z1R = lpCoeffs.b1 * r - lpCoeffs.a1 * yr + lpState.z2R;
-            lpState.z2R = lpCoeffs.b2 * r - lpCoeffs.a2 * yr;
+            auto& lp = currentLpCoeffs;
+            lp.b0 += (targetLpCoeffs.b0 - lp.b0) * coeffSmooth;
+            lp.b1 += (targetLpCoeffs.b1 - lp.b1) * coeffSmooth;
+            lp.b2 += (targetLpCoeffs.b2 - lp.b2) * coeffSmooth;
+            lp.a1 += (targetLpCoeffs.a1 - lp.a1) * coeffSmooth;
+            lp.a2 += (targetLpCoeffs.a2 - lp.a2) * coeffSmooth;
+
+            const double yl = lp.b0 * l + lpState.z1L;
+            lpState.z1L = lp.b1 * l - lp.a1 * yl + lpState.z2L;
+            lpState.z2L = lp.b2 * l - lp.a2 * yl;
+            const double yr = lp.b0 * r + lpState.z1R;
+            lpState.z1R = lp.b1 * r - lp.a1 * yr + lpState.z2R;
+            lpState.z2R = lp.b2 * r - lp.a2 * yr;
 
             fbL = yl;
             fbR = yr;
@@ -356,13 +373,14 @@ namespace custom_filter
 
         double sampleRate = 44100.0;
         double cutoffHzCurrent = 20000.0, resonanceCurrent = 0.1, morphCurrent = 0.0;
-        double fbL = 0.0, fbR = 0.0;
-        int activeBands = 0;
-        bool dirty = true;
+        double coeffSmooth = 0.01, fbL = 0.0, fbR = 0.0;
+        bool dirty = true, needsSnap = true;
 
-        std::array<Coeff, kNumBands> coeffs {};
+        std::array<Coeff, kNumBands> coeffs_unused {};
+        std::array<Coeff, kNumBands> targetCoeffs {};
+        std::array<Coeff, kNumBands> currentCoeffs {};
         std::array<State, kNumBands> states {};
-        Coeff lpCoeffs {};
+        Coeff targetLpCoeffs {}, currentLpCoeffs {};
         State lpState {};
     };
 }
