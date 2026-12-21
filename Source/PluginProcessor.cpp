@@ -49,6 +49,8 @@ MiSinteProcessor::MiSinteProcessor()
             u.envAmount  = apvts.getRawParameterValue (p + "envamt");
             u.keyTrack   = apvts.getRawParameterValue (p + "keytrack");
             u.filterDrive= apvts.getRawParameterValue (p + "drive");
+            u.filterMorph= apvts.getRawParameterValue (p + "cf_morph");
+            u.customFilterStore = &unitCustomFilters[(size_t) layer][(size_t) osc];
 
             u.attack   = apvts.getRawParameterValue (p + "attack");
             u.decay    = apvts.getRawParameterValue (p + "decay");
@@ -124,6 +126,8 @@ MiSinteProcessor::MiSinteProcessor()
     noiseParams.envamt     = apvts.getRawParameterValue ("noise_envamt");
     noiseParams.keytrack   = apvts.getRawParameterValue ("noise_keytrack");
     noiseParams.drive      = apvts.getRawParameterValue ("noise_drive");
+    noiseParams.morph      = apvts.getRawParameterValue ("noise_cf_morph");
+    noiseParams.customStore= &noiseCustomFilter;
     noiseParams.attack     = apvts.getRawParameterValue ("noise_attack");
     noiseParams.decay      = apvts.getRawParameterValue ("noise_decay");
     noiseParams.sustain    = apvts.getRawParameterValue ("noise_sustain");
@@ -156,6 +160,8 @@ MiSinteProcessor::MiSinteProcessor()
     vp.sampler.envamt         = apvts.getRawParameterValue ("smp_envamt");
     vp.sampler.keytrack       = apvts.getRawParameterValue ("smp_keytrack");
     vp.sampler.drive          = apvts.getRawParameterValue ("smp_drive");
+    vp.sampler.morph          = apvts.getRawParameterValue ("smp_cf_morph");
+    vp.sampler.customStore    = &samplerCustomFilter;
     vp.sampler.attack         = apvts.getRawParameterValue ("smp_attack");
     vp.sampler.decay          = apvts.getRawParameterValue ("smp_decay");
     vp.sampler.sustain        = apvts.getRawParameterValue ("smp_sustain");
@@ -426,6 +432,13 @@ void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData) {
         state.setProperty ("kloudsState" + juce::String (layer), kloudsStores[(size_t) layer].serialiseState(), nullptr);
     }
 
+    for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+        for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
+            state.setProperty ("cfUnit_" + juce::String (layer) + "_" + juce::String (osc),
+                               unitCustomFilters[(size_t) layer][(size_t) osc].serialiseBothSlots(), nullptr);
+    state.setProperty ("cfNoise", noiseCustomFilter.serialiseBothSlots(), nullptr);
+    state.setProperty ("cfSampler", samplerCustomFilter.serialiseBothSlots(), nullptr);
+
     std::unique_ptr<juce::XmlElement> xml (state.createXml());
     copyXmlToBinary (*xml, destData);
 }
@@ -536,6 +549,18 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
             if (kldState.isNotEmpty())
                 kloudsStores[(size_t) layer].deserialiseState (kldState);
         }
+
+        for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+            for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
+            {
+                const auto b64 = restored.getProperty ("cfUnit_" + juce::String (layer) + "_" + juce::String (osc)).toString();
+                if (b64.isNotEmpty()) unitCustomFilters[(size_t) layer][(size_t) osc].deserialiseBothSlots (b64);
+                else                  unitCustomFilters[(size_t) layer][(size_t) osc].resetToDefault();
+            }
+        const auto cfN = restored.getProperty ("cfNoise").toString();
+        if (cfN.isNotEmpty()) noiseCustomFilter.deserialiseBothSlots (cfN); else noiseCustomFilter.resetToDefault();
+        const auto cfS = restored.getProperty ("cfSampler").toString();
+        if (cfS.isNotEmpty()) samplerCustomFilter.deserialiseBothSlots (cfS); else samplerCustomFilter.resetToDefault();
     }
 }
 void MiSinteProcessor::initPatch()
@@ -551,7 +576,11 @@ void MiSinteProcessor::initPatch()
     {
         frakmentsStores[(size_t) layer].resetToDefault();
         kloudsStores[(size_t) layer].resetToDefault();
+        for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
+            unitCustomFilters[(size_t) layer][(size_t) osc].resetToDefault();
     }
+    noiseCustomFilter.resetToDefault();
+    samplerCustomFilter.resetToDefault();
 
     const juce::ScopedLock sl (getCallbackLock());
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
