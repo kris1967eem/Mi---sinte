@@ -40,13 +40,13 @@ public:
         pwRaw         = apvts.getRawParameterValue (p + "pw");
         syncRaw       = apvts.getRawParameterValue (p + "oscsync");
         freqRaw       = apvts.getRawParameterValue (p + "syncfreq");
+        tiltRaw       = apvts.getRawParameterValue (p + "uharm");
 
         wtPosRaw      = apvts.getRawParameterValue (p + "wtPos");
         wtInterpRaw   = apvts.getRawParameterValue (p + "wtInterp");
         wtMorphRaw    = apvts.getRawParameterValue (p + "wtMorphMode");
         wtWarpModeRaw = apvts.getRawParameterValue (p + "wtWarpMode");
         wtWarpAmtRaw  = apvts.getRawParameterValue (p + "wtWarpAmt");
-
         lastOsc = -1;
         setMouseCursor ((activeOsc == diffrakt::OscVA || activeOsc == diffrakt::OscWT)
                             ? juce::MouseCursor::PointingHandCursor
@@ -78,12 +78,30 @@ public:
     void paint (juce::Graphics& g) override
     {
         const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
+        const auto accent = diffrakt::oscAccent (activeOsc);
 
-        g.setColour (juce::Colour (0xff0f1119));
+        juce::ColourGradient bg (juce::Colour (0xff191b1f), bounds.getX(), bounds.getY(),
+                                 juce::Colour (0xff121417), bounds.getX(), bounds.getBottom(), false);
+        g.setGradientFill (bg);
         g.fillRoundedRectangle (bounds, 6.0f);
-        g.setColour (dragHover ? juce::Colour (0xff3fd0d4) : juce::Colour (0xff2e3447));
-        g.drawRoundedRectangle (bounds, 6.0f, dragHover ? 2.2f : 1.2f);
+        g.setColour (dragHover ? accent : juce::Colour (0xff2c313c));
+        g.drawRoundedRectangle (bounds, 6.0f, dragHover ? 2.2f : 1.1f);
 
+        const auto gridArea = bounds.reduced (10.0f, 12.0f);
+        if (gridArea.getWidth() > 16.0f && gridArea.getHeight() > 16.0f)
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.045f));
+            for (int i = 1; i < 6; ++i)
+            {
+                const float gx = gridArea.getX() + gridArea.getWidth() * ((float) i / 6.0f);
+                g.drawVerticalLine (juce::roundToInt (gx), gridArea.getY(), gridArea.getBottom());
+            }
+            for (int i = 1; i < 4; ++i)
+            {
+                const float gy = gridArea.getY() + gridArea.getHeight() * ((float) i / 4.0f);
+                g.drawHorizontalLine (juce::roundToInt (gy), gridArea.getX(), gridArea.getRight());
+            }
+        }
         const auto wt = getWavetable ? getWavetable (activeLayer) : nullptr;
         const bool isWt = (activeOsc == diffrakt::OscWT) && (wt != nullptr);
         const bool oscEnabled = (onRaw != nullptr) && (onRaw->load (std::memory_order_relaxed) > 0.5f);
@@ -106,30 +124,30 @@ public:
             {
                 g.setColour (juce::Colour (0xff0f1119).withAlpha (0.82f));
                 g.fillRoundedRectangle (bounds.reduced (2.0f), 5.0f);
-                g.setColour (juce::Colour (0xff3fd0d4));
+                g.setColour (accent);
                 g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
                 g.drawText ("DROP WAVETABLE", bounds.toNearestInt(), juce::Justification::centred);
             }
             return;
         }
 
-        const auto area = bounds.reduced (4.0f, 14.0f);
+        const auto area = bounds.reduced (10.0f, 14.0f);
         const float cy = area.getCentreY();
-        const float amp = area.getHeight() * 0.48f;
+        const float amp = area.getHeight() * 0.46f;
 
-        g.setColour (juce::Colours::white.withAlpha (0.07f));
-        g.drawHorizontalLine ((int) cy, area.getX(), area.getRight());
+        g.setColour (juce::Colours::white.withAlpha (0.09f));
+        g.drawHorizontalLine (juce::roundToInt (cy), area.getX(), area.getRight());
 
         if (activeOsc != diffrakt::OscVA && activeOsc != diffrakt::OscWT)
         {
-            g.setColour (diffrakt::oscAccent (activeOsc).withAlpha (0.65f));
+            g.setColour (accent.withAlpha (0.65f));
             g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
-            g.drawText ("FASE 2: MOTOR EN DESARROLLO", bounds.toNearestInt(), juce::Justification::centred);
+            g.drawText ("ACTIVE ENGINE", bounds.toNearestInt(), juce::Justification::centred);
             return;
         }
 
         juce::Path p;
-        const int steps = juce::jmax (8, (int) area.getWidth());
+        const int steps = juce::jmax (16, (int) area.getWidth());
 
         if (isWt)
         {
@@ -143,7 +161,7 @@ public:
             const bool spectral = (wtMorphRaw != nullptr) && (wtMorphRaw->load() > 0.5f);
             const int wMode = (wtWarpModeRaw != nullptr) ? juce::roundToInt (wtWarpModeRaw->load()) : 0;
 
-            drawWavetable3D (g, area, *wt, pos01, interp, spectral, wMode, wAmt, oscEnabled);
+            drawWavetable3D (g, area, *wt, pos01, interp, spectral, wMode, wAmt, oscEnabled, accent);
         }
         else if (waveRaw != nullptr && pwRaw != nullptr && syncRaw != nullptr && freqRaw != nullptr)
         {
@@ -151,6 +169,7 @@ public:
             const float pw = pwRaw->load();
             const bool sync = syncRaw->load() > 0.5f;
             const float ratio = std::exp2 (freqRaw->load() / 12.0f);
+            float minY = cy, maxY = cy;
 
             for (int i = 0; i <= steps; ++i)
             {
@@ -164,23 +183,38 @@ public:
 
                 const float x = area.getX() + area.getWidth() * ((float) i / (float) steps);
                 const float y = cy - shape (type, ph, pw) * amp;
+                minY = std::min (minY, y);
+                maxY = std::max (maxY, y);
 
                 if (i == 0) p.startNewSubPath (x, y);
                 else        p.lineTo (x, y);
             }
 
-            p.lineTo (area.getRight(), cy - shape (type, 0.0f, pw) * amp);
-        }
+            const float endY = cy - shape (type, 0.0f, pw) * amp;
+            p.lineTo (area.getRight(), endY);
 
-        if (! isWt)
-        {
-            const juce::PathStrokeType glow (4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
-            const juce::PathStrokeType line (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
-            const float dim = oscEnabled ? 1.0f : 0.25f;
-            g.setColour (juce::Colours::white.withAlpha (0.18f * dim));
-            g.strokePath (p, glow);
-            g.setColour (juce::Colours::white.withAlpha (0.95f * dim));
-            g.strokePath (p, line);
+            const float dim = oscEnabled ? 1.0f : 0.28f;
+            juce::Path fill (p);
+            fill.lineTo (area.getRight(), cy);
+            fill.lineTo (area.getX(), cy);
+            fill.closeSubPath();
+
+            juce::ColourGradient gradUp (accent.withAlpha (0.34f * dim), 0.0f, minY,
+                                         accent.withAlpha (0.00f), 0.0f, cy, false);
+            g.setGradientFill (gradUp);
+            g.fillPath (fill);
+
+            juce::ColourGradient gradDown (accent.withAlpha (0.34f * dim), 0.0f, maxY,
+                                           accent.withAlpha (0.00f), 0.0f, cy, false);
+            g.setGradientFill (gradDown);
+            g.fillPath (fill);
+
+            g.setColour (accent.withAlpha (0.16f * dim));
+            g.strokePath (p, juce::PathStrokeType (6.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.setColour (accent.withAlpha (0.32f * dim));
+            g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.setColour (accent.brighter (0.35f).withAlpha (0.98f * dim));
+            g.strokePath (p, juce::PathStrokeType (1.65f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
 
         if (! oscEnabled)
@@ -194,12 +228,11 @@ public:
         {
             g.setColour (juce::Colour (0xff0f1119).withAlpha (0.82f));
             g.fillRoundedRectangle (bounds.reduced (2.0f), 5.0f);
-            g.setColour (juce::Colour (0xff3fd0d4));
+            g.setColour (accent);
             g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
             g.drawText ("DROP WAVETABLE", bounds.toNearestInt(), juce::Justification::centred);
         }
     }
-
     void mouseDown (const juce::MouseEvent&) override
     {
         if (activeOsc == diffrakt::OscVA)
@@ -237,8 +270,6 @@ private:
         });
     }
 
-    // Serum-inspired wavetable stack. This is a display-only projection:
-    // it reads the existing 256 frames and never touches the audio engine.
     static void drawWavetable3D (juce::Graphics& g,
                                  juce::Rectangle<float> area,
                                  const wavetable::WavetableData& wt,
@@ -247,12 +278,12 @@ private:
                                  bool spectral,
                                  int warpMode,
                                  float warpAmount,
-                                 bool enabled)
+                                 bool enabled,
+                                 juce::Colour accent)
     {
-        constexpr int kRows = 88;       // Dense enough to read as a continuous wavetable surface.
-        constexpr int kColumns = 112;   // Horizontal detail per frame.
+        constexpr int kRows = 88;
+        constexpr int kColumns = 112;
         constexpr int N = wavetable::WavetableData::kSamples;
-
         const float dim = enabled ? 1.0f : 0.30f;
         const float pos = std::clamp (position, 0.0f, 1.0f);
 
@@ -306,7 +337,6 @@ private:
                 static_cast<double> (kk) * (wavetable::WavetableData::kFrames - 1) / static_cast<double> (effSteps - 1))),
                 0, wavetable::WavetableData::kFrames - 1);
         };
-
         const int fm1 = keyToFrame (k0 - 1);
         const int f0  = keyToFrame (k0);
         const int f1  = keyToFrame (k1);
@@ -332,32 +362,15 @@ private:
                                        || warpMode == wavetable::WTOscillator::WarpNoise)
                                       && warpAmount > 0.001f;
 
-        // Panoramic centered perspective stack with DIFFRAKT cyan palette.
         const float depthY = area.getHeight() * 0.46f;
         const float waveHeight = area.getHeight() * 0.275f;
         const float frontBase = area.getY() + area.getHeight() * 0.70f;
         const float fullWidth = juce::jmax (1.0f, area.getWidth() - 4.0f);
 
-        // Subtle horizontal guides share the same centered perspective as the waves.
-        g.setColour (juce::Colour (0xff718091).withAlpha (0.12f));
-        for (int line = 0; line < 5; ++line)
-        {
-            const float t = (float) line / 4.0f;
-            const float scale = 1.0f - t * 0.27f;
-            const float guideWidth = fullWidth * scale;
-            const float guideX = area.getCentreX() - guideWidth * 0.5f;
-            const float guideY = frontBase - t * depthY;
-            juce::Path guide;
-            guide.startNewSubPath (guideX, guideY);
-            guide.lineTo (guideX + guideWidth, guideY);
-            g.strokePath (guide, juce::PathStrokeType (0.55f));
-        }
-
         constexpr int kPreviewInputSize = 256;
         std::array<float, kColumns + 1> previewOut {};
         std::array<float, kPreviewInputSize> previewInput {};
 
-        // Draw farthest frames first so nearer frames naturally sit in front.
         const int selectedRow = juce::jlimit (0, kRows - 1,
                                               (int) std::round (snappedPos * (float) (kRows - 1)));
         for (int row = kRows - 1; row >= 0; --row)
@@ -372,9 +385,7 @@ private:
             const float rowX = area.getCentreX() - rowWidth * 0.5f;
             const float baseline = frontBase - depth * depthY;
             const float rowWaveHeight = waveHeight * (1.0f - depth * 0.38f);
-
             const float* data = spectral ? wt.spectralFrame (frame, 0) : wt.frame (frame, 0);
-
             auto sampleSelectedAt = [&] (float phase) -> float
             {
                 const float sampleIndex = phase * (float) N;
@@ -414,8 +425,7 @@ private:
                 }
             }
 
-            float pmPrev0 = 0.0f;
-            float pmPrev1 = 0.0f;
+            float pmPrev0 = 0.0f, pmPrev1 = 0.0f;
             if (! usePreviewEngine && warpMode == wavetable::WTOscillator::WarpPhasePM && warpAmount > 0.001f)
             {
                 for (int column = 0; column < kColumns; ++column)
@@ -423,24 +433,18 @@ private:
                     const float phase0 = (float) column / (float) kColumns;
                     const float phase = wavetable::WTOscillator::warpPhase (
                         phase0, warpMode, warpAmount, 0.5f * (pmPrev0 + pmPrev1));
-                    float s = 0.0f;
-                    if (selected)
-                    {
-                        s = sampleSelectedAt (phase);
-                    }
-                    else
+                    float s = selected ? sampleSelectedAt (phase) : 0.0f;
+                    if (! selected)
                     {
                         const float sampleIndex = phase * (float) N;
                         const int i0 = ((int) sampleIndex) & (N - 1);
                         const int i1 = (i0 + 1) & (N - 1);
-                        const float fraction = sampleIndex - std::floor (sampleIndex);
-                        s = data[i0] + (data[i1] - data[i0]) * fraction;
+                        s = data[i0] + (data[i1] - data[i0]) * (sampleIndex - std::floor (sampleIndex));
                     }
                     pmPrev1 = pmPrev0;
                     pmPrev0 = s;
                 }
             }
-
             juce::Path wave;
             for (int column = 0; column <= kColumns; ++column)
             {
@@ -464,8 +468,7 @@ private:
                         const float sampleIndex = phase * (float) N;
                         const int i0 = ((int) sampleIndex) & (N - 1);
                         const int i1 = (i0 + 1) & (N - 1);
-                        const float fraction = sampleIndex - std::floor (sampleIndex);
-                        sample = data[i0] + (data[i1] - data[i0]) * fraction;
+                        sample = data[i0] + (data[i1] - data[i0]) * (sampleIndex - std::floor (sampleIndex));
                     }
 
                     sample = wavetable::WTOscillator::applySampleWarp (sample, warpMode, warpAmount);
@@ -482,35 +485,27 @@ private:
 
             if (selected)
             {
-                const juce::Colour selectedCyan (0xff8cefff);
-                g.setColour (selectedCyan.withAlpha (0.24f * dim));
-                g.strokePath (wave, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved,
-                                                          juce::PathStrokeType::rounded));
-                g.setColour (selectedCyan.withAlpha (0.98f * dim));
-                g.strokePath (wave, juce::PathStrokeType (1.35f, juce::PathStrokeType::curved,
-                                                          juce::PathStrokeType::rounded));
+                const juce::Colour selectedCol = accent.brighter (0.35f);
+                g.setColour (accent.withAlpha (0.18f * dim));
+                g.strokePath (wave, juce::PathStrokeType (5.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.setColour (accent.withAlpha (0.34f * dim));
+                g.strokePath (wave, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.setColour (selectedCol.withAlpha (0.98f * dim));
+                g.strokePath (wave, juce::PathStrokeType (1.55f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             }
             else
             {
                 const bool alreadyPlayed = depth < snappedPos;
                 const float distance = std::abs (depth - snappedPos);
                 const float distanceFade = 1.0f - std::clamp (distance * 0.90f, 0.0f, 0.70f);
-
-                const float alpha = alreadyPlayed
-                                  ? (0.045f + 0.025f * distanceFade) * dim
-                                  : (0.018f + 0.020f * distanceFade) * dim;
-
-                const juce::Colour frameColour = alreadyPlayed
-                                               ? juce::Colour (0xff17677d)
-                                               : juce::Colour (0xff104454);
-                g.setColour (frameColour.withAlpha (alpha));
+                const float alpha = (alreadyPlayed ? (0.055f + 0.030f * distanceFade)
+                                                   : (0.022f + 0.022f * distanceFade)) * dim;
+                g.setColour (accent.darker (alreadyPlayed ? 0.35f : 0.65f).withAlpha (alpha));
                 g.strokePath (wave, juce::PathStrokeType (alreadyPlayed ? 0.72f : 0.58f,
-                                                          juce::PathStrokeType::curved,
-                                                          juce::PathStrokeType::rounded));
+                                                          juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             }
         }
 
-        // WT POS readout and position marker.
         const int frameNumber = juce::jlimit (1, wavetable::WavetableData::kFrames,
                                               (int) std::round (framePosition) + 1);
         g.setColour (juce::Colour (0xffaebbc4).withAlpha (0.86f * dim));
@@ -520,7 +515,7 @@ private:
                     juce::Justification::centredLeft, false);
 
         const float markerX = area.getX() + 4.0f + snappedPos * fullWidth;
-        g.setColour (juce::Colour (0xff8cefff).withAlpha (0.86f * dim));
+        g.setColour (accent.brighter (0.35f).withAlpha (0.86f * dim));
         g.drawVerticalLine ((int) markerX, area.getBottom() - 5.0f, area.getBottom() - 1.0f);
     }
 
@@ -619,6 +614,7 @@ private:
     std::atomic<float>* pwRaw = nullptr;
     std::atomic<float>* syncRaw = nullptr;
     std::atomic<float>* freqRaw = nullptr;
+    std::atomic<float>* tiltRaw = nullptr;
 
     std::atomic<float>* wtPosRaw = nullptr;
     std::atomic<float>* wtInterpRaw = nullptr;
