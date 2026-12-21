@@ -41,6 +41,7 @@ namespace custom_filter
             const juce::SpinLock::ScopedLockType sl (lock);
             dst = tables[(size_t) std::clamp (slot, 0, 1)];
         }
+
         void applyTool (int slot, int toolId)
         {
             const int s = std::clamp (slot, 0, 1);
@@ -103,6 +104,7 @@ namespace custom_filter
             }
             version.fetch_add (1, std::memory_order_release);
         }
+
         bool loadWavCycle (int slot, const juce::File& file)
         {
             juce::AudioFormatManager fm;
@@ -162,6 +164,7 @@ namespace custom_filter
             version.fetch_add (1, std::memory_order_release);
             return true;
         }
+
         juce::String serialiseBothSlots() const
         {
             const juce::SpinLock::ScopedLockType sl (lock);
@@ -189,7 +192,7 @@ namespace custom_filter
         std::array<std::array<float, kTableSize>, 2> tables {};
         std::atomic<uint32_t> version { 1 };
     };
-}
+
     class CustomFilterDSP
     {
     public:
