@@ -685,16 +685,37 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     addToPage (0, chordLabel);
 
     fillCombo (proc.apvts, filterBox, defP + "ftype");
-    addToPage (0, filterBox);
     filterBox.onChange = [this] { updateOscVisibility(); };
+    addToPage (0, filterBox);
     addToPage (0, filterDisplay);
 
-    setupKnob (cutoff,      "CUTOFF",    defP + "cutoff",    KnobFormat::Percent, kOrange);
-    setupKnob (reso,        "RESO",      defP + "resonance", KnobFormat::Percent, kOrange);
-    setupKnob (envAmt,      "ENV AMT",   defP + "envamt",    KnobFormat::Bipolar, kOrange);
-    setupKnob (keyTrack,    "KEY TRACK", defP + "keytrack",  KnobFormat::Percent, kOrange);
-    setupKnob (filterDrive, "DRIVE",     defP + "drive",     KnobFormat::Decibels, kOrange);
-    setupKnob (filterMorph, "MORPH",     defP + "cf_morph",  KnobFormat::Percent, kOrange);
+    for (auto* b : { &filterSlotABtn, &filterSlotBBtn, &filterRstBtn, &filterToolsBtn })
+        addToPage (0, *b);
+
+    filterSlotABtn.onClick = [this]
+    {
+        filterDisplay.setEditSlot (0);
+        filterSlotABtn.setToggleState (true, juce::dontSendNotification);
+        filterSlotBBtn.setToggleState (false, juce::dontSendNotification);
+    };
+    filterSlotBBtn.onClick = [this]
+    {
+        filterDisplay.setEditSlot (1);
+        filterSlotABtn.setToggleState (false, juce::dontSendNotification);
+        filterSlotBBtn.setToggleState (true, juce::dontSendNotification);
+    };
+    filterRstBtn.onClick   = [this] { filterDisplay.resetCurrentSlot(); };
+    filterToolsBtn.onClick = [this] { filterDisplay.openToolsMenu(); };
+
+    keyTrackCtrl.setup    (proc.apvts, "KEY TRACK", defP + "keytrack",  DraggableValueControl::Format::Percent,  kOrange);
+    filterDriveCtrl.setup (proc.apvts, "DRIVE",     defP + "drive",     DraggableValueControl::Format::Decibels, kOrange);
+    filterMorphCtrl.setup (proc.apvts, "MORPH",     defP + "cf_morph",  DraggableValueControl::Format::Percent,  kOrange);
+    cutoffCtrl.setup      (proc.apvts, "CUTOFF",    defP + "cutoff",    DraggableValueControl::Format::Percent,  kOrange);
+    resoCtrl.setup        (proc.apvts, "RESO",      defP + "resonance", DraggableValueControl::Format::Percent,  kOrange);
+    envAmtCtrl.setup      (proc.apvts, "ENV AMT",   defP + "envamt",    DraggableValueControl::Format::Bipolar,  kOrange);
+
+    for (auto* c : { &keyTrackCtrl, &filterDriveCtrl, &filterMorphCtrl, &cutoffCtrl, &resoCtrl, &envAmtCtrl })
+        addToPage (0, *c);
 
     setupKnob (attack,  "ATTACK",  defP + "attack",  KnobFormat::Percent, kGreen);
     setupKnob (decay,   "DECAY",   defP + "decay",   KnobFormat::Percent, kGreen);
@@ -1191,19 +1212,22 @@ void MiSinteEditor::rebindActiveUnit()
     filterAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
         proc.apvts, p + "ftype", filterBox);
 
-    rebindKnob (cutoff, p + "cutoff");
-    rebindKnob (reso,   p + "resonance");
-    rebindKnob (envAmt, p + "envamt");
-    rebindKnob (keyTrack, p + "keytrack");
-    rebindKnob (filterDrive, p + "drive");
-    rebindKnob (filterMorph, p + "cf_morph");
+    cutoffCtrl.rebind      (p + "cutoff");
+    resoCtrl.rebind        (p + "resonance");
+    envAmtCtrl.rebind      (p + "envamt");
+    keyTrackCtrl.rebind    (p + "keytrack");
+    filterDriveCtrl.rebind (p + "drive");
+    filterMorphCtrl.rebind (p + "cf_morph");
 
     const juce::Colour unitAccent = isNs ? kAmber : diffrakt::oscAccent (unitOsc);
-    for (auto* fk : { &cutoff, &reso, &envAmt, &keyTrack, &filterDrive, &filterMorph })
-    {
-        fk->slider.setColour (juce::Slider::rotarySliderFillColourId, unitAccent);
-        fk->slider.setColour (juce::Slider::thumbColourId, unitAccent.brighter (0.5f));
-    }
+    for (auto* fc : { &cutoffCtrl, &resoCtrl, &envAmtCtrl, &keyTrackCtrl, &filterDriveCtrl, &filterMorphCtrl })
+        fc->setAccentColour (unitAccent);
+
+    const juce::Colour darkTxt = unitAccent.getPerceivedBrightness() > 0.55f ? juce::Colour (0xff0c0e14) : juce::Colours::white;
+    filterSlotABtn.setOnColour (unitAccent, darkTxt);
+    filterSlotBBtn.setOnColour (unitAccent, darkTxt);
+    filterSlotABtn.setToggleState (filterDisplay.getEditSlot() == 0, juce::dontSendNotification);
+    filterSlotBBtn.setToggleState (filterDisplay.getEditSlot() == 1, juce::dontSendNotification);
 
     if (isFm)
     {
@@ -1755,11 +1779,16 @@ void MiSinteEditor::updateOscVisibility()
     const bool isNoise   = isNs && (nsSubTab == 0);
     const bool isSampler = isNs && (nsSubTab == 1);
 
-    setKnobVisible (keyTrack, onOsc);
-    setKnobVisible (filterDrive, onOsc);
     const bool isCustomFilter = (filterBox.getSelectedItemIndex() == CreativeFilter::Custom);
-    setKnobVisible (filterMorph, onOsc && isCustomFilter);
-    setKnobEnabled (filterMorph, isCustomFilter);
+    for (auto* c : { &keyTrackCtrl, &filterDriveCtrl, &cutoffCtrl, &resoCtrl, &envAmtCtrl })
+        c->setVisible (onOsc);
+    filterMorphCtrl.setVisible (onOsc && isCustomFilter);
+    filterMorphCtrl.setEnabled (isCustomFilter);
+
+    filterSlotABtn.setVisible (onOsc && isCustomFilter);
+    filterSlotBBtn.setVisible (onOsc && isCustomFilter);
+    filterRstBtn.setVisible   (onOsc && isCustomFilter);
+    filterToolsBtn.setVisible (onOsc && isCustomFilter);
 
     const float s = (float) getWidth() / (float) kDesignW;
     auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
@@ -2551,8 +2580,8 @@ void MiSinteEditor::paint (juce::Graphics& g)
             : (isNoise ? "NOISE AMP ENV" : (isSampler ? "SAMPLER AMP ENV" : "AMP ENV"));
         drawGlassPanel (12, 384, 316, 162, ampEnvTitle);
 
-        drawGlassPanel (336, 384, 328, 162, "VOICES & MASTER");
-        drawGlassPanel (672, 384, 316, 162, isNoise ? "NOISE FILTER ENV" : (isSampler ? "SAMPLER FILTER ENV" : "FILTER ENV"));
+        drawGlassPanel (336, 384, 372, 162, "VOICES & MASTER");
+        drawGlassPanel (716, 384, 272, 162, isNoise ? "NOISE FILTER ENV" : (isSampler ? "SAMPLER FILTER ENV" : "FILTER ENV"));
 
         if (! isNs && ! isFm && ! isGra && activeOscTab != diffrakt::OscSP && activeOscTab != diffrakt::OscFRK && activeOscTab != diffrakt::OscKLD)
         {
@@ -2822,24 +2851,21 @@ void MiSinteEditor::resized()
     placeKnob (unisonSpread, 528, kMidY, kKnobW, kDialH, s);
     placeKnob (harmTilt,     616, kMidY, kKnobW, kDialH, s);
 
-    filterBox.setBounds     (S (784), S (88),  S (126), S (22));
-    filterDisplay.setBounds (S (728), S (116), S (248), S (86));
-    auto placeFilterKnob = [&] (Knob& k, int x, int labelY, int w, int dialH)
-    {
-        scaleLabel (k.label, s);
-        k.label.setJustificationType (juce::Justification::centred);
-        k.label.setBounds (S (x), S (labelY), S (w), S (18));
-        k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, S (w - 6), S (16));
-        k.slider.setBounds (S (x), S (labelY + 18), S (w), S (dialH));
-    };
+    filterDisplay.setBounds  (S (726), S (108), S (252), S (114));
 
-    placeFilterKnob (keyTrack,    726, 204, 76, 62);
-    placeFilterKnob (filterDrive, 814, 204, 76, 62);
-    placeFilterKnob (filterMorph, 902, 204, 76, 62);
+    filterSlotABtn.setBounds (S (726), S (227), S (24),  S (20));
+    filterSlotBBtn.setBounds (S (753), S (227), S (24),  S (20));
+    filterBox.setBounds      (S (781), S (227), S (114), S (20));
+    filterRstBtn.setBounds   (S (899), S (227), S (32),  S (20));
+    filterToolsBtn.setBounds (S (934), S (227), S (44),  S (20));
 
-    placeFilterKnob (cutoff, 716, 286, 88, 76);
-    placeFilterKnob (reso,   808, 286, 88, 76);
-    placeFilterKnob (envAmt, 900, 286, 88, 76);
+    keyTrackCtrl.setBounds    (S (724), S (256), S (84), S (48));
+    filterDriveCtrl.setBounds (S (810), S (256), S (84), S (48));
+    filterMorphCtrl.setBounds (S (896), S (256), S (84), S (48));
+
+    cutoffCtrl.setBounds      (S (724), S (312), S (84), S (48));
+    resoCtrl.setBounds        (S (810), S (312), S (84), S (48));
+    envAmtCtrl.setBounds      (S (896), S (312), S (84), S (48));
 
     placeKnob (attack,  20,  kBottomY, 72, 92, s);
     placeKnob (decay,   96,  kBottomY, 72, 92, s);
@@ -2847,11 +2873,11 @@ void MiSinteEditor::resized()
     placeKnob (release, 248, kBottomY, 72, 92, s);
 
     polyLabel.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
-    polyLabel.setBounds   (S (390), S (430), S (110), S (18));
-    polyBox.setBounds     (S (390), S (452), S (110), S (24));
-    softClipBtn.setBounds (S (524), S (454), S (100), S (22));
+    polyLabel.setBounds   (S (412), S (430), S (110), S (18));
+    polyBox.setBounds     (S (412), S (452), S (110), S (24));
+    softClipBtn.setBounds (S (546), S (454), S (100), S (22));
 
-    filterAdsrDisplay.setBounds (S (684), S (kBottomY + 4), S (292), S (118));
+    filterAdsrDisplay.setBounds (S (726), S (408), S (252), S (128));
 
     for (int i = 0; i < kNumLfos; ++i)
         layoutLfo (lfoUI[i], i, s);

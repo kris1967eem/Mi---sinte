@@ -66,11 +66,12 @@ public:
         const float yBot = area.getBottom();
         const float yTop = area.getY();
 
-        const float xA = x0 + w * (0.02f + 0.28f * aNorm);
-        const float xD = xA + w * (0.03f + 0.30f * dNorm);
+        // Proporción estilo Operator (Ableton Live): ocupa ~2/3 en reposo y se llena hacia la derecha al subir Release
+        const float xA = x0 + w * (0.04f + 0.24f * aNorm);
+        const float xD = xA + w * (0.08f + 0.26f * dNorm);
         const float yS = yBot - h * sNorm;
-        const float xS = xD + w * 0.12f;
-        const float xR = juce::jmin (area.getRight(), xS + w * (0.03f + 0.25f * rNorm));
+        const float xS = xD + w * 0.24f;
+        const float xR = juce::jmin (area.getRight(), xS + w * (0.08f + 0.26f * rNorm));
 
         pA = { xA, yTop };
         pD = { xD, yS };
@@ -97,6 +98,7 @@ public:
         g.strokePath (curve, juce::PathStrokeType (4.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         g.setColour (accent.brighter (0.15f));
         g.strokePath (curve, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
         const juce::Point<float> pts[3] = { pA, pD, pR };
         for (int i = 0; i < 3; ++i)
         {
@@ -110,7 +112,6 @@ public:
             g.drawEllipse (pts[i].x - rad, pts[i].y - rad, rad * 2.0f, rad * 2.0f, 1.6f);
         }
 
-        // Etiquetas con valores actuales en la base
         g.setFont (juce::Font (juce::FontOptions (9.2f, juce::Font::bold)));
         g.setColour (juce::Colours::white.withAlpha (0.72f));
         const auto infoRect = bounds.toNearestInt().removeFromBottom (13).reduced (8, 0);
@@ -146,24 +147,25 @@ public:
         const float x0 = area.getX();
         if (dragNode == 0)
         {
-            const float a = juce::jlimit (0.0f, 1.0f, ((e.position.x - x0) / w - 0.02f) / 0.28f);
+            const float a = juce::jlimit (0.0f, 1.0f, ((e.position.x - x0) / w - 0.04f) / 0.24f);
             setNorm ("fattack", a);
         }
         else if (dragNode == 1)
         {
-            const float d = juce::jlimit (0.0f, 1.0f, ((e.position.x - pA.x) / w - 0.03f) / 0.30f);
+            const float d = juce::jlimit (0.0f, 1.0f, ((e.position.x - pA.x) / w - 0.08f) / 0.26f);
             const float s = juce::jlimit (0.0f, 1.0f, (area.getBottom() - e.position.y) / area.getHeight());
             setNorm ("fdecay", d);
             setNorm ("fsustain", s);
         }
         else if (dragNode == 2)
         {
-            const float xS = pD.x + w * 0.12f;
-            const float r = juce::jlimit (0.0f, 1.0f, ((e.position.x - xS) / w - 0.03f) / 0.25f);
+            const float xS = pD.x + w * 0.24f;
+            const float r = juce::jlimit (0.0f, 1.0f, ((e.position.x - xS) / w - 0.08f) / 0.26f);
             setNorm ("frelease", r);
         }
         repaint();
     }
+
     void mouseUp (const juce::MouseEvent&) override
     {
         if (dragNode == 0) endParam ("fattack");

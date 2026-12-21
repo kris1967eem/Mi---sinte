@@ -8,6 +8,7 @@
 #include "LfoWaveDisplay.h"
 #include "FilterResponseDisplay.h"
 #include "FilterAdsrDisplay.h"
+#include "DraggableValueControl.h"
 #include "FM/FMDisplayComponents.h"
 #include "EffectsPage.h"
 #include "SpectralDisplay.h"
@@ -291,7 +292,9 @@ private:
 
     juce::ComboBox filterBox;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> filterAttach;
-    Knob cutoff, reso, envAmt, keyTrack, filterDrive, filterMorph;
+    FlatPillButton filterSlotABtn { "A" }, filterSlotBBtn { "B" };
+    FlatPillButton filterRstBtn   { "RST" }, filterToolsBtn { "TOOLS" };
+    DraggableValueControl cutoffCtrl, resoCtrl, envAmtCtrl, keyTrackCtrl, filterDriveCtrl, filterMorphCtrl;
     FilterAdsrDisplay filterAdsrDisplay;
     Knob attack, decay, sustain, release;
 
