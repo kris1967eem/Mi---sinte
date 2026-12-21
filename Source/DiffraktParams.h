@@ -14,9 +14,9 @@ namespace diffrakt
         OscWT  = 1,
         OscFM  = 2,
         OscGRA = 3,
-        OscSP  = 4,  // espectral
-        OscFRK = 5,  // FRAKMENTS (nube espectral estilo Abyss)
-        OscKLD = 6   // KLOUDS (porciones granulares estereo + ruido afinado)
+        OscSP  = 4,
+        OscFRK = 5,
+        OscKLD = 6
     };
 
     inline juce::StringArray getFilterModeNames()
@@ -25,7 +25,7 @@ namespace diffrakt
             "LP 12", "HP 12", "BP 12", "Notch",
             "LP 24", "HP 24", "Acid",
             "Comb +", "Comb -", "Formants AEIOU", "Phaser",
-            "Flanger", "DJ Filter", "Lo-Fi S&H"
+            "Flanger", "DJ Filter", "Lo-Fi S&H", "Custom"
         };
     }
 
@@ -79,7 +79,7 @@ namespace diffrakt
             case OscSP:  return juce::Colour (0xffb48cff);
             case OscFRK: return juce::Colour (0xff2ee6a6);
             case OscKLD: return juce::Colour (0xff38bdf8);
-            default:     return juce::Colour (0xff36d8e6);
+            default:     return juce::Colour (0xfff2ba49); // Noise / Sampler
         }
     }
 }
@@ -216,6 +216,7 @@ public:
         g.setColour (juce::Colours::white.withAlpha (0.88f));
         g.fillEllipse (px - orbR * 0.45f, cy - orbR * 0.45f, orbR * 0.9f, orbR * 0.9f);
     }
+
     void drawComboBox (juce::Graphics& g, int width, int height, bool,
                        int, int, int, int, juce::ComboBox&) override
     {
@@ -344,4 +345,5 @@ private:
     juce::Colour onColour;
     juce::Colour onTextColour;
 };
+
 
