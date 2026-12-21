@@ -1,0 +1,249 @@
+#pragma once
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_gui_basics/juce_gui_basics.h>
+#include <cmath>
+
+class FilterAdsrDisplay final : public juce::Component, private juce::Timer
+{
+public:
+    explicit FilterAdsrDisplay (juce::AudioProcessorValueTreeState& state)
+        : apvts (state)
+    {
+        setUnitPrefix ("a_va_", juce::Colour (0xfff5842a));
+        startTimerHz (30);
+    }
+
+    void setUnitPrefix (const juce::String& prefix, juce::Colour col)
+    {
+        activePrefix = prefix;
+        accent = col;
+        attRaw = apvts.getRawParameterValue (prefix + "fattack");
+        decRaw = apvts.getRawParameterValue (prefix + "fdecay");
+        susRaw = apvts.getRawParameterValue (prefix + "fsustain");
+        relRaw = apvts.getRawParameterValue (prefix + "frelease");
+        lastA = lastD = lastS = lastR = -1.0f;
+        repaint();
+    }
+
+    void setAccentColour (juce::Colour col)
+    {
+        if (accent != col)
+        {
+            accent = col;
+            repaint();
+        }
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
+        g.setColour (juce::Colour (0xff12151c));
+        g.fillRoundedRectangle (bounds, 6.0f);
+        g.setColour (juce::Colour (0xff2a3244));
+        g.drawRoundedRectangle (bounds, 6.0f, 1.0f);
+
+        const auto area = bounds.reduced (10.0f, 12.0f).withTrimmedBottom (10.0f);
+        if (area.getWidth() <= 10.0f || area.getHeight() <= 10.0f)
+            return;
+
+        // Rejilla sutil
+        g.setColour (juce::Colours::white.withAlpha (0.04f));
+        for (int i = 1; i < 4; ++i)
+        {
+            const float gx = area.getX() + area.getWidth() * ((float) i / 4.0f);
+            g.drawVerticalLine (juce::roundToInt (gx), area.getY(), area.getBottom());
+            const float gy = area.getY() + area.getHeight() * ((float) i / 4.0f);
+            g.drawHorizontalLine (juce::roundToInt (gy), area.getX(), area.getRight());
+        }
+        const float aNorm = getNorm ("fattack");
+        const float dNorm = getNorm ("fdecay");
+        const float sNorm = getNorm ("fsustain");
+        const float rNorm = getNorm ("frelease");
+
+        const float w = area.getWidth();
+        const float h = area.getHeight();
+        const float x0 = area.getX();
+        const float yBot = area.getBottom();
+        const float yTop = area.getY();
+
+        const float xA = x0 + w * (0.02f + 0.28f * aNorm);
+        const float xD = xA + w * (0.03f + 0.30f * dNorm);
+        const float yS = yBot - h * sNorm;
+        const float xS = xD + w * 0.12f;
+        const float xR = juce::jmin (area.getRight(), xS + w * (0.03f + 0.25f * rNorm));
+
+        pA = { xA, yTop };
+        pD = { xD, yS };
+        pR = { xR, yBot };
+
+        juce::Path curve;
+        curve.startNewSubPath (x0, yBot);
+        curve.lineTo (xA, yTop);
+        curve.quadraticTo (xA + (xD - xA) * 0.35f, yS, xD, yS);
+        curve.lineTo (xS, yS);
+        curve.quadraticTo (xS + (xR - xS) * 0.35f, yBot, xR, yBot);
+
+        juce::Path fill (curve);
+        fill.lineTo (xR, yBot);
+        fill.lineTo (x0, yBot);
+        fill.closeSubPath();
+
+        juce::ColourGradient grad (accent.withAlpha (0.28f), 0.0f, yTop,
+                                   accent.withAlpha (0.01f), 0.0f, yBot, false);
+        g.setGradientFill (grad);
+        g.fillPath (fill);
+
+        g.setColour (accent.withAlpha (0.24f));
+        g.strokePath (curve, juce::PathStrokeType (4.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour (accent.brighter (0.15f));
+        g.strokePath (curve, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        const juce::Point<float> pts[3] = { pA, pD, pR };
+        for (int i = 0; i < 3; ++i)
+        {
+            const bool active = (dragNode == i);
+            const float rad = active ? 5.2f : 4.0f;
+            g.setColour (accent.withAlpha (0.35f));
+            g.fillEllipse (pts[i].x - rad * 1.7f, pts[i].y - rad * 1.7f, rad * 3.4f, rad * 3.4f);
+            g.setColour (juce::Colour (0xff12151c));
+            g.fillEllipse (pts[i].x - rad, pts[i].y - rad, rad * 2.0f, rad * 2.0f);
+            g.setColour (active ? juce::Colours::white : accent.brighter (0.35f));
+            g.drawEllipse (pts[i].x - rad, pts[i].y - rad, rad * 2.0f, rad * 2.0f, 1.6f);
+        }
+
+        // Etiquetas con valores actuales en la base
+        g.setFont (juce::Font (juce::FontOptions (9.2f, juce::Font::bold)));
+        g.setColour (juce::Colours::white.withAlpha (0.72f));
+        const auto infoRect = bounds.toNearestInt().removeFromBottom (13).reduced (8, 0);
+        const auto txt = "A " + formatTime (attRaw)
+                       + "   D " + formatTime (decRaw)
+                       + "   S " + juce::String (juce::roundToInt (sNorm * 100.0f)) + "%"
+                       + "   R " + formatTime (relRaw);
+        g.drawText (txt, infoRect, juce::Justification::centred, false);
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        const juce::Point<float> pts[3] = { pA, pD, pR };
+        float best = 16.0f;
+        dragNode = -1;
+        for (int i = 0; i < 3; ++i)
+        {
+            const float d = e.position.getDistanceFrom (pts[i]);
+            if (d < best) { best = d; dragNode = i; }
+        }
+        if (dragNode == 0) beginParam ("fattack");
+        else if (dragNode == 1) { beginParam ("fdecay"); beginParam ("fsustain"); }
+        else if (dragNode == 2) beginParam ("frelease");
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (dragNode < 0) return;
+        const auto area = getLocalBounds().toFloat().reduced (11.0f, 13.0f).withTrimmedBottom (10.0f);
+        if (area.getWidth() <= 10.0f || area.getHeight() <= 10.0f) return;
+
+        const float w = area.getWidth();
+        const float x0 = area.getX();
+        if (dragNode == 0)
+        {
+            const float a = juce::jlimit (0.0f, 1.0f, ((e.position.x - x0) / w - 0.02f) / 0.28f);
+            setNorm ("fattack", a);
+        }
+        else if (dragNode == 1)
+        {
+            const float d = juce::jlimit (0.0f, 1.0f, ((e.position.x - pA.x) / w - 0.03f) / 0.30f);
+            const float s = juce::jlimit (0.0f, 1.0f, (area.getBottom() - e.position.y) / area.getHeight());
+            setNorm ("fdecay", d);
+            setNorm ("fsustain", s);
+        }
+        else if (dragNode == 2)
+        {
+            const float xS = pD.x + w * 0.12f;
+            const float r = juce::jlimit (0.0f, 1.0f, ((e.position.x - xS) / w - 0.03f) / 0.25f);
+            setNorm ("frelease", r);
+        }
+        repaint();
+    }
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        if (dragNode == 0) endParam ("fattack");
+        else if (dragNode == 1) { endParam ("fdecay"); endParam ("fsustain"); }
+        else if (dragNode == 2) endParam ("frelease");
+        dragNode = -1;
+        repaint();
+    }
+
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        const juce::Point<float> pts[3] = { pA, pD, pR };
+        for (int i = 0; i < 3; ++i)
+        {
+            if (e.position.getDistanceFrom (pts[i]) < 16.0f)
+            {
+                if (i == 0) resetParam ("fattack");
+                else if (i == 1) { resetParam ("fdecay"); resetParam ("fsustain"); }
+                else if (i == 2) resetParam ("frelease");
+                repaint();
+                return;
+            }
+        }
+    }
+
+private:
+    float getNorm (const char* suffix) const
+    {
+        if (auto* p = apvts.getParameter (activePrefix + suffix))
+            return p->getValue();
+        return 0.0f;
+    }
+
+    void setNorm (const char* suffix, float v01)
+    {
+        if (auto* p = apvts.getParameter (activePrefix + suffix))
+            p->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f, v01));
+    }
+
+    void beginParam (const char* suffix) { if (auto* p = apvts.getParameter (activePrefix + suffix)) p->beginChangeGesture(); }
+    void endParam   (const char* suffix) { if (auto* p = apvts.getParameter (activePrefix + suffix)) p->endChangeGesture(); }
+    void resetParam (const char* suffix)
+    {
+        if (auto* p = apvts.getParameter (activePrefix + suffix))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->getDefaultValue());
+            p->endChangeGesture();
+        }
+    }
+
+    static juce::String formatTime (std::atomic<float>* raw)
+    {
+        if (raw == nullptr) return "0ms";
+        const float sec = raw->load();
+        if (sec < 1.0f) return juce::String (juce::roundToInt (sec * 1000.0f)) + "ms";
+        return juce::String (sec, 2) + "s";
+    }
+
+    void timerCallback() override
+    {
+        const float a = attRaw ? attRaw->load() : 0.0f;
+        const float d = decRaw ? decRaw->load() : 0.0f;
+        const float s = susRaw ? susRaw->load() : 0.0f;
+        const float r = relRaw ? relRaw->load() : 0.0f;
+        if (a != lastA || d != lastD || s != lastS || r != lastR)
+        {
+            lastA = a; lastD = d; lastS = s; lastR = r;
+            repaint();
+        }
+    }
+
+    juce::AudioProcessorValueTreeState& apvts;
+    juce::String activePrefix;
+    juce::Colour accent { 0xfff5842a };
+    std::atomic<float>* attRaw = nullptr;
+    std::atomic<float>* decRaw = nullptr;
+    std::atomic<float>* susRaw = nullptr;
+    std::atomic<float>* relRaw = nullptr;
+    float lastA = -1.0f, lastD = -1.0f, lastS = -1.0f, lastR = -1.0f;
+    juce::Point<float> pA, pD, pR;
+    int dragNode = -1;
+};
