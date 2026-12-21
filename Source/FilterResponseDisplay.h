@@ -74,6 +74,7 @@ public:
         drawnStoreVer = 0;
         repaint();
     }
+
     void paint (juce::Graphics& g) override
     {
         const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
@@ -142,22 +143,38 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
+        isDrawing = false;
+        lastDrawIdx = -1;
         if (typeRaw == nullptr || (int) typeRaw->load() != CreativeFilter::Custom || customStore == nullptr)
             return;
+
+        if (! e.mods.isLeftButtonDown())
+        {
+            if (e.mods.isRightButtonDown()) showToolsMenu();
+            return;
+        }
 
         if (btnSlotA.expanded (2.0f).contains (e.position)) { editSlot = 0; showMorphedPreview = false; repaint(); return; }
         if (btnSlotB.expanded (2.0f).contains (e.position)) { editSlot = 1; showMorphedPreview = false; repaint(); return; }
         if (btnReset.expanded (2.0f).contains (e.position)) { customStore->resetSlot (editSlot); showMorphedPreview = false; repaint(); return; }
-        if (btnTools.expanded (2.0f).contains (e.position) || e.mods.isRightButtonDown()) { showToolsMenu(); return; }
+        if (btnTools.expanded (2.0f).contains (e.position)) { showToolsMenu(); return; }
 
         showMorphedPreview = false;
         isDrawing = true;
-        lastDrawIdx = -1;
         applyBrushAt (e.position);
     }
 
-    void mouseDrag (const juce::MouseEvent& e) override { if (isDrawing) applyBrushAt (e.position); }
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (! isDrawing) return;
+        if (! e.mods.isLeftButtonDown()) { isDrawing = false; lastDrawIdx = -1; return; }
+        applyBrushAt (e.position);
+    }
+
     void mouseUp (const juce::MouseEvent&) override { isDrawing = false; lastDrawIdx = -1; }
+    void mouseExit (const juce::MouseEvent&) override { isDrawing = false; lastDrawIdx = -1; }
+    void focusLost (FocusChangeType) override { isDrawing = false; lastDrawIdx = -1; }
+
 private:
     void drawStyledCurve (juce::Graphics& g, const juce::Path& curve, juce::Rectangle<float> area,
                           float peakY, juce::Colour col) const
@@ -205,7 +222,6 @@ private:
             const double xNorm = (double) i / (double) steps;
             const float x = area.getX() + area.getWidth() * (float) xNorm;
 
-            // Curva secundaria (el otro slot fijo como referencia visual)
             const double oIdxF = xNorm * (double) (custom_filter::kTableSize - 1);
             const int o0 = juce::jlimit (0, custom_filter::kTableSize - 1, (int) oIdxF);
             const int o1 = std::min (o0 + 1, custom_filter::kTableSize - 1);
@@ -215,7 +231,6 @@ private:
             if (i == 0) otherSlotPath.startNewSubPath (x, oy);
             else        otherSlotPath.lineTo (x, oy);
 
-            // Curva principal: siempre responde a Cutoff + Reso (y a Morph cuando se mueve Morph)
             const double shiftedX = std::clamp (xNorm - fcShift * 0.65, 0.0, 1.0);
             const double idxF = shiftedX * (double) (custom_filter::kTableSize - 1);
             const int i0 = juce::jlimit (0, custom_filter::kTableSize - 1, (int) idxF);
@@ -268,30 +283,40 @@ private:
         drawMiniBtn (btnReset, "RST", false);
         drawMiniBtn (btnTools, "TOOLS", false);
     }
+
     void applyBrushAt (juce::Point<float> pos)
     {
         if (customStore == nullptr) return;
-        const auto area = getLocalBounds().toFloat().reduced (11.0f, 13.0f);
+        const auto area = getLocalBounds().toFloat().reduced (10.0f, 12.0f);
         if (area.getWidth() <= 8.0f || area.getHeight() <= 8.0f) return;
 
-        const float xNorm = juce::jlimit (0.0f, 1.0f, (pos.x - area.getX()) / area.getWidth());
-        const float yNorm = juce::jlimit (0.0f, 1.0f, (area.getBottom() - pos.y) / area.getHeight());
-        const float db = -24.0f + yNorm * 48.0f;
+        const double fc = std::exp (smoothLogCutoff);
+        const double fcShift = std::log (fc / 20000.0) / 6.907755278982137;
+        const double resoBoost = 1.0 + 0.45 * smoothReso;
+
+        const double xNorm = juce::jlimit (0.0, 1.0, (double) (pos.x - area.getX()) / (double) area.getWidth());
+        const double shiftedX = std::clamp (xNorm - fcShift * 0.65, 0.0, 1.0);
+
+        const double yNorm = juce::jlimit (0.0, 1.0, (double) (area.getBottom() - pos.y) / (double) area.getHeight());
+        double dbScreen = -36.0 + yNorm * 60.0;
+        const double ratio = (20.0 * std::pow (1000.0, xNorm)) / fc;
+        dbScreen += 3.5 * std::log10 (1.0 + ratio * ratio);
+        const float db = (float) std::clamp (dbScreen / resoBoost, -24.0, 24.0);
 
         const int idx = juce::jlimit (0, custom_filter::kTableSize - 1,
-                                      juce::roundToInt (xNorm * (float) (custom_filter::kTableSize - 1)));
-        if (lastDrawIdx < 0)
+                                      juce::roundToInt (shiftedX * (double) (custom_filter::kTableSize - 1)));
+        const int a = (lastDrawIdx < 0) ? idx : std::min (lastDrawIdx, idx);
+        const int b = (lastDrawIdx < 0) ? idx : std::max (lastDrawIdx, idx);
+
+        for (int i = a; i <= b; ++i)
         {
-            customStore->setSample (editSlot, idx, db);
-        }
-        else
-        {
-            const int a = std::min (lastDrawIdx, idx);
-            const int b = std::max (lastDrawIdx, idx);
-            for (int i = a; i <= b; ++i)
+            const float t = (b > a) ? (float) (i - lastDrawIdx) / (float) (idx - lastDrawIdx) : 1.0f;
+            const float centerDb = (lastDrawIdx < 0) ? db : (lastDrawDb + (db - lastDrawDb) * t);
+            for (int k = -10; k <= 10; ++k)
             {
-                const float t = (b > a) ? (float) (i - lastDrawIdx) / (float) (idx - lastDrawIdx) : 1.0f;
-                customStore->setSample (editSlot, i, lastDrawDb + (db - lastDrawDb) * t);
+                const int wIdx = i + k;
+                if (wIdx >= 0 && wIdx < custom_filter::kTableSize)
+                    customStore->setSample (editSlot, wIdx, centerDb);
             }
         }
         lastDrawIdx = idx;
@@ -302,6 +327,8 @@ private:
 
     void showToolsMenu()
     {
+        isDrawing = false;
+        lastDrawIdx = -1;
         if (customStore == nullptr) return;
         juce::PopupMenu m;
         m.addItem (1, "Smooth (Suavizar)");
@@ -322,6 +349,8 @@ private:
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [safe] (int res)
         {
             if (safe == nullptr || safe->customStore == nullptr || res <= 0) return;
+            safe->isDrawing = false;
+            safe->lastDrawIdx = -1;
             safe->showMorphedPreview = false;
             if (res <= 7) { safe->customStore->applyTool (safe->editSlot, res); safe->repaint(); return; }
             if (res == 10) { safe->customStore->resetSlot (safe->editSlot); safe->repaint(); return; }
@@ -334,6 +363,8 @@ private:
                     {
                         if (safe != nullptr && safe->customStore != nullptr && fc.getResult().existsAsFile())
                         {
+                            safe->isDrawing = false;
+                            safe->lastDrawIdx = -1;
                             safe->showMorphedPreview = false;
                             safe->customStore->loadWavCycle (safe->editSlot, fc.getResult());
                             safe->repaint();
@@ -360,6 +391,8 @@ private:
                     {
                         if (safe != nullptr && safe->customStore != nullptr && fc.getResult().existsAsFile())
                         {
+                            safe->isDrawing = false;
+                            safe->lastDrawIdx = -1;
                             safe->showMorphedPreview = false;
                             safe->customStore->loadPreset (safe->editSlot, fc.getResult());
                             safe->repaint();
@@ -368,6 +401,7 @@ private:
             }
         });
     }
+
     static std::complex<double> svfH (int svfType, double f, double fc, double k, double fs)
     {
         const double pi = juce::MathConstants<double>::pi;
