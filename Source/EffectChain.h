@@ -130,7 +130,19 @@ public:
     {
         const int total = buffer.getNumSamples();
         if (total <= 0 || buffer.getNumChannels() < 2 || effectMask == 0)
+        {
+            prevMask = 0;
             return;
+        }
+
+        const std::uint16_t newlyEnabled = (std::uint16_t) (effectMask & ~prevMask);
+        if (newlyEnabled != 0)
+        {
+            for (size_t id = 0; id < (size_t) kNumEffects; ++id)
+                if ((newlyEnabled & (1u << id)) != 0 && modules[id] != nullptr)
+                    modules[id]->reset();
+        }
+        prevMask = effectMask;
 
         const EffectOrder requested = getOrder();
         if (phase == Phase::Stable)
@@ -237,4 +249,5 @@ private:
     EffectOrder pendingOrder = EffectOrderUtil::getDefault();
     Phase phase = Phase::Stable;
     int counter = 0;
+    std::uint16_t prevMask = 0;
 };
