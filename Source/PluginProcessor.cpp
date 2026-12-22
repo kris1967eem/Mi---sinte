@@ -119,6 +119,7 @@ MiSinteProcessor::MiSinteProcessor()
             unitOnRaws[rIdx] = u.on;
             for (int fx = 0; fx < 9; ++fx)
                 unitFxRaws[rIdx][(size_t) fx] = apvts.getRawParameterValue (p + "fx" + juce::String (fx));
+            unitFxMixRaws[rIdx] = apvts.getRawParameterValue (p + "fx_mix");
         }
     }
     noiseParams.on         = apvts.getRawParameterValue ("noise_on");
@@ -152,6 +153,7 @@ MiSinteProcessor::MiSinteProcessor()
         unitOnRaws[nIdx] = noiseParams.on;
         for (int fx = 0; fx < 9; ++fx)
             unitFxRaws[nIdx][(size_t) fx] = apvts.getRawParameterValue ("noise_fx" + juce::String (fx));
+        unitFxMixRaws[nIdx] = apvts.getRawParameterValue ("noise_fx_mix");
     }
 
     vp.sampler.on             = apvts.getRawParameterValue ("smp_on");
@@ -198,6 +200,7 @@ MiSinteProcessor::MiSinteProcessor()
         unitOnRaws[sIdx] = vp.sampler.on;
         for (int fx = 0; fx < 9; ++fx)
             unitFxRaws[sIdx][(size_t) fx] = apvts.getRawParameterValue ("smp_fx" + juce::String (fx));
+        unitFxMixRaws[sIdx] = apvts.getRawParameterValue ("smp_fx_mix");
     }
 
     vp.bpm = &hostBpm;
@@ -406,40 +409,64 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     }
 
     std::array<std::uint16_t, kNumRoutingUnits> masks {};
+    std::array<float, kNumRoutingUnits> mixes {};
+    std::array<bool, kNumRoutingUnits> unitActive {};
     std::array<bool, kNumRoutingUnits> processed {};
+
     for (size_t u = 0; u < (size_t) kNumRoutingUnits; ++u)
     {
+        if (unitBusBuffers[u].getNumSamples() < numSamples)
+            continue;
+
+        const bool isOn = (unitOnRaws[u] != nullptr) && (unitOnRaws[u]->load (std::memory_order_relaxed) > 0.5f);
+        const float mag = unitBusBuffers[u].getMagnitude (0, numSamples);
+        if (! isOn && mag < 1.0e-7f)
+            continue;
+
+        unitActive[u] = true;
+        const float mix = (unitFxMixRaws[u] != nullptr)
+            ? juce::jlimit (0.0f, 1.0f, unitFxMixRaws[u]->load (std::memory_order_relaxed))
+            : 1.0f;
+        mixes[u] = mix;
+
         std::uint16_t m = 0;
-        for (int fx = 0; fx < 9; ++fx)
-            if (unitFxRaws[u][(size_t) fx] != nullptr && unitFxRaws[u][(size_t) fx]->load (std::memory_order_relaxed) > 0.5f)
-                m |= (std::uint16_t) (1u << fx);
+        if (mix > 0.0001f)
+        {
+            for (int fx = 0; fx < 9; ++fx)
+                if (unitFxRaws[u][(size_t) fx] != nullptr && unitFxRaws[u][(size_t) fx]->load (std::memory_order_relaxed) > 0.5f)
+                    m |= (std::uint16_t) (1u << fx);
+        }
         masks[u] = m;
+
+        // Parte seca (1 - mix) o 100% directa si no hay efectos conectados
+        const float dryGain = (m == 0) ? 1.0f : (1.0f - mix);
+        if (dryGain > 0.0001f)
+        {
+            buffer.addFrom (0, 0, unitBusBuffers[u], 0, 0, numSamples, dryGain);
+            buffer.addFrom (1, 0, unitBusBuffers[u], 1, 0, numSamples, dryGain);
+        }
+        if (m == 0)
+            processed[u] = true;
     }
 
     for (size_t u = 0; u < (size_t) kNumRoutingUnits; ++u)
     {
-        if (processed[u] || unitBusBuffers[u].getNumSamples() < numSamples)
-            continue;
-
-        const bool isUnitOn = (unitOnRaws[u] != nullptr) && (unitOnRaws[u]->load (std::memory_order_relaxed) > 0.5f);
-        if (! isUnitOn && u >= (size_t) (diffrakt::kNumLayers * diffrakt::kNumOscKinds))
+        if (! unitActive[u] || processed[u] || masks[u] == 0)
             continue;
 
         const std::uint16_t m = masks[u];
         groupBusBuffer.clear (0, numSamples);
         for (size_t v = u; v < (size_t) kNumRoutingUnits; ++v)
         {
-            if (! processed[v] && masks[v] == m && unitBusBuffers[v].getNumSamples() >= numSamples)
+            if (unitActive[v] && ! processed[v] && masks[v] == m)
             {
                 processed[v] = true;
-                groupBusBuffer.addFrom (0, 0, unitBusBuffers[v], 0, 0, numSamples);
-                groupBusBuffer.addFrom (1, 0, unitBusBuffers[v], 1, 0, numSamples);
+                groupBusBuffer.addFrom (0, 0, unitBusBuffers[v], 0, 0, numSamples, mixes[v]);
+                groupBusBuffer.addFrom (1, 0, unitBusBuffers[v], 1, 0, numSamples, mixes[v]);
             }
         }
 
-        if (m != 0)
-            effectChain.processWithMask (groupBusBuffer, m, static_cast<double> (currentBpm));
-
+        effectChain.processWithMask (groupBusBuffer, m, static_cast<double> (currentBpm));
         buffer.addFrom (0, 0, groupBusBuffer, 0, 0, numSamples);
         buffer.addFrom (1, 0, groupBusBuffer, 1, 0, numSamples);
     }
