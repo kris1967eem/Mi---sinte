@@ -57,7 +57,6 @@ public:
 
     int getMidiInPulse() const  { return midiInPulse.load (std::memory_order_relaxed); }
     float getOutputPeak() const { return outputPeak.load (std::memory_order_relaxed); }
-
     // --- Wavetable por capa ---
     std::shared_ptr<const wavetable::WavetableData> getWavetable (int layer) const
     {
@@ -110,7 +109,6 @@ public:
     {
         return spectra[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
     }
-
     // --- Oscilador FRAKMENTS (nube espectral y linea de tiempo por capa) ---
     frakments::FrakmentsStore& getFrakmentsStore (int layer)
     {
@@ -163,7 +161,6 @@ public:
         return (index >= 0 && index < kNumLfos) ? &lfoTables[(size_t) index * (size_t) kLfoTableSize] : nullptr;
     }
     bool loadLfoWave (int index, const juce::File& file);
-
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     juce::Synthesiser synth;
@@ -182,7 +179,7 @@ private:
     std::array<spectral::SpectrumStore, diffrakt::kNumLayers> spectra;
     std::array<juce::String, diffrakt::kNumLayers> spectralPath;
     std::array<std::shared_ptr<const resynth::Analysis>, diffrakt::kNumLayers> spectralData;
-    std::array<std::shared_ptr<const resynth::Analysis>, diffrakt::kNumLayers> spectralOriginal;   // sin editar
+    std::array<std::shared_ptr<const resynth::Analysis>, diffrakt::kNumLayers> spectralOriginal;
     std::array<std::vector<resynth::EditOp>, diffrakt::kNumLayers> spectralOps;
     std::array<size_t, diffrakt::kNumLayers> spectralOpsApplied {};
     void publishSpectral (int layer, std::shared_ptr<const resynth::Analysis> data);
@@ -219,6 +216,12 @@ private:
     std::atomic<bool>  pendingMwFlag { false };
     std::atomic<int>   midiInPulse { 0 };
     std::atomic<float> outputPeak { 0.0f };
+
+    static constexpr int kNumRoutingUnits = diffrakt::kNumLayers * diffrakt::kNumOscKinds + 2;
+    std::array<juce::AudioBuffer<float>, kNumRoutingUnits> unitBusBuffers;
+    juce::AudioBuffer<float> groupBusBuffer;
+    std::array<std::array<std::atomic<float>*, 9>, kNumRoutingUnits> unitFxRaws {};
+    std::array<std::atomic<float>*, kNumRoutingUnits> unitOnRaws {};
 
     std::array<std::atomic<float>, 8192> lfoTables;
     std::array<juce::String, kNumLfos> lfoWaveName;
