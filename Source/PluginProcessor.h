@@ -221,7 +221,9 @@ private:
     std::array<juce::AudioBuffer<float>, kNumRoutingUnits> unitBusBuffers;
     juce::AudioBuffer<float> groupBusBuffer;
     std::array<std::array<std::atomic<float>*, 9>, kNumRoutingUnits> unitFxRaws {};
+    std::array<std::atomic<float>*, kNumRoutingUnits> unitFxMixRaws {};
     std::array<std::atomic<float>*, kNumRoutingUnits> unitOnRaws {};
+
 
     std::array<std::atomic<float>, 8192> lfoTables;
     std::array<juce::String, kNumLfos> lfoWaveName;
