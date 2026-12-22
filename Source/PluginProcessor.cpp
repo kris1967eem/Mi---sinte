@@ -288,9 +288,12 @@ void MiSinteProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     noiseFilterDisplay.sampleRate.store ((float) sampleRate, std::memory_order_relaxed);
     samplerFilterDisplay.sampleRate.store ((float) sampleRate, std::memory_order_relaxed);
 
-    const int safeBlock = juce::jmax (2048, samplesPerBlock);
+    const int safeBlock = juce::jmax (8192, samplesPerBlock);
     for (auto& b : unitBusBuffers)
+    {
         b.setSize (2, safeBlock, false, true, true);
+        b.clear();
+    }
     fxSendBuffer.setSize (2, safeBlock, false, true, true);
     fxSendBuffer.clear();
 
@@ -448,12 +451,18 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         }
     }
 
+    static std::uint16_t prevCombinedMask = 0;
     if (combinedMask != 0)
     {
         effectChain.processWithMask (fxSendBuffer, combinedMask, static_cast<double> (currentBpm));
         buffer.addFrom (0, 0, fxSendBuffer, 0, 0, numSamples);
         buffer.addFrom (1, 0, fxSendBuffer, 1, 0, numSamples);
     }
+    else if (prevCombinedMask != 0)
+    {
+        effectChain.reset();
+    }
+    prevCombinedMask = combinedMask;
     frkPreview.process (buffer);
     kldPreview.process (buffer,
                         kldSnapshots[0], kloudsStores[0].display.previewSlice.load (std::memory_order_relaxed),
