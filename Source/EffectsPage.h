@@ -44,7 +44,7 @@ namespace EffectsUI
             case EffectId::Chorus:      return juce::Colour (0xff8be04e);
             case EffectId::Phaser:      return juce::Colour (0xffe0679f);
             case EffectId::Flanger:     return juce::Colour (0xffe9b44c);
-            case EffectId::RingMod:     return juce::Colour (0xfff08a5d);
+            case EffectId::RingMod:     return juce::Colour (0xffb48cff);
             case EffectId::Delay:       return juce::Colour (0xff3fd0d4);
             case EffectId::Reverb:      return juce::Colour (0xff8be04e);
             case EffectId::Compressor:  return juce::Colour (0xffe9b44c);
