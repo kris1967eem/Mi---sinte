@@ -219,7 +219,7 @@ private:
 
     static constexpr int kNumRoutingUnits = diffrakt::kNumLayers * diffrakt::kNumOscKinds + 2;
     std::array<juce::AudioBuffer<float>, kNumRoutingUnits> unitBusBuffers;
-    juce::AudioBuffer<float> groupBusBuffer;
+    juce::AudioBuffer<float> fxSendBuffer;
     std::array<std::array<std::atomic<float>*, 9>, kNumRoutingUnits> unitFxRaws {};
     std::array<std::atomic<float>*, kNumRoutingUnits> unitFxMixRaws {};
     std::array<std::atomic<float>*, kNumRoutingUnits> unitOnRaws {};

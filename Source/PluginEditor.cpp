@@ -237,9 +237,24 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     routingFxLabel.setJustificationType (juce::Justification::centredLeft);
     addToPage (0, routingFxLabel);
 
+    static const juce::Colour kInitFxColours[9] = {
+        juce::Colour (0xfff08a5d), // 0: DST
+        juce::Colour (0xff3fd0d4), // 1: EQ
+        juce::Colour (0xff8be04e), // 2: CHR
+        juce::Colour (0xffe0679f), // 3: PHS
+        juce::Colour (0xffe9b44c), // 4: FLG
+        juce::Colour (0xffb48cff), // 5: RNG (Violeta)
+        juce::Colour (0xff3fd0d4), // 6: DLY
+        juce::Colour (0xff8be04e), // 7: REV
+        juce::Colour (0xffe9b44c)  // 8: CMP
+    };
+
     for (int i = 0; i < 9; ++i)
     {
         routeFxBtn[i].setClickingTogglesState (true);
+        const auto fxCol = kInitFxColours[i];
+        const auto fxTxt = fxCol.getPerceivedBrightness() > 0.55f ? juce::Colour (0xff0c0e14) : juce::Colours::white;
+        routeFxBtn[i].setOnColour (fxCol, fxTxt);
         addToPage (0, routeFxBtn[i]);
     }
 

@@ -170,44 +170,79 @@ public:
             g.strokePath (valArc, juce::PathStrokeType (thick, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
 
-        // 3. Cuerpo metalico multicapa con bisel, reflejo diagonal y cepillado radial
-        const float outerCapR = r * 0.74f;
-        juce::ColourGradient outerBezel (juce::Colour (0xff3a3e47), cx - outerCapR * 0.7f, cy - outerCapR * 0.7f,
-                                         juce::Colour (0xff121418), cx + outerCapR * 0.7f, cy + outerCapR * 0.7f, false);
-        g.setGradientFill (outerBezel);
-        g.fillEllipse (cx - outerCapR, cy - outerCapR, outerCapR * 2.0f, outerCapR * 2.0f);
+        // 3. Corona exterior dentada (moleteado fino) + bisel oscuro
+        const float knurlOuterR = r * 0.81f;
+        const float knurlInnerR = r * 0.74f;
+        g.setColour (juce::Colour (0xff121418));
+        g.fillEllipse (cx - knurlOuterR, cy - knurlOuterR, knurlOuterR * 2.0f, knurlOuterR * 2.0f);
 
-        const float innerR = r * 0.64f;
-        juce::ColourGradient metalFace (juce::Colour (0xff2e323a), cx - innerR * 0.65f, cy - innerR * 0.75f,
-                                        juce::Colour (0xff16181d), cx + innerR * 0.65f, cy + innerR * 0.75f, false);
-        metalFace.addColour (0.48, juce::Colour (0xff23262d));
-        g.setGradientFill (metalFace);
-        g.fillEllipse (cx - innerR, cy - innerR, innerR * 2.0f, innerR * 2.0f);
+        constexpr int kNumTeeth = 38;
+        for (int t = 0; t < kNumTeeth; ++t)
+        {
+            const float a = (float) t * (juce::MathConstants<float>::twoPi / (float) kNumTeeth);
+            const float light = 0.5f + 0.5f * std::cos (a + 0.75f);
+            g.setColour (juce::Colour (0xff2b303a).interpolatedWith (juce::Colour (0xff8a93a4), light * 0.85f));
+            const float x1 = cx + knurlInnerR * std::cos (a);
+            const float y1 = cy + knurlInnerR * std::sin (a);
+            const float x2 = cx + knurlOuterR * std::cos (a);
+            const float y2 = cy + knurlOuterR * std::sin (a);
+            g.drawLine (x1, y1, x2, y2, juce::jmax (1.1f, r * 0.045f));
+        }
 
-        // Micro-anillos concentricos de torno metalico
-        g.setColour (juce::Colours::white.withAlpha (0.035f));
-        g.drawEllipse (cx - innerR * 0.78f, cy - innerR * 0.78f, innerR * 1.56f, innerR * 1.56f, 0.7f);
-        g.drawEllipse (cx - innerR * 0.52f, cy - innerR * 0.52f, innerR * 1.04f, innerR * 1.04f, 0.7f);
+        // Aro oscuro hundido entre dientes y tapa frontal
+        const float grooveR = r * 0.73f;
+        g.setColour (juce::Colour (0xff090b0e));
+        g.fillEllipse (cx - grooveR, cy - grooveR, grooveR * 2.0f, grooveR * 2.0f);
 
-        // Brillo specular superior en el bisel
-        g.setColour (juce::Colours::white.withAlpha (0.14f));
-        g.drawEllipse (cx - innerR, cy - innerR, innerR * 2.0f, innerR * 2.0f, 0.9f);
+        // 4. Cara metalica con reflexion conica anisotropica (4 lobulos: luz diagonal, sombra cruzada)
+        const float faceR = r * 0.65f;
+        constexpr int kSectors = 72;
+        const float stepA = juce::MathConstants<float>::twoPi / (float) kSectors;
+        for (int s = 0; s < kSectors; ++s)
+        {
+            const float a0 = (float) s * stepA;
+            const float a1 = a0 + stepA + 0.015f;
+            const float midA = 0.5f * (a0 + a1);
+            // Patron conico de 2 ciclos (brillo en arriba-izq y abajo-der, oscuro en cruz)
+            const float lobe = 0.5f + 0.5f * std::cos (2.0f * (midA + 0.65f));
+            const float topBias = 0.5f - 0.5f * std::sin (midA);
+            const float shade = juce::jlimit (0.0f, 1.0f, lobe * 0.78f + topBias * 0.22f);
 
-        // 4. Linea indicadora grabada en el metal + punto luminoso en el anillo
+            const juce::Colour col = juce::Colour (0xff242830).interpolatedWith (juce::Colour (0xff9aa3b2), shade);
+            juce::Path wedge;
+            wedge.startNewSubPath (cx, cy);
+            wedge.addArc (cx - faceR, cy - faceR, faceR * 2.0f, faceR * 2.0f, a0, a1, false);
+            wedge.closeSubPath();
+            g.setColour (col);
+            g.fillPath (wedge);
+        }
+
+        // Sombreado radial suave y filo metalico interior
+        juce::ColourGradient centerSpec (juce::Colours::white.withAlpha (0.16f), cx, cy,
+                                         juce::Colours::black.withAlpha (0.22f), cx + faceR, cy + faceR, true);
+        g.setGradientFill (centerSpec);
+        g.fillEllipse (cx - faceR, cy - faceR, faceR * 2.0f, faceR * 2.0f);
+
+        g.setColour (juce::Colours::white.withAlpha (0.26f));
+        g.drawEllipse (cx - faceR, cy - faceR, faceR * 2.0f, faceR * 2.0f, 1.0f);
+
+        // 5. Ranura luminosa grabada en el metal (capsula con glow en el color activo)
         const float dirX = std::cos (angle - juce::MathConstants<float>::halfPi);
         const float dirY = std::sin (angle - juce::MathConstants<float>::halfPi);
-        g.setColour (fillCol.brighter (0.45f).withAlpha (0.92f));
-        g.drawLine (cx + dirX * (innerR * 0.30f), cy + dirY * (innerR * 0.30f),
-                    cx + dirX * (innerR * 0.88f), cy + dirY * (innerR * 0.88f),
-                    juce::jmax (1.6f, thick * 0.52f));
+        const float slotStart = faceR * 0.44f;
+        const float slotEnd   = faceR * 0.88f;
+        const float sx1 = cx + dirX * slotStart;
+        const float sy1 = cy + dirY * slotStart;
+        const float sx2 = cx + dirX * slotEnd;
+        const float sy2 = cy + dirY * slotEnd;
+        const float slotW = juce::jmax (2.2f, r * 0.085f);
 
-        const float dotR = juce::jmax (2.6f, thick * 0.72f);
-        const float dx = cx + r * dirX;
-        const float dy = cy + r * dirY;
-        g.setColour (fillCol.withAlpha (0.38f));
-        g.fillEllipse (dx - dotR * 1.6f, dy - dotR * 1.6f, dotR * 3.2f, dotR * 3.2f);
+        g.setColour (fillCol.withAlpha (0.28f));
+        g.drawLine (sx1, sy1, sx2, sy2, slotW * 2.1f);
+        g.setColour (fillCol);
+        g.drawLine (sx1, sy1, sx2, sy2, slotW);
         g.setColour (fillCol.brighter (0.55f));
-        g.fillEllipse (dx - dotR, dy - dotR, dotR * 2.0f, dotR * 2.0f);
+        g.drawLine (sx1, sy1, sx2, sy2, slotW * 0.48f);
     }
 
     void drawLinearSlider (juce::Graphics& g, int x, int y, int width, int height,

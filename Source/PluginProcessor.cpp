@@ -293,7 +293,8 @@ void MiSinteProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     const int safeBlock = juce::jmax (2048, samplesPerBlock);
     for (auto& b : unitBusBuffers)
         b.setSize (2, safeBlock, false, true, true);
-    groupBusBuffer.setSize (2, safeBlock, false, true, true);
+    fxSendBuffer.setSize (2, safeBlock, false, true, true);
+    fxSendBuffer.clear();
 
     globalLfo.prepare (sampleRate);
     lastGain = apvts.getRawParameterValue ("volume")->load();
@@ -408,10 +409,8 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         }
     }
 
-    std::array<std::uint16_t, kNumRoutingUnits> masks {};
-    std::array<float, kNumRoutingUnits> mixes {};
-    std::array<bool, kNumRoutingUnits> unitActive {};
-    std::array<bool, kNumRoutingUnits> processed {};
+    fxSendBuffer.clear (0, numSamples);
+    std::uint16_t combinedMask = 0;
 
     for (size_t u = 0; u < (size_t) kNumRoutingUnits; ++u)
     {
@@ -423,52 +422,39 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         if (! isOn && mag < 1.0e-7f)
             continue;
 
-        unitActive[u] = true;
         const float mix = (unitFxMixRaws[u] != nullptr)
             ? juce::jlimit (0.0f, 1.0f, unitFxMixRaws[u]->load (std::memory_order_relaxed))
             : 1.0f;
-        mixes[u] = mix;
 
         std::uint16_t m = 0;
-        if (mix > 0.0001f)
-        {
-            for (int fx = 0; fx < 9; ++fx)
-                if (unitFxRaws[u][(size_t) fx] != nullptr && unitFxRaws[u][(size_t) fx]->load (std::memory_order_relaxed) > 0.5f)
-                    m |= (std::uint16_t) (1u << fx);
-        }
-        masks[u] = m;
+        for (int fx = 0; fx < 9; ++fx)
+            if (unitFxRaws[u][(size_t) fx] != nullptr && unitFxRaws[u][(size_t) fx]->load (std::memory_order_relaxed) > 0.5f)
+                m |= (std::uint16_t) (1u << fx);
 
-        // Parte seca (1 - mix) o 100% directa si no hay efectos conectados
-        const float dryGain = (m == 0) ? 1.0f : (1.0f - mix);
-        if (dryGain > 0.0001f)
+        if (m == 0 || mix <= 0.0001f)
         {
-            buffer.addFrom (0, 0, unitBusBuffers[u], 0, 0, numSamples, dryGain);
-            buffer.addFrom (1, 0, unitBusBuffers[u], 1, 0, numSamples, dryGain);
+            buffer.addFrom (0, 0, unitBusBuffers[u], 0, 0, numSamples);
+            buffer.addFrom (1, 0, unitBusBuffers[u], 1, 0, numSamples);
         }
-        if (m == 0)
-            processed[u] = true;
+        else
+        {
+            const float dry = 1.0f - mix;
+            if (dry > 0.0001f)
+            {
+                buffer.addFrom (0, 0, unitBusBuffers[u], 0, 0, numSamples, dry);
+                buffer.addFrom (1, 0, unitBusBuffers[u], 1, 0, numSamples, dry);
+            }
+            fxSendBuffer.addFrom (0, 0, unitBusBuffers[u], 0, 0, numSamples, mix);
+            fxSendBuffer.addFrom (1, 0, unitBusBuffers[u], 1, 0, numSamples, mix);
+            combinedMask |= m;
+        }
     }
 
-    for (size_t u = 0; u < (size_t) kNumRoutingUnits; ++u)
+    if (combinedMask != 0)
     {
-        if (! unitActive[u] || processed[u] || masks[u] == 0)
-            continue;
-
-        const std::uint16_t m = masks[u];
-        groupBusBuffer.clear (0, numSamples);
-        for (size_t v = u; v < (size_t) kNumRoutingUnits; ++v)
-        {
-            if (unitActive[v] && ! processed[v] && masks[v] == m)
-            {
-                processed[v] = true;
-                groupBusBuffer.addFrom (0, 0, unitBusBuffers[v], 0, 0, numSamples, mixes[v]);
-                groupBusBuffer.addFrom (1, 0, unitBusBuffers[v], 1, 0, numSamples, mixes[v]);
-            }
-        }
-
-        effectChain.processWithMask (groupBusBuffer, m, static_cast<double> (currentBpm));
-        buffer.addFrom (0, 0, groupBusBuffer, 0, 0, numSamples);
-        buffer.addFrom (1, 0, groupBusBuffer, 1, 0, numSamples);
+        effectChain.processWithMask (fxSendBuffer, combinedMask, static_cast<double> (currentBpm));
+        buffer.addFrom (0, 0, fxSendBuffer, 0, 0, numSamples);
+        buffer.addFrom (1, 0, fxSendBuffer, 1, 0, numSamples);
     }
     frkPreview.process (buffer);
     kldPreview.process (buffer,
