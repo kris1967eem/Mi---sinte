@@ -269,6 +269,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
         routeArpBtn[i].setClickingTogglesState (true);
         addToPage (0, routeArpBtn[i]);
     }
+    setupKnob (routeMixKnob, "MIX", "a_va_fx_mix", KnobFormat::Percent, kOrange);
 
     // --- Selector de generadores + LEDs ON/OFF ---
     for (int k = 0; k < diffrakt::kNumOscKinds; ++k)
@@ -1274,10 +1275,23 @@ void MiSinteEditor::rebindActiveUnit()
     filterSlotABtn.setToggleState (filterDisplay.getEditSlot() == 0, juce::dontSendNotification);
     filterSlotBBtn.setToggleState (filterDisplay.getEditSlot() == 1, juce::dontSendNotification);
 
+    static const juce::Colour kFxRouteColours[9] = {
+        juce::Colour (0xfff08a5d), // 0: DST
+        juce::Colour (0xff3fd0d4), // 1: EQ
+        juce::Colour (0xff8be04e), // 2: CHR
+        juce::Colour (0xffe0679f), // 3: PHS
+        juce::Colour (0xffe9b44c), // 4: FLG
+        juce::Colour (0xffb48cff), // 5: RNG (Violeta)
+        juce::Colour (0xff3fd0d4), // 6: DLY
+        juce::Colour (0xff8be04e), // 7: REV
+        juce::Colour (0xffe9b44c)  // 8: CMP
+    };
     for (int fx = 0; fx < 9; ++fx)
     {
         routeFxAttach[fx].reset();
-        routeFxBtn[fx].setOnColour (unitAccent, darkTxt);
+        const auto fxCol = kFxRouteColours[fx];
+        const auto fxTxt = fxCol.getPerceivedBrightness() > 0.55f ? juce::Colour (0xff0c0e14) : juce::Colours::white;
+        routeFxBtn[fx].setOnColour (fxCol, fxTxt);
         routeFxAttach[fx] = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
             proc.apvts, p + "fx" + juce::String (fx), routeFxBtn[fx]);
     }
@@ -1288,6 +1302,10 @@ void MiSinteEditor::rebindActiveUnit()
         routeArpAttach[arp] = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
             proc.apvts, p + "arp" + juce::String (arp + 1), routeArpBtn[arp]);
     }
+    routeMixKnob.accent = unitAccent;
+    routeMixKnob.slider.setColour (juce::Slider::rotarySliderFillColourId, unitAccent);
+    routeMixKnob.slider.setColour (juce::Slider::thumbColourId, unitAccent.brighter (0.5f));
+    rebindKnob (routeMixKnob, p + "fx_mix");
 
     if (isFm)
     {
@@ -1868,6 +1886,7 @@ void MiSinteEditor::updateOscVisibility()
 
     routingFxLabel.setVisible  (onOsc);
     routingArpLabel.setVisible (onOsc);
+    setKnobVisible (routeMixKnob, onOsc);
     for (int i = 0; i < 9; ++i)
         routeFxBtn[i].setVisible (onOsc);
     for (int i = 0; i < 4; ++i)
@@ -1967,7 +1986,10 @@ void MiSinteEditor::updateOscVisibility()
     smpSyncBtn.setVisible       (onOsc && isSampler);
     smpWarpInfoLabel.setVisible (onOsc && isSampler);
 
-    fmAlgoPanel.setVisible      (onOsc && isFm);
+    const bool isFmAlgo = isFm && (fmSubTab == 1);
+    fmSubOpsBtn.setButtonText   ("OPERATORS");
+    fmSubTuneBtn.setButtonText  ("ALGO & FB");
+    fmAlgoPanel.setVisible      (onOsc && isFmAlgo);
     fmSubOpsBtn.setVisible      (onOsc && isFm);
     fmSubTuneBtn.setVisible     (onOsc && isFm);
     fmOperatorsPanel.setVisible (onOsc && isFmOps);
@@ -2457,21 +2479,14 @@ void MiSinteEditor::paint (juce::Graphics& g)
     const float s = (float) getWidth() / (float) kDesignW;
     auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
 
-    juce::ColourGradient bgGrad (juce::Colour (0xff090c14), 0.0f, 0.0f,
-                                 juce::Colour (0xff0e1422), 0.0f, (float) getHeight(), false);
+    juce::ColourGradient bgGrad (juce::Colour (0xff101114), 0.0f, 0.0f,
+                                 juce::Colour (0xff14161a), 0.0f, (float) getHeight(), false);
     g.setGradientFill (bgGrad);
     g.fillAll();
 
-    juce::ColourGradient ambientGlow (juce::Colour (0xff1c5b96).withAlpha (0.20f),
-                                      (float) getWidth() * 0.5f, (float) S (240),
-                                      juce::Colours::transparentBlack,
-                                      (float) getWidth() * 0.5f, (float) S (550), true);
-    g.setGradientFill (ambientGlow);
-    g.fillRect (0, 0, getWidth(), getHeight());
-
-    g.setColour (juce::Colour (0xff0c1019).withAlpha (0.88f));
+    g.setColour (juce::Colour (0xff131519));
     g.fillRect (0, 0, getWidth(), S (kSubTop));
-    g.setColour (juce::Colour (0xff274770).withAlpha (0.75f));
+    g.setColour (juce::Colour (0xff2e323b));
     g.drawHorizontalLine (S (39), 0.0f, (float) getWidth());
     g.drawHorizontalLine (S (kSubTop - 1), 0.0f, (float) getWidth());
 
@@ -2489,15 +2504,15 @@ void MiSinteEditor::paint (juce::Graphics& g)
                             && (allOnRaws[(size_t) layer][(size_t) o]->load (std::memory_order_relaxed) > 0.5f);
             if (on)
                 layerHasActive[layer] = true;
-            g.setColour (on ? diffrakt::oscAccent (o) : juce::Colour (0xff2c3346));
+            g.setColour (on ? diffrakt::oscAccent (o) : juce::Colour (0xff2c303a));
             g.fillEllipse ((float) S (baseX + o * 5), (float) S (32), 3.0f * s, 3.0f * s);
         }
     }
 
     const auto presetRect = juce::Rectangle<float> ((float) S (266), (float) S (6), (float) S (278), (float) S (26));
-    g.setColour (juce::Colour (0xff070a10));
+    g.setColour (juce::Colour (0xff0c0d10));
     g.fillRoundedRectangle (presetRect, 5.0f * s);
-    g.setColour (juce::Colour (0xff2a4870));
+    g.setColour (juce::Colour (0xff343842));
     g.drawRoundedRectangle (presetRect, 5.0f * s, 1.0f);
     g.setColour (juce::Colours::white.withAlpha (0.85f));
     g.setFont (juce::Font (juce::FontOptions (11.5f * s)));
@@ -2514,7 +2529,7 @@ void MiSinteEditor::paint (juce::Graphics& g)
         const float oy = (float) S (50);
         const float od = 11.0f * s;
         const bool lit = layerHasActive[l];
-        const juce::Colour orbCol = lit ? kOrange : juce::Colour (0xff2f3648);
+        const juce::Colour orbCol = lit ? kOrange : juce::Colour (0xff323640);
         if (lit)
         {
             g.setColour (orbCol.withAlpha (0.35f));
@@ -2538,18 +2553,16 @@ void MiSinteEditor::paint (juce::Graphics& g)
         const auto r = juce::Rectangle<float> ((float) S (x), (float) S (y), (float) S (w), (float) S (h));
         const float rad = 9.0f * s;
 
-        g.setColour (juce::Colour (0xff2b88d8).withAlpha (0.09f));
-        g.drawRoundedRectangle (r.expanded (2.0f), rad + 2.0f, 3.0f);
-        g.setColour (juce::Colour (0xff3aaeff).withAlpha (0.14f));
-        g.drawRoundedRectangle (r.expanded (0.8f), rad + 0.8f, 1.5f);
+        g.setColour (juce::Colours::black.withAlpha (0.28f));
+        g.drawRoundedRectangle (r.expanded (1.2f), rad + 1.2f, 2.0f);
 
-        juce::ColourGradient glass (juce::Colour (0xff131926).withAlpha (0.94f), r.getX(), r.getY(),
-                                    juce::Colour (0xff0b0f18).withAlpha (0.96f), r.getX(), r.getBottom(), false);
+        juce::ColourGradient glass (juce::Colour (0xff191b20), r.getX(), r.getY(),
+                                    juce::Colour (0xff121418), r.getX(), r.getBottom(), false);
         g.setGradientFill (glass);
         g.fillRoundedRectangle (r, rad);
 
-        juce::ColourGradient rim (juce::Colour (0xff3b7bb8).withAlpha (0.75f), r.getX(), r.getY(),
-                                  juce::Colour (0xff1f3654).withAlpha (0.55f), r.getX(), r.getBottom(), false);
+        juce::ColourGradient rim (juce::Colour (0xff3c404a), r.getX(), r.getY(),
+                                  juce::Colour (0xff262930), r.getX(), r.getBottom(), false);
         g.setGradientFill (rim);
         g.drawRoundedRectangle (r, rad, 1.15f);
 
@@ -2662,18 +2675,20 @@ void MiSinteEditor::resized()
     pageArpBtn.setBounds    (S (602), S (44), S (68), S (24));
     outputVolSlider.setBounds (S (816), S (42), S (168), S (18));
 
-    // --- Columna izquierda: ROUTING (9 Effects + 4 ARPs) ---
-    routingFxLabel.setBounds  (S (22), S (104), S (80), S (14));
+    // --- Columna izquierda: ROUTING (9 Effects + 4 ARPs + Knob MIX) ---
+    routingFxLabel.setBounds  (S (22), S (102), S (80), S (14));
     for (int i = 0; i < 9; ++i)
     {
         const int col = i % 5;
         const int row = i / 5;
-        routeFxBtn[i].setBounds (S (22 + col * 51), S (120 + row * 24), S (48), S (20));
+        routeFxBtn[i].setBounds (S (22 + col * 38), S (118 + row * 23), S (35), S (19));
     }
 
-    routingArpLabel.setBounds (S (22), S (172), S (60), S (14));
+    routingArpLabel.setBounds (S (22), S (168), S (60), S (14));
     for (int i = 0; i < 4; ++i)
-        routeArpBtn[i].setBounds (S (22 + i * 64), S (188), S (60), S (22));
+        routeArpBtn[i].setBounds (S (22 + i * 47), S (184), S (44), S (22));
+
+    placeKnob (routeMixKnob, 214, 108, 62, 76, s);
 
     // --- Columna izquierda: TUNING & UNISON ---
     octCtrl.setBounds   (S (20),  S (248), S (50), S (42));
