@@ -426,6 +426,7 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         }
     }
 
+    buffer.clear (0, numSamples);
     fxSendBuffer.clear (0, numSamples);
     std::uint16_t combinedMask = 0;
 
@@ -482,9 +483,11 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             }
         }
     }
-    else if (prevCombinedMask != 0)
+    else
     {
-        effectChain.reset();
+        effectChain.processWithMask (fxSendBuffer, 0, static_cast<double> (currentBpm));
+        if (prevCombinedMask != 0)
+            effectChain.reset();
     }
     prevCombinedMask = combinedMask;
     frkPreview.process (buffer);
