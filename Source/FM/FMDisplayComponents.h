@@ -848,9 +848,8 @@ class FMOperatorsPanel final : public juce::Component
 public:
     FMOperatorsPanel (juce::AudioProcessorValueTreeState& state,
                       std::function<void (int)> onSelectOpFn)
-        : apvts (state), envDisplay (state), onSelectOp (std::move (onSelectOpFn))
+        : apvts (state), onSelectOp (std::move (onSelectOpFn))
     {
-        addAndMakeVisible (envDisplay);
         for (int k = 0; k < fm_synth::kNumOperators; ++k)
         {
             rows[(size_t) k] = std::make_unique<FMOperatorRow> (state, k, [this] (int idx)
@@ -870,7 +869,6 @@ public:
         algoRaw = apvts.getRawParameterValue (unitPrefix + "fm_algo");
         for (auto& r : rows)
             r->setUnitPrefix (unitPrefix);
-        envDisplay.setPrefixAndOperator (unitPrefix, selectedOp);
         refresh();
     }
 
@@ -879,8 +877,6 @@ public:
         selectedOp = juce::jlimit (0, fm_synth::kNumOperators - 1, opIdx);
         for (int k = 0; k < fm_synth::kNumOperators; ++k)
             rows[(size_t) k]->setSelected (k == selectedOp);
-        if (unitPrefix.isNotEmpty())
-            envDisplay.setPrefixAndOperator (unitPrefix, selectedOp);
     }
 
     int getSelectedOperator() const noexcept { return selectedOp; }
@@ -893,17 +889,15 @@ public:
         const auto& def = fm_synth::getFMAlgorithms()[(size_t) algoIdx];
         for (int k = 0; k < fm_synth::kNumOperators; ++k)
             rows[(size_t) k]->refresh (def.isCarrier[k]);
-        envDisplay.repaint();
     }
 
     void resized() override
     {
-        const float s = (float) getWidth() / 360.0f;
-        auto S = [s] (float v) { return juce::roundToInt (v * s); };
-
-        envDisplay.setBounds (0, 0, getWidth(), S (74.0f));
+        const int h = getHeight();
+        const int gap = 4;
+        const int rowH = juce::jmax (24, (h - gap * (fm_synth::kNumOperators - 1)) / fm_synth::kNumOperators);
         for (int k = 0; k < fm_synth::kNumOperators; ++k)
-            rows[(size_t) k]->setBounds (0, S (78.0f + (float) k * 46.0f), getWidth(), S (43.0f));
+            rows[(size_t) k]->setBounds (0, k * (rowH + gap), getWidth(), rowH);
     }
 
 private:
@@ -912,7 +906,6 @@ private:
     int selectedOp = 0;
     std::atomic<float>* algoRaw = nullptr;
 
-    FMEnvelopeDisplay envDisplay;
     std::array<std::unique_ptr<FMOperatorRow>, fm_synth::kNumOperators> rows;
     std::function<void (int)> onSelectOp;
 };
