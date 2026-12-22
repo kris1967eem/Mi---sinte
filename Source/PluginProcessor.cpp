@@ -114,8 +114,7 @@ MiSinteProcessor::MiSinteProcessor()
 
             const size_t rIdx = (size_t) (layer * diffrakt::kNumOscKinds + osc);
             unitBusBuffers[rIdx].setSize (2, 2048);
-            u.busOutL = unitBusBuffers[rIdx].getWritePointer (0);
-            u.busOutR = unitBusBuffers[rIdx].getWritePointer (1);
+            u.busBuffer = &unitBusBuffers[rIdx];
             unitOnRaws[rIdx] = u.on;
             for (int fx = 0; fx < 9; ++fx)
                 unitFxRaws[rIdx][(size_t) fx] = apvts.getRawParameterValue (p + "fx" + juce::String (fx));
@@ -195,8 +194,7 @@ MiSinteProcessor::MiSinteProcessor()
     {
         const size_t sIdx = (size_t) (diffrakt::kNumLayers * diffrakt::kNumOscKinds + 1);
         unitBusBuffers[sIdx].setSize (2, 2048);
-        vp.samplerBusOutL = unitBusBuffers[sIdx].getWritePointer (0);
-        vp.samplerBusOutR = unitBusBuffers[sIdx].getWritePointer (1);
+        vp.samplerBusBuffer = &unitBusBuffers[sIdx];
         unitOnRaws[sIdx] = vp.sampler.on;
         for (int fx = 0; fx < 9; ++fx)
             unitFxRaws[sIdx][(size_t) fx] = apvts.getRawParameterValue ("smp_fx" + juce::String (fx));

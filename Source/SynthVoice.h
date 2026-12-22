@@ -118,17 +118,15 @@ struct OscUnitParams
     std::shared_ptr<const klouds::KloudsSnapshot> kldSnapshot;
     klouds::KloudsDisplayState* dispKld = nullptr;
 
-    FilterDisplayState* dispFilter = nullptr;
-    WtDisplayState*     dispWt     = nullptr;
-    float*              busOutL    = nullptr;
-    float*              busOutR    = nullptr;
+    FilterDisplayState*       dispFilter = nullptr;
+    WtDisplayState*           dispWt     = nullptr;
+    juce::AudioBuffer<float>* busBuffer  = nullptr;
 };
 struct VoiceParams
 {
     OscUnitParams units[diffrakt::kNumLayers][diffrakt::kNumOscKinds];
     SamplerParams sampler;
-    float* samplerBusOutL = nullptr;
-    float* samplerBusOutR = nullptr;
+    juce::AudioBuffer<float>* samplerBusBuffer = nullptr;
 
     std::atomic<float>* lfoWave[kNumLfos]       {};
     std::atomic<float>* lfoRate[kNumLfos]       {};
@@ -814,18 +812,11 @@ public:
 
             if (samplerEngine.isActive())
             {
-                if (params.samplerBusOutL != nullptr && params.samplerBusOutR != nullptr)
-                {
-                    float* smpChans[2] = { params.samplerBusOutL, params.samplerBusOutR };
-                    juce::AudioBuffer<float> smpView (smpChans, 2, out.getNumSamples());
-                    samplerEngine.renderChunk (params.sampler, smpView, startSample + blockOff, chunk,
-                                               isNewestNote && (blockOff + chunk >= numSamples));
-                }
-                else
-                {
-                    samplerEngine.renderChunk (params.sampler, out, startSample + blockOff, chunk,
-                                               isNewestNote && (blockOff + chunk >= numSamples));
-                }
+                auto& targetBuf = (params.samplerBusBuffer != nullptr && params.samplerBusBuffer->getNumSamples() >= out.getNumSamples())
+                                      ? *params.samplerBusBuffer
+                                      : out;
+                samplerEngine.renderChunk (params.sampler, targetBuf, startSample + blockOff, chunk,
+                                           isNewestNote && (blockOff + chunk >= numSamples));
             }
         }
 
@@ -1336,8 +1327,11 @@ private:
         }
         const double resoEff = juce::jlimit (0.0, 1.0, resoBase + lfoReso);
 
-        float* outL = (up.busOutL != nullptr) ? up.busOutL : out.getWritePointer (0);
-        float* outR = (up.busOutR != nullptr) ? up.busOutR : ((out.getNumChannels() > 1) ? out.getWritePointer (1) : nullptr);
+        auto& targetBuf = (up.busBuffer != nullptr && up.busBuffer->getNumSamples() >= out.getNumSamples())
+                              ? *up.busBuffer
+                              : out;
+        float* outL = targetBuf.getWritePointer (0);
+        float* outR = (targetBuf.getNumChannels() > 1) ? targetBuf.getWritePointer (1) : nullptr;
 
         if (isKld)
         {
