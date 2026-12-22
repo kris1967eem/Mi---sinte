@@ -123,11 +123,15 @@ public:
     // --- Hilo de audio ----------------------------------------------------------------------
     void process (juce::AudioBuffer<float>& buffer, double bpm) noexcept
     {
+        processWithMask (buffer, 0x01FFu, bpm);
+    }
+
+    void processWithMask (juce::AudioBuffer<float>& buffer, std::uint16_t effectMask, double bpm) noexcept
+    {
         const int total = buffer.getNumSamples();
-        if (total <= 0 || buffer.getNumChannels() < 2)
+        if (total <= 0 || buffer.getNumChannels() < 2 || effectMask == 0)
             return;
 
-        // Cambio de orden pedido desde fuera
         const EffectOrder requested = getOrder();
         if (phase == Phase::Stable)
         {
@@ -153,9 +157,8 @@ public:
             if (phase != Phase::Stable)
                 len = std::min (len, counter);
 
-            processSegment (channels, pos, len, bpm);
+            processSegment (channels, pos, len, effectMask, bpm);
 
-            // Rampa de bajada (con el orden antiguo) o de subida (con el nuevo)
             if (phase == Phase::FadeOut)
             {
                 for (int i = 0; i < len; ++i)
@@ -182,7 +185,7 @@ public:
                 counter -= len;
                 if (counter <= 0)
                 {
-                    activeOrder = pendingOrder;   // aqui cambia el orden de proceso
+                    activeOrder = pendingOrder;
                     phase = Phase::FadeIn;
                     counter = rampSamples;
                 }
@@ -197,22 +200,24 @@ public:
                 }
             }
         }
-
     }
 
 private:
     enum class Phase { Stable, FadeOut, FadeIn };
 
-    void processSegment (float* const* channels, int start, int len, double bpm) noexcept
+    void processSegment (float* const* channels, int start, int len, std::uint16_t effectMask, double bpm) noexcept
     {
         if (len <= 0)
             return;
 
-        juce::AudioBuffer<float> view (channels, 2, start, len);   // vista sin copia ni reserva
+        juce::AudioBuffer<float> view (channels, 2, start, len);
 
         for (size_t i = 0; i < activeOrder.size(); ++i)
         {
             const size_t id = activeOrder[i];
+            if ((effectMask & (1u << id)) == 0)
+                continue;
+
             IEffect* module = modules[id].get();
             if (module == nullptr)
                 continue;

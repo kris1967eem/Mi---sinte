@@ -111,6 +111,14 @@ MiSinteProcessor::MiSinteProcessor()
             }
 
             u.dispFilter = &filterDisplays[(size_t) layer][(size_t) osc];
+
+            const size_t rIdx = (size_t) (layer * diffrakt::kNumOscKinds + osc);
+            unitBusBuffers[rIdx].setSize (2, 2048);
+            u.busOutL = unitBusBuffers[rIdx].getWritePointer (0);
+            u.busOutR = unitBusBuffers[rIdx].getWritePointer (1);
+            unitOnRaws[rIdx] = u.on;
+            for (int fx = 0; fx < 9; ++fx)
+                unitFxRaws[rIdx][(size_t) fx] = apvts.getRawParameterValue (p + "fx" + juce::String (fx));
         }
     }
     noiseParams.on         = apvts.getRawParameterValue ("noise_on");
@@ -137,6 +145,14 @@ MiSinteProcessor::MiSinteProcessor()
     noiseParams.fsustain   = apvts.getRawParameterValue ("noise_fsustain");
     noiseParams.frelease   = apvts.getRawParameterValue ("noise_frelease");
     noiseParams.dispFilter = &noiseFilterDisplay;
+
+    {
+        const size_t nIdx = (size_t) (diffrakt::kNumLayers * diffrakt::kNumOscKinds);
+        unitBusBuffers[nIdx].setSize (2, 2048);
+        unitOnRaws[nIdx] = noiseParams.on;
+        for (int fx = 0; fx < 9; ++fx)
+            unitFxRaws[nIdx][(size_t) fx] = apvts.getRawParameterValue ("noise_fx" + juce::String (fx));
+    }
 
     vp.sampler.on             = apvts.getRawParameterValue ("smp_on");
     vp.sampler.vol            = apvts.getRawParameterValue ("smp_vol");
@@ -173,6 +189,16 @@ MiSinteProcessor::MiSinteProcessor()
     vp.sampler.data           = samplerData;
     vp.sampler.dispPlayhead01 = &samplerPlayhead01;
     vp.sampler.dispFilter     = &samplerFilterDisplay;
+
+    {
+        const size_t sIdx = (size_t) (diffrakt::kNumLayers * diffrakt::kNumOscKinds + 1);
+        unitBusBuffers[sIdx].setSize (2, 2048);
+        vp.samplerBusOutL = unitBusBuffers[sIdx].getWritePointer (0);
+        vp.samplerBusOutR = unitBusBuffers[sIdx].getWritePointer (1);
+        unitOnRaws[sIdx] = vp.sampler.on;
+        for (int fx = 0; fx < 9; ++fx)
+            unitFxRaws[sIdx][(size_t) fx] = apvts.getRawParameterValue ("smp_fx" + juce::String (fx));
+    }
 
     vp.bpm = &hostBpm;
     vp.pbRange = apvts.getRawParameterValue ("pbRange");
@@ -261,6 +287,11 @@ void MiSinteProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     noiseFilterDisplay.sampleRate.store ((float) sampleRate, std::memory_order_relaxed);
     samplerFilterDisplay.sampleRate.store ((float) sampleRate, std::memory_order_relaxed);
 
+    const int safeBlock = juce::jmax (2048, samplesPerBlock);
+    for (auto& b : unitBusBuffers)
+        b.setSize (2, safeBlock, false, true, true);
+    groupBusBuffer.setSize (2, safeBlock, false, true, true);
+
     globalLfo.prepare (sampleRate);
     lastGain = apvts.getRawParameterValue ("volume")->load();
     effectChain.prepare (sampleRate, samplesPerBlock);
@@ -344,8 +375,18 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     chordCapture.process (midi, buffer.getNumSamples(), getSampleRate(), userChord);
     globalLfo.renderBlock (buffer.getNumSamples(), retrigSample);
 
-    synth.renderNextBlock (buffer, midi, 0, buffer.getNumSamples());
-    noiseEngine.process (buffer, noiseParams);
+    const int numSamples = buffer.getNumSamples();
+    for (auto& b : unitBusBuffers)
+        if (b.getNumSamples() >= numSamples)
+            b.clear (0, numSamples);
+
+    synth.renderNextBlock (buffer, midi, 0, numSamples);
+
+    {
+        const size_t nIdx = (size_t) (diffrakt::kNumLayers * diffrakt::kNumOscKinds);
+        if (unitBusBuffers[nIdx].getNumSamples() >= numSamples)
+            noiseEngine.process (unitBusBuffers[nIdx], noiseParams);
+    }
 
     int activeAfter = 0;
     for (int v = 0; v < synth.getNumVoices(); ++v)
@@ -364,7 +405,44 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         }
     }
 
-    effectChain.process (buffer, static_cast<double> (currentBpm));
+    std::array<std::uint16_t, kNumRoutingUnits> masks {};
+    std::array<bool, kNumRoutingUnits> processed {};
+    for (size_t u = 0; u < (size_t) kNumRoutingUnits; ++u)
+    {
+        std::uint16_t m = 0;
+        for (int fx = 0; fx < 9; ++fx)
+            if (unitFxRaws[u][(size_t) fx] != nullptr && unitFxRaws[u][(size_t) fx]->load (std::memory_order_relaxed) > 0.5f)
+                m |= (std::uint16_t) (1u << fx);
+        masks[u] = m;
+    }
+
+    for (size_t u = 0; u < (size_t) kNumRoutingUnits; ++u)
+    {
+        if (processed[u] || unitBusBuffers[u].getNumSamples() < numSamples)
+            continue;
+
+        const bool isUnitOn = (unitOnRaws[u] != nullptr) && (unitOnRaws[u]->load (std::memory_order_relaxed) > 0.5f);
+        if (! isUnitOn && u >= (size_t) (diffrakt::kNumLayers * diffrakt::kNumOscKinds))
+            continue;
+
+        const std::uint16_t m = masks[u];
+        groupBusBuffer.clear (0, numSamples);
+        for (size_t v = u; v < (size_t) kNumRoutingUnits; ++v)
+        {
+            if (! processed[v] && masks[v] == m && unitBusBuffers[v].getNumSamples() >= numSamples)
+            {
+                processed[v] = true;
+                groupBusBuffer.addFrom (0, 0, unitBusBuffers[v], 0, 0, numSamples);
+                groupBusBuffer.addFrom (1, 0, unitBusBuffers[v], 1, 0, numSamples);
+            }
+        }
+
+        if (m != 0)
+            effectChain.processWithMask (groupBusBuffer, m, static_cast<double> (currentBpm));
+
+        buffer.addFrom (0, 0, groupBusBuffer, 0, 0, numSamples);
+        buffer.addFrom (1, 0, groupBusBuffer, 1, 0, numSamples);
+    }
     frkPreview.process (buffer);
     kldPreview.process (buffer,
                         kldSnapshots[0], kloudsStores[0].display.previewSlice.load (std::memory_order_relaxed),

@@ -120,11 +120,15 @@ struct OscUnitParams
 
     FilterDisplayState* dispFilter = nullptr;
     WtDisplayState*     dispWt     = nullptr;
+    float*              busOutL    = nullptr;
+    float*              busOutR    = nullptr;
 };
 struct VoiceParams
 {
     OscUnitParams units[diffrakt::kNumLayers][diffrakt::kNumOscKinds];
     SamplerParams sampler;
+    float* samplerBusOutL = nullptr;
+    float* samplerBusOutR = nullptr;
 
     std::atomic<float>* lfoWave[kNumLfos]       {};
     std::atomic<float>* lfoRate[kNumLfos]       {};
@@ -809,8 +813,20 @@ public:
             }
 
             if (samplerEngine.isActive())
-                samplerEngine.renderChunk (params.sampler, out, startSample + blockOff, chunk,
-                                           isNewestNote && (blockOff + chunk >= numSamples));
+            {
+                if (params.samplerBusOutL != nullptr && params.samplerBusOutR != nullptr)
+                {
+                    float* smpChans[2] = { params.samplerBusOutL, params.samplerBusOutR };
+                    juce::AudioBuffer<float> smpView (smpChans, 2, out.getNumSamples());
+                    samplerEngine.renderChunk (params.sampler, smpView, startSample + blockOff, chunk,
+                                               isNewestNote && (blockOff + chunk >= numSamples));
+                }
+                else
+                {
+                    samplerEngine.renderChunk (params.sampler, out, startSample + blockOff, chunk,
+                                               isNewestNote && (blockOff + chunk >= numSamples));
+                }
+            }
         }
 
         bool anyAlive = samplerEngine.isActive();
@@ -1320,8 +1336,8 @@ private:
         }
         const double resoEff = juce::jlimit (0.0, 1.0, resoBase + lfoReso);
 
-        float* outL = out.getWritePointer (0);
-        float* outR = (out.getNumChannels() > 1) ? out.getWritePointer (1) : nullptr;
+        float* outL = (up.busOutL != nullptr) ? up.busOutL : out.getWritePointer (0);
+        float* outR = (up.busOutR != nullptr) ? up.busOutR : ((out.getNumChannels() > 1) ? out.getWritePointer (1) : nullptr);
 
         if (isKld)
         {

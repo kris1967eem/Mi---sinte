@@ -69,6 +69,11 @@ namespace diffrakt_layout
                 layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "drive", 1 },     label + "Filter Drive", NormalisableRange<float> (0.0f, 24.0f), 0.0f));
                 layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "cf_morph", 1 },  label + "Filter Morph", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
 
+                for (int fx = 0; fx < 9; ++fx)
+                    layout.add (std::make_unique<AudioParameterBool> (ParameterID { p + "fx" + String (fx), 1 }, label + "FX " + String (fx + 1), true));
+                for (int arp = 1; arp <= 4; ++arp)
+                    layout.add (std::make_unique<AudioParameterBool> (ParameterID { p + "arp" + String (arp), 1 }, label + "ARP " + String (arp), false));
+
                 layout.add (std::make_unique<AudioParameterFloat> (ParameterID { p + "attack", 1 },  label + "Attack",  timeRange (10.0f), 0.01f));
                 layout.add (std::make_unique<AudioParameterFloat> (ParameterID { p + "decay", 1 },   label + "Decay",   timeRange (10.0f), 0.3f));
                 layout.add (std::make_unique<AudioParameterFloat> (ParameterID { p + "sustain", 1 }, label + "Sustain", NormalisableRange<float> (0.0f, 1.0f), 0.7f));
@@ -137,6 +142,10 @@ namespace diffrakt_layout
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_keytrack", 1 },  "Noise Key Track", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_drive", 1 },     "Noise Filter Drive", NormalisableRange<float> (0.0f, 24.0f), 0.0f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_cf_morph", 1 },  "Noise Filter Morph", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
+        for (int fx = 0; fx < 9; ++fx)
+            layout.add (std::make_unique<AudioParameterBool> (ParameterID { "noise_fx" + String (fx), 1 }, "Noise FX " + String (fx + 1), true));
+        for (int arp = 1; arp <= 4; ++arp)
+            layout.add (std::make_unique<AudioParameterBool> (ParameterID { "noise_arp" + String (arp), 1 }, "Noise ARP " + String (arp), false));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_attack", 1 },    "Noise Attack", timeRange (10.0f), 0.005f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_decay", 1 },     "Noise Decay", timeRange (10.0f), 0.3f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_sustain", 1 },   "Noise Sustain", NormalisableRange<float> (0.0f, 1.0f), 1.0f));
@@ -169,6 +178,10 @@ namespace diffrakt_layout
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_keytrack", 1 },  "Sampler Key Track", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_drive", 1 },     "Sampler Filter Drive", NormalisableRange<float> (0.0f, 24.0f), 0.0f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_cf_morph", 1 },  "Sampler Filter Morph", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
+        for (int fx = 0; fx < 9; ++fx)
+            layout.add (std::make_unique<AudioParameterBool> (ParameterID { "smp_fx" + String (fx), 1 }, "Sampler FX " + String (fx + 1), true));
+        for (int arp = 1; arp <= 4; ++arp)
+            layout.add (std::make_unique<AudioParameterBool> (ParameterID { "smp_arp" + String (arp), 1 }, "Sampler ARP " + String (arp), false));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_attack", 1 },    "Sampler Attack", timeRange (10.0f), 0.005f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_decay", 1 },     "Sampler Decay", timeRange (10.0f), 0.3f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_sustain", 1 },   "Sampler Sustain", NormalisableRange<float> (0.0f, 1.0f), 1.0f));
