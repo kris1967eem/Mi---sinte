@@ -8,6 +8,7 @@
 #include "LfoWaveDisplay.h"
 #include "FilterResponseDisplay.h"
 #include "FilterAdsrDisplay.h"
+#include "AmpAdsrDisplay.h"
 #include "DraggableValueControl.h"
 #include "FM/FMDisplayComponents.h"
 #include "EffectsPage.h"
@@ -34,9 +35,9 @@ private:
         Discrete,
         Percent,
         Bipolar,
-        Decibels,      // muestra el valor real en dB (GAIN del granular)
-        GrainCount,    // DENSITY del granular: % en modo libre, granos por paso en Tempo Sync
-        Ratio          // multiplicador de frecuencia (FM RATIO en FRAKMENTS)
+        Decibels,
+        GrainCount,
+        Ratio
     };
 
     struct Knob
@@ -44,9 +45,9 @@ private:
         juce::Slider slider;
         juce::Label label;
         KnobFormat format = KnobFormat::Percent;
+        juce::Colour accent { 0xffe9b44c };
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attach;
     };
-
     struct LfoUI
     {
         juce::Label title, destL, syncL, waveName;
@@ -116,7 +117,6 @@ private:
     static void setKnobEnabled (Knob& k, bool enabled);
     static void setKnobVisible (Knob& k, bool visible);
     static void scaleLabel (juce::Label& l, float s);
-
     MiSinteProcessor& proc;
     DiffraktLookAndFeel lookAndFeel;
     static constexpr int kTabNs = diffrakt::kNumOscKinds;
@@ -147,15 +147,29 @@ private:
     juce::Slider outputVolSlider;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> outputVolAttach;
 
+    // --- Panel izquierdo ROUTING (9 Effects + 4 ARPs por unidad) ---
+    juce::Label routingFxLabel, routingArpLabel;
+    FlatPillButton routeFxBtn[9] {
+        FlatPillButton ("DST"), FlatPillButton ("EQ"),  FlatPillButton ("CHR"),
+        FlatPillButton ("PHS"), FlatPillButton ("FLG"), FlatPillButton ("RNG"),
+        FlatPillButton ("DLY"), FlatPillButton ("REV"), FlatPillButton ("CMP")
+    };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> routeFxAttach[9];
+
+    FlatPillButton routeArpBtn[4] {
+        FlatPillButton ("1"), FlatPillButton ("2"), FlatPillButton ("3"), FlatPillButton ("4")
+    };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> routeArpAttach[4];
+
     // --- Selector de generadores + LEDs ON/OFF ---
     RoundLedButton oscLedBtn[diffrakt::kNumOscKinds] {
         RoundLedButton ("", juce::Colour (0xfff5842a)),
-        RoundLedButton ("", juce::Colour (0xfff5842a)),
-        RoundLedButton ("", juce::Colour (0xfff5842a)),
-        RoundLedButton ("", juce::Colour (0xfff5842a)),
-        RoundLedButton ("", juce::Colour (0xfff5842a)),
-        RoundLedButton ("", juce::Colour (0xfff5842a)),
-        RoundLedButton ("", juce::Colour (0xfff5842a))
+        RoundLedButton ("", juce::Colour (0xff36d8e6)),
+        RoundLedButton ("", juce::Colour (0xff8be04e)),
+        RoundLedButton ("", juce::Colour (0xffe85ca8)),
+        RoundLedButton ("", juce::Colour (0xffb48cff)),
+        RoundLedButton ("", juce::Colour (0xff2ee6a6)),
+        RoundLedButton ("", juce::Colour (0xff38bdf8))
     };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> oscOnAttach[diffrakt::kNumOscKinds];
 
@@ -167,10 +181,9 @@ private:
     FlatPillButton oscFrkBtn { "FRK", juce::Colour (0xff2ee6a6), juce::Colour (0xff081814) };
     FlatPillButton oscKldBtn { "KLD", juce::Colour (0xff38bdf8), juce::Colour (0xff07131d) };
     FlatPillButton oscNsBtn  { "N/S", juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
-
     // --- Sub-conmutador NOISE / SAMPLER dentro de N/S ---
-    RoundLedButton nsNoiseLedBtn { "", juce::Colour (0xfff5842a) };
-    RoundLedButton nsSmpLedBtn   { "", juce::Colour (0xfff5842a) };
+    RoundLedButton nsNoiseLedBtn { "", juce::Colour (0xfff2ba49) };
+    RoundLedButton nsSmpLedBtn   { "", juce::Colour (0xfff2ba49) };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> noiseOnAttach, smpOnAttach;
     FlatPillButton nsNoiseBtn { "NOISE",   juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
     FlatPillButton nsSmpBtn   { "SAMPLER", juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
@@ -261,9 +274,12 @@ private:
     Knob kldNodeDetail, kldNodeNoise, kldNodePan, kldNodeLevel;
     bool kldSyncingKnobs = false;
 
-    // --- Pagina OSC comun ---
+    // --- Pagina OSC comun (nueva distribucion v2) ---
     WaveformDisplay waveDisplay;
     FilterResponseDisplay filterDisplay;
+    AmpAdsrDisplay ampAdsrDisplay;
+    FilterAdsrDisplay filterAdsrDisplay;
+
     juce::Slider oscVolSlider;
     juce::Label oscVolLabel;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> oscVolAttach;
@@ -271,9 +287,9 @@ private:
     FlatPillButton syncBtn  { "SYNC",  juce::Colour (0xfff5842a), juce::Colour (0xff1a1006) };
     FlatPillButton resetBtn { "RESET", juce::Colour (0xfff5842a), juce::Colour (0xff1a1006) };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> syncA, resetA;
-    Knob pulseWidth, syncFreq;
+    Knob pulseWidth, syncFreq, vaTiltKnob;
 
-    Knob octave, semi, fine, drift, glide;
+    DraggableValueControl octCtrl, semiCtrl, fineCtrl, driftCtrl, glideCtrl;
 
     Knob wtPos, wtInterp, wtWarpAmt;
     FlatPillButton wtWarpModeBtn { "OFF",  juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
@@ -284,7 +300,7 @@ private:
     juce::RangedAudioParameter* wtMorphParam = nullptr;
     juce::RangedAudioParameter* wtWarpParam  = nullptr;
 
-    Knob unisonVoices, unisonDetune, unisonSpread, harmTilt;
+    DraggableValueControl unisonVoicesCtrl, unisonDetuneCtrl, unisonSpreadCtrl, harmTiltCtrl;
     juce::TextButton captureBtn, loadChordBtn;
     juce::Label chordLabel;
     juce::ComboBox unisonModeBox;
@@ -295,8 +311,6 @@ private:
     FlatPillButton filterSlotABtn { "A" }, filterSlotBBtn { "B" };
     FlatPillButton filterRstBtn   { "RST" }, filterToolsBtn { "TOOLS" };
     DraggableValueControl cutoffCtrl, resoCtrl, envAmtCtrl, keyTrackCtrl, filterDriveCtrl, filterMorphCtrl;
-    FilterAdsrDisplay filterAdsrDisplay;
-    Knob attack, decay, sustain, release;
 
     RoundLedButton softClipBtn { "LIMITER", juce::Colour (0xff89eb36) };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> softClipAttach;
@@ -338,4 +352,3 @@ private:
     bool cachedSync = false, cachedUnitOn = true, cachedNoiseOn = false, cachedSmpOn = false, cachedValid = false, cachedGraSync = false, cachedSmpWarp = false;
     juce::String cachedWtName;
 };
-
