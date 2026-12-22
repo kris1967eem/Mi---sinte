@@ -513,6 +513,7 @@ public:
         setupMiniKnob (freqKnob,  freqTitle,  freqVal,  "COARSE", kFmCyan);
         setupMiniKnob (fineKnob,  fineTitle,  fineVal,  "FINE",   kFmAmber);
         setupMiniKnob (levelKnob, levelTitle, levelVal, "LEVEL",  kFmGreen);
+        addMouseListener (this, true);
     }
 
     void setUnitPrefix (const juce::String& newPrefix)
