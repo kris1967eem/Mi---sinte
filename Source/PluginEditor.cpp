@@ -676,8 +676,8 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     wtHqBtn.setClickingTogglesState (true);
     addToPage (0, wtHqBtn);
 
-    octCtrl.setup   (proc.apvts, "OCT",   defP + "oct",   DraggableValueControl::Format::Integer, kAmber);
-    semiCtrl.setup  (proc.apvts, "SEMI",  defP + "semi",  DraggableValueControl::Format::Integer, kAmber);
+    octCtrl.setup   (proc.apvts, "OCT",   defP + "oct",   DraggableValueControl::Format::Discrete, kAmber);
+    semiCtrl.setup  (proc.apvts, "SEMI",  defP + "semi",  DraggableValueControl::Format::Discrete, kAmber);
     fineCtrl.setup  (proc.apvts, "FINE",  defP + "fine",  DraggableValueControl::Format::Bipolar, kAmber);
     driftCtrl.setup (proc.apvts, "DRIFT", defP + "drift", DraggableValueControl::Format::Percent, kAmber);
     glideCtrl.setup (proc.apvts, "GLIDE", defP + "glide", DraggableValueControl::Format::Percent, kAmber);
@@ -688,7 +688,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     fillCombo (proc.apvts, unisonModeBox, defP + "umode");
     addToPage (0, unisonModeBox);
 
-    unisonVoicesCtrl.setup (proc.apvts, "VOICES", defP + "unison",  DraggableValueControl::Format::Integer, kCyan);
+    unisonVoicesCtrl.setup (proc.apvts, "VOICES", defP + "unison",  DraggableValueControl::Format::Discrete, kCyan);
     unisonDetuneCtrl.setup (proc.apvts, "DETUNE", defP + "udetune", DraggableValueControl::Format::Percent, kCyan);
     unisonSpreadCtrl.setup (proc.apvts, "SPREAD", defP + "ustereo", DraggableValueControl::Format::Percent, kCyan);
     harmTiltCtrl.setup     (proc.apvts, "TILT",   defP + "uharm",   DraggableValueControl::Format::Percent, kCyan);
