@@ -397,17 +397,8 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     globalLfo.renderBlock (buffer.getNumSamples(), retrigSample);
 
     const int numSamples = buffer.getNumSamples();
-    for (auto& b : unitBusBuffers)
-        if (b.getNumSamples() >= numSamples)
-            b.clear (0, numSamples);
-
     synth.renderNextBlock (buffer, midi, 0, numSamples);
-
-    {
-        const size_t nIdx = (size_t) (diffrakt::kNumLayers * diffrakt::kNumOscKinds);
-        if (unitBusBuffers[nIdx].getNumSamples() >= numSamples)
-            noiseEngine.process (unitBusBuffers[nIdx], noiseParams);
-    }
+    noiseEngine.process (buffer, noiseParams);
 
     int activeAfter = 0;
     for (int v = 0; v < synth.getNumVoices(); ++v)
@@ -426,70 +417,7 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         }
     }
 
-    buffer.clear (0, numSamples);
-    fxSendBuffer.clear (0, numSamples);
-    std::uint16_t combinedMask = 0;
-
-    for (size_t u = 0; u < (size_t) kNumRoutingUnits; ++u)
-    {
-        if (unitBusBuffers[u].getNumSamples() < numSamples)
-            continue;
-
-        const bool isOn = (unitOnRaws[u] != nullptr) && (unitOnRaws[u]->load (std::memory_order_relaxed) > 0.5f);
-        const float mag = unitBusBuffers[u].getMagnitude (0, numSamples);
-        if (! isOn && mag < 1.0e-7f)
-            continue;
-
-        const float mix = (unitFxMixRaws[u] != nullptr)
-            ? juce::jlimit (0.0f, 1.0f, unitFxMixRaws[u]->load (std::memory_order_relaxed))
-            : 1.0f;
-
-        std::uint16_t m = 0;
-        for (int fx = 0; fx < 9; ++fx)
-            if (unitFxRaws[u][(size_t) fx] != nullptr && unitFxRaws[u][(size_t) fx]->load (std::memory_order_relaxed) > 0.5f)
-                m |= (std::uint16_t) (1u << fx);
-
-        if (m == 0 || mix <= 0.0001f)
-        {
-            buffer.addFrom (0, 0, unitBusBuffers[u], 0, 0, numSamples);
-            buffer.addFrom (1, 0, unitBusBuffers[u], 1, 0, numSamples);
-        }
-        else
-        {
-            const float dry = 1.0f - mix;
-            if (dry > 0.0001f)
-            {
-                buffer.addFrom (0, 0, unitBusBuffers[u], 0, 0, numSamples, dry);
-                buffer.addFrom (1, 0, unitBusBuffers[u], 1, 0, numSamples, dry);
-            }
-            fxSendBuffer.addFrom (0, 0, unitBusBuffers[u], 0, 0, numSamples, mix);
-            fxSendBuffer.addFrom (1, 0, unitBusBuffers[u], 1, 0, numSamples, mix);
-            combinedMask |= m;
-        }
-    }
-
-    static std::uint16_t prevCombinedMask = 0;
-    if (combinedMask != 0)
-    {
-        effectChain.processWithMask (fxSendBuffer, combinedMask, static_cast<double> (currentBpm));
-        for (int ch = 0; ch < 2; ++ch)
-        {
-            float* dst = buffer.getWritePointer (ch);
-            const float* wet = fxSendBuffer.getReadPointer (ch);
-            for (int i = 0; i < numSamples; ++i)
-            {
-                const float w = std::isfinite (wet[i]) ? juce::jlimit (-4.0f, 4.0f, wet[i]) : 0.0f;
-                dst[i] += w;
-            }
-        }
-    }
-    else
-    {
-        effectChain.processWithMask (fxSendBuffer, 0, static_cast<double> (currentBpm));
-        if (prevCombinedMask != 0)
-            effectChain.reset();
-    }
-    prevCombinedMask = combinedMask;
+    effectChain.process (buffer, static_cast<double> (currentBpm));
     frkPreview.process (buffer);
     kldPreview.process (buffer,
                         kldSnapshots[0], kloudsStores[0].display.previewSlice.load (std::memory_order_relaxed),
