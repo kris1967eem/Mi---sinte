@@ -6,7 +6,7 @@
 class DraggableValueControl final : public juce::Component, private juce::Timer
 {
 public:
-    enum class Format { Percent, Bipolar, Decibels };
+    enum class Format { Percent, Bipolar, Decibels, Discrete };
 
     DraggableValueControl()
     {
@@ -97,6 +97,8 @@ private:
         if (param == nullptr || rawVal == nullptr) return "0";
         const float norm = param->getValue();
         const float raw  = rawVal->load();
+        if (format == Format::Discrete)
+            return juce::String (juce::roundToInt (raw));
         if (format == Format::Decibels)
             return juce::String (juce::roundToInt (raw)) + " dB";
         if (format == Format::Bipolar)
