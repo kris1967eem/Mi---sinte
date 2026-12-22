@@ -3,6 +3,14 @@
 #include "ParamLayout.h"
 #include "SynthVoice.h"
 #include "Wavetable/WTLoader.h"
+#include "ReverbModule.h"
+#include "DistortionModule.h"
+#include "EqModule.h"
+#include "ChorusModule.h"
+#include "PhaserModule.h"
+#include "FlangerModule.h"
+#include "RingModModule.h"
+#include "CompressorModule.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 
 static constexpr int kNumVoices = 16;
@@ -227,6 +235,14 @@ MiSinteProcessor::MiSinteProcessor()
 
     globalLfo.setParams (vp);
     effectChain.setLastNotePtr (&lastNote);
+    effectChain.setModule (EffectId::Distortion, std::make_unique<DistortionModule> (apvts));
+    effectChain.setModule (EffectId::Equalizer,  std::make_unique<EqModule> (apvts));
+    effectChain.setModule (EffectId::Chorus,     std::make_unique<ChorusModule> (apvts));
+    effectChain.setModule (EffectId::Phaser,     std::make_unique<PhaserModule> (apvts));
+    effectChain.setModule (EffectId::Flanger,    std::make_unique<FlangerModule> (apvts));
+    effectChain.setModule (EffectId::RingMod,    std::make_unique<RingModModule> (apvts));
+    effectChain.setModule (EffectId::Reverb,     std::make_unique<ReverbModule> (apvts));
+    effectChain.setModule (EffectId::Compressor, std::make_unique<CompressorModule> (apvts));
 
     for (int i = 0; i < kNumVoices; ++i)
         synth.addVoice (new SynthVoice (vp));
@@ -455,8 +471,16 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     if (combinedMask != 0)
     {
         effectChain.processWithMask (fxSendBuffer, combinedMask, static_cast<double> (currentBpm));
-        buffer.addFrom (0, 0, fxSendBuffer, 0, 0, numSamples);
-        buffer.addFrom (1, 0, fxSendBuffer, 1, 0, numSamples);
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            float* dst = buffer.getWritePointer (ch);
+            const float* wet = fxSendBuffer.getReadPointer (ch);
+            for (int i = 0; i < numSamples; ++i)
+            {
+                const float w = std::isfinite (wet[i]) ? juce::jlimit (-4.0f, 4.0f, wet[i]) : 0.0f;
+                dst[i] += w;
+            }
+        }
     }
     else if (prevCombinedMask != 0)
     {
