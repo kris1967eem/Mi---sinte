@@ -160,6 +160,7 @@ private:
         FlatPillButton ("1"), FlatPillButton ("2"), FlatPillButton ("3"), FlatPillButton ("4")
     };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> routeArpAttach[4];
+    Knob routeMixKnob;
 
     // --- Selector de generadores + LEDs ON/OFF ---
     RoundLedButton oscLedBtn[diffrakt::kNumOscKinds] {
