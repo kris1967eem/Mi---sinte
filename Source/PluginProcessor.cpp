@@ -312,6 +312,7 @@ void MiSinteProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     }
     fxSendBuffer.setSize (2, safeBlock, false, true, true);
     fxSendBuffer.clear();
+    unitShare = {};
 
     globalLfo.prepare (sampleRate);
     lastGain = apvts.getRawParameterValue ("volume")->load();
@@ -406,7 +407,11 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     {
         const size_t nIdx = (size_t) (diffrakt::kNumLayers * diffrakt::kNumOscKinds);
         if (unitBusBuffers[nIdx].getNumSamples() >= numSamples)
-            noiseEngine.process (unitBusBuffers[nIdx], noiseParams);
+        {
+            // Solo las muestras de este bloque (el bus reserva 8192)
+            juce::AudioBuffer<float> noiseView (unitBusBuffers[nIdx].getArrayOfWritePointers(), 2, numSamples);
+            noiseEngine.process (noiseView, noiseParams);
+        }
     }
 
     int activeAfter = 0;
@@ -430,7 +435,6 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     std::array<std::uint16_t, kNumRoutingUnits> unitMasks {};
     std::array<bool, kNumRoutingUnits> unitHasSignal {};
-    std::uint16_t anyMask = 0;
 
     for (size_t u = 0; u < (size_t) kNumRoutingUnits; ++u)
     {
@@ -447,30 +451,34 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             : 1.0f;
 
         std::uint16_t m = 0;
-        if (mix > 0.0001f)
+        for (int fx = 0; fx < 9; ++fx)
+            if (unitFxRaws[u][(size_t) fx] != nullptr && unitFxRaws[u][(size_t) fx]->load (std::memory_order_relaxed) > 0.5f)
+                m |= (std::uint16_t) (1u << fx);
+
+        // Sin ningun boton en ON: pasa por toda la cadena (cada efecto apagado se salta solo)
+        float wet = mix;
+        if (m == 0)
         {
-            for (int fx = 0; fx < 9; ++fx)
-                if (unitFxRaws[u][(size_t) fx] != nullptr && unitFxRaws[u][(size_t) fx]->load (std::memory_order_relaxed) > 0.5f)
-                    m |= (std::uint16_t) (1u << fx);
+            m = 0x01FF;
+            wet = 1.0f;
         }
 
-        if (m == 0)
+        if (wet <= 0.0001f)
         {
             buffer.addFrom (0, 0, unitBusBuffers[u], 0, 0, numSamples);
             buffer.addFrom (1, 0, unitBusBuffers[u], 1, 0, numSamples);
         }
         else
         {
-            const float dry = 1.0f - mix;
+            const float dry = 1.0f - wet;
             if (dry > 0.0001f)
             {
                 buffer.addFrom (0, 0, unitBusBuffers[u], 0, 0, numSamples, dry);
                 buffer.addFrom (1, 0, unitBusBuffers[u], 1, 0, numSamples, dry);
             }
-            unitBusBuffers[u].applyGain (0, numSamples, mix);
+            unitBusBuffers[u].applyGain (0, numSamples, wet);
             unitMasks[u] = m;
             unitHasSignal[u] = true;
-            anyMask |= m;
         }
     }
 
@@ -479,32 +487,55 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     {
         const size_t fxId = order[step];
         const std::uint16_t bit = (std::uint16_t) (1u << fxId);
-        if ((anyMask & bit) == 0)
-            continue;
+        // Los efectos procesan una "vista" de numSamples, nunca el buffer entero de 8192
+        juce::AudioBuffer<float> send (fxSendBuffer.getArrayOfWritePointers(), 2, numSamples);
+        send.clear();
 
-        fxSendBuffer.clear (0, numSamples);
+        std::array<float, kNumRoutingUnits> energy {};
+        float totalEnergy = 0.0f;
+        float previousSum = 0.0f;
         int countInFx = 0;
         for (size_t u = 0; u < (size_t) kNumRoutingUnits; ++u)
         {
             if (unitHasSignal[u] && (unitMasks[u] & bit) != 0)
             {
-                fxSendBuffer.addFrom (0, 0, unitBusBuffers[u], 0, 0, numSamples);
-                fxSendBuffer.addFrom (1, 0, unitBusBuffers[u], 1, 0, numSamples);
+                send.addFrom (0, 0, unitBusBuffers[u], 0, 0, numSamples);
+                send.addFrom (1, 0, unitBusBuffers[u], 1, 0, numSamples);
+                energy[u] = unitBusBuffers[u].getRMSLevel (0, 0, numSamples)
+                          + unitBusBuffers[u].getRMSLevel (1, 0, numSamples);
+                totalEnergy += energy[u];
+                previousSum += unitShare[u][fxId];
                 ++countInFx;
             }
         }
 
-        effectChain.processSingleEffect (fxSendBuffer, (EffectId) fxId, static_cast<double> (currentBpm));
+        effectChain.processSingleEffect (send, (EffectId) fxId, static_cast<double> (currentBpm));
 
-        const float share = (countInFx > 1) ? (1.0f / (float) countInFx) : 1.0f;
+        // Nadie envia aqui: se deja sonar la cola del efecto
+        if (countInFx == 0)
+        {
+            buffer.addFrom (0, 0, send, 0, 0, numSamples);
+            buffer.addFrom (1, 0, send, 1, 0, numSamples);
+            continue;
+        }
+
+        // La salida del efecto se reparte segun lo que aporto cada unidad
         for (size_t u = 0; u < (size_t) kNumRoutingUnits; ++u)
         {
-            if (unitHasSignal[u] && (unitMasks[u] & bit) != 0)
+            if (! (unitHasSignal[u] && (unitMasks[u] & bit) != 0))
             {
-                unitBusBuffers[u].clear (0, numSamples);
-                unitBusBuffers[u].addFrom (0, 0, fxSendBuffer, 0, 0, numSamples, share);
-                unitBusBuffers[u].addFrom (1, 0, fxSendBuffer, 1, 0, numSamples, share);
+                unitShare[u][fxId] = 0.0f;
+                continue;
             }
+
+            const float from = previousSum > 1.0e-6f ? unitShare[u][fxId] / previousSum
+                                                     : 1.0f / (float) countInFx;
+            const float to = totalEnergy > 1.0e-6f ? energy[u] / totalEnergy : from;
+            unitShare[u][fxId] = to;
+
+            unitBusBuffers[u].clear (0, numSamples);
+            unitBusBuffers[u].addFromWithRamp (0, 0, send.getReadPointer (0), numSamples, from, to);
+            unitBusBuffers[u].addFromWithRamp (1, 0, send.getReadPointer (1), numSamples, from, to);
         }
     }
 
