@@ -2046,7 +2046,6 @@ void MiSinteEditor::updateChordControls()
     const bool show = (currentPage == 0)
                    && (activeOscTab < kTabNs)
                    && (activeOscTab != diffrakt::OscGRA)
-                   && ! (activeOscTab == diffrakt::OscFM && fmSubTab == 0)
                    && (cachedMode == 9);
     captureBtn.setVisible (show);
     loadChordBtn.setVisible (show);
