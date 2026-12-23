@@ -501,8 +501,9 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         {
             if (unitHasSignal[u] && (unitMasks[u] & bit) != 0)
             {
-                unitBusBuffers[u].copyFrom (0, 0, fxSendBuffer, 0, 0, numSamples, share);
-                unitBusBuffers[u].copyFrom (1, 0, fxSendBuffer, 1, 0, numSamples, share);
+                unitBusBuffers[u].clear (0, numSamples);
+                unitBusBuffers[u].addFrom (0, 0, fxSendBuffer, 0, 0, numSamples, share);
+                unitBusBuffers[u].addFrom (1, 0, fxSendBuffer, 1, 0, numSamples, share);
             }
         }
     }
