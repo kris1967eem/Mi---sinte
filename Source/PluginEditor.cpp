@@ -256,6 +256,21 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
         const auto fxTxt = fxCol.getPerceivedBrightness() > 0.55f ? juce::Colour (0xff0c0e14) : juce::Colours::white;
         routeFxBtn[i].setOnColour (fxCol, fxTxt);
         addToPage (0, routeFxBtn[i]);
+
+        routeFxMix[i].setSliderStyle (juce::Slider::RotaryVerticalDrag);
+        routeFxMix[i].setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        routeFxMix[i].setColour (juce::Slider::rotarySliderFillColourId, fxCol);
+        routeFxMix[i].setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff23293a));
+        routeFxMix[i].setColour (juce::Slider::thumbColourId, fxCol.brighter (0.5f));
+        routeFxMix[i].setPopupDisplayEnabled (true, false, this);
+        addToPage (0, routeFxMix[i]);
+
+        // Atenuado mientras su boton esta apagado
+        routeFxBtn[i].onStateChange = [this, i]
+        {
+            routeFxMix[i].setAlpha (routeFxBtn[i].getToggleState() ? 1.0f : 0.35f);
+        };
+        routeFxBtn[i].onStateChange();
     }
 
     routingArpLabel.setText ("ARPs", juce::dontSendNotification);
@@ -269,7 +284,6 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
         routeArpBtn[i].setClickingTogglesState (true);
         addToPage (0, routeArpBtn[i]);
     }
-    setupKnob (routeMixKnob, "MIX", "a_va_fx_mix", KnobFormat::Percent, kOrange);
 
     // --- Selector de generadores + LEDs ON/OFF ---
     for (int k = 0; k < diffrakt::kNumOscKinds; ++k)
@@ -1294,6 +1308,13 @@ void MiSinteEditor::rebindActiveUnit()
         routeFxBtn[fx].setOnColour (fxCol, fxTxt);
         routeFxAttach[fx] = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
             proc.apvts, p + "fx" + juce::String (fx), routeFxBtn[fx]);
+
+        routeFxMixAttach[fx].reset();
+        routeFxMixAttach[fx] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+            proc.apvts, p + "fxmix" + juce::String (fx), routeFxMix[fx]);
+        routeFxMix[fx].textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v * 100.0)); };
+        routeFxMix[fx].updateText();
+        routeFxMix[fx].setAlpha (routeFxBtn[fx].getToggleState() ? 1.0f : 0.35f);
     }
     for (int arp = 0; arp < 4; ++arp)
     {
@@ -1302,10 +1323,6 @@ void MiSinteEditor::rebindActiveUnit()
         routeArpAttach[arp] = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
             proc.apvts, p + "arp" + juce::String (arp + 1), routeArpBtn[arp]);
     }
-    routeMixKnob.accent = unitAccent;
-    routeMixKnob.slider.setColour (juce::Slider::rotarySliderFillColourId, unitAccent);
-    routeMixKnob.slider.setColour (juce::Slider::thumbColourId, unitAccent.brighter (0.5f));
-    rebindKnob (routeMixKnob, p + "fx_mix");
 
     if (isFm)
     {
@@ -1886,9 +1903,11 @@ void MiSinteEditor::updateOscVisibility()
 
     routingFxLabel.setVisible  (onOsc);
     routingArpLabel.setVisible (onOsc);
-    setKnobVisible (routeMixKnob, onOsc);
     for (int i = 0; i < 9; ++i)
+    {
         routeFxBtn[i].setVisible (onOsc);
+        routeFxMix[i].setVisible (onOsc);
+    }
     for (int i = 0; i < 4; ++i)
         routeArpBtn[i].setVisible (onOsc);
 
@@ -2675,19 +2694,20 @@ void MiSinteEditor::resized()
     outputVolSlider.setBounds (S (816), S (42), S (168), S (18));
 
     // --- Columna izquierda: ROUTING (9 Effects + 4 ARPs + Knob MIX) ---
-    routingFxLabel.setBounds  (S (22), S (102), S (80), S (14));
+    routingFxLabel.setBounds  ({});   // el panel ya se titula ROUTING
     for (int i = 0; i < 9; ++i)
     {
         const int col = i % 5;
         const int row = i / 5;
-        routeFxBtn[i].setBounds (S (22 + col * 38), S (118 + row * 23), S (35), S (19));
+        const int x = 22 + col * 52;
+        const int y = 100 + row * 46;
+        routeFxBtn[i].setBounds (S (x), S (y), S (46), S (16));
+        routeFxMix[i].setBounds (S (x + 8), S (y + 16), S (30), S (29));
     }
 
-    routingArpLabel.setBounds (S (22), S (168), S (60), S (14));
+    routingArpLabel.setBounds (S (22), S (197), S (40), S (18));
     for (int i = 0; i < 4; ++i)
-        routeArpBtn[i].setBounds (S (22 + i * 47), S (184), S (44), S (22));
-
-    placeKnob (routeMixKnob, 214, 108, 62, 76, s);
+        routeArpBtn[i].setBounds (S (64 + i * 53), S (196), S (48), S (19));
 
     // --- Columna izquierda: TUNING & UNISON ---
     octCtrl.setBounds   (S (20),  S (248), S (50), S (42));

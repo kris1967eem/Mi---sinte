@@ -126,7 +126,8 @@ MiSinteProcessor::MiSinteProcessor()
             unitOnRaws[rIdx] = u.on;
             for (int fx = 0; fx < 9; ++fx)
                 unitFxRaws[rIdx][(size_t) fx] = apvts.getRawParameterValue (p + "fx" + juce::String (fx));
-            unitFxMixRaws[rIdx] = apvts.getRawParameterValue (p + "fx_mix");
+            for (int fx = 0; fx < 9; ++fx)
+                unitFxAmtRaws[rIdx][(size_t) fx] = apvts.getRawParameterValue (p + "fxmix" + juce::String (fx));
         }
     }
     noiseParams.on         = apvts.getRawParameterValue ("noise_on");
@@ -160,7 +161,8 @@ MiSinteProcessor::MiSinteProcessor()
         unitOnRaws[nIdx] = noiseParams.on;
         for (int fx = 0; fx < 9; ++fx)
             unitFxRaws[nIdx][(size_t) fx] = apvts.getRawParameterValue ("noise_fx" + juce::String (fx));
-        unitFxMixRaws[nIdx] = apvts.getRawParameterValue ("noise_fx_mix");
+        for (int fx = 0; fx < 9; ++fx)
+            unitFxAmtRaws[nIdx][(size_t) fx] = apvts.getRawParameterValue ("noise_fxmix" + juce::String (fx));
     }
 
     vp.sampler.on             = apvts.getRawParameterValue ("smp_on");
@@ -206,7 +208,8 @@ MiSinteProcessor::MiSinteProcessor()
         unitOnRaws[sIdx] = vp.sampler.on;
         for (int fx = 0; fx < 9; ++fx)
             unitFxRaws[sIdx][(size_t) fx] = apvts.getRawParameterValue ("smp_fx" + juce::String (fx));
-        unitFxMixRaws[sIdx] = apvts.getRawParameterValue ("smp_fx_mix");
+        for (int fx = 0; fx < 9; ++fx)
+            unitFxAmtRaws[sIdx][(size_t) fx] = apvts.getRawParameterValue ("smp_fxmix" + juce::String (fx));
     }
 
     vp.bpm = &hostBpm;
@@ -313,6 +316,8 @@ void MiSinteProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     fxSendBuffer.setSize (2, safeBlock, false, true, true);
     fxSendBuffer.clear();
     unitShare = {};
+    unitAmt = {};
+    fxReturn.fill (1.0f);
 
     globalLfo.prepare (sampleRate);
     lastGain = apvts.getRawParameterValue ("volume")->load();
@@ -433,6 +438,8 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     buffer.clear (0, numSamples);
 
+    // Cantidad de cada envio: inicio y final del bloque (rampa sin clics)
+    std::array<std::array<float, 9>, kNumRoutingUnits> amtFrom {}, amtTo {};
     std::array<std::uint16_t, kNumRoutingUnits> unitMasks {};
     std::array<bool, kNumRoutingUnits> unitHasSignal {};
 
@@ -446,37 +453,30 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         if (! isOn && mag < 1.0e-7f)
             continue;
 
-        const float mix = (unitFxMixRaws[u] != nullptr)
-            ? juce::jlimit (0.0f, 1.0f, unitFxMixRaws[u]->load (std::memory_order_relaxed))
-            : 1.0f;
-
         std::uint16_t m = 0;
-        for (int fx = 0; fx < 9; ++fx)
-            if (unitFxRaws[u][(size_t) fx] != nullptr && unitFxRaws[u][(size_t) fx]->load (std::memory_order_relaxed) > 0.5f)
-                m |= (std::uint16_t) (1u << fx);
-
-        // Sin ningun boton en ON: pasa por toda la cadena (cada efecto apagado se salta solo)
-        float wet = mix;
-        if (m == 0)
+        for (size_t fx = 0; fx < 9; ++fx)
         {
-            m = 0x01FF;
-            wet = 1.0f;
+            const bool button = unitFxRaws[u][fx] != nullptr && unitFxRaws[u][fx]->load (std::memory_order_relaxed) > 0.5f;
+            const float knob = unitFxAmtRaws[u][fx] != nullptr
+                ? juce::jlimit (0.0f, 1.0f, unitFxAmtRaws[u][fx]->load (std::memory_order_relaxed))
+                : 1.0f;
+
+            amtFrom[u][fx] = unitAmt[u][fx];
+            amtTo[u][fx] = button ? knob : 0.0f;
+            unitAmt[u][fx] = amtTo[u][fx];
+
+            if (amtFrom[u][fx] > 0.0f || amtTo[u][fx] > 0.0f)
+                m |= (std::uint16_t) (1u << fx);
         }
 
-        if (wet <= 0.0001f)
+        // Sin envios: senal completamente seca
+        if (m == 0)
         {
             buffer.addFrom (0, 0, unitBusBuffers[u], 0, 0, numSamples);
             buffer.addFrom (1, 0, unitBusBuffers[u], 1, 0, numSamples);
         }
         else
         {
-            const float dry = 1.0f - wet;
-            if (dry > 0.0001f)
-            {
-                buffer.addFrom (0, 0, unitBusBuffers[u], 0, 0, numSamples, dry);
-                buffer.addFrom (1, 0, unitBusBuffers[u], 1, 0, numSamples, dry);
-            }
-            unitBusBuffers[u].applyGain (0, numSamples, wet);
             unitMasks[u] = m;
             unitHasSignal[u] = true;
         }
@@ -487,25 +487,47 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     {
         const size_t fxId = order[step];
         const std::uint16_t bit = (std::uint16_t) (1u << fxId);
+
         // Los efectos procesan una "vista" de numSamples, nunca el buffer entero de 8192
         juce::AudioBuffer<float> send (fxSendBuffer.getArrayOfWritePointers(), 2, numSamples);
         send.clear();
 
-        std::array<float, kNumRoutingUnits> energy {};
-        float totalEnergy = 0.0f;
-        float previousSum = 0.0f;
+        // Nivel de retorno = el mayor mix que entra en este efecto
+        float highest = 0.0f;
         int countInFx = 0;
         for (size_t u = 0; u < (size_t) kNumRoutingUnits; ++u)
         {
             if (unitHasSignal[u] && (unitMasks[u] & bit) != 0)
             {
-                send.addFrom (0, 0, unitBusBuffers[u], 0, 0, numSamples);
-                send.addFrom (1, 0, unitBusBuffers[u], 1, 0, numSamples);
-                energy[u] = unitBusBuffers[u].getRMSLevel (0, 0, numSamples)
-                          + unitBusBuffers[u].getRMSLevel (1, 0, numSamples);
-                totalEnergy += energy[u];
-                previousSum += unitShare[u][fxId];
+                highest = juce::jmax (highest, amtTo[u][fxId]);
                 ++countInFx;
+            }
+        }
+        const float returnFrom = fxReturn[fxId];
+        const float returnTo = highest > 0.0f ? highest : returnFrom;
+        fxReturn[fxId] = returnTo;
+
+        std::array<float, kNumRoutingUnits> energy {};
+        float totalEnergy = 0.0f;
+        float previousSum = 0.0f;
+
+        for (size_t u = 0; u < (size_t) kNumRoutingUnits; ++u)
+        {
+            if (! (unitHasSignal[u] && (unitMasks[u] & bit) != 0))
+                continue;
+
+            auto& bus = unitBusBuffers[u];
+            const float in0 = juce::jmin (1.0f, amtFrom[u][fxId] / returnFrom);
+            const float in1 = juce::jmin (1.0f, amtTo[u][fxId] / returnTo);
+
+            energy[u] = amtTo[u][fxId] * (bus.getRMSLevel (0, 0, numSamples) + bus.getRMSLevel (1, 0, numSamples));
+            totalEnergy += energy[u];
+            previousSum += unitShare[u][fxId];
+
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                send.addFromWithRamp (ch, 0, bus.getReadPointer (ch), numSamples, in0, in1);
+                bus.applyGainRamp (ch, 0, numSamples, 1.0f - amtFrom[u][fxId], 1.0f - amtTo[u][fxId]);   // parte seca
             }
         }
 
@@ -514,9 +536,8 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         // Nadie envia aqui: se deja sonar la cola del efecto
         if (countInFx == 0)
         {
-            buffer.addFrom (0, 0, send, 0, 0, numSamples);
-            buffer.addFrom (1, 0, send, 1, 0, numSamples);
-            continue;
+            buffer.addFrom (0, 0, send, 0, 0, numSamples, returnTo);
+            buffer.addFrom (1, 0, send, 1, 0, numSamples, returnTo);
         }
 
         // La salida del efecto se reparte segun lo que aporto cada unidad
@@ -533,9 +554,9 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             const float to = totalEnergy > 1.0e-6f ? energy[u] / totalEnergy : from;
             unitShare[u][fxId] = to;
 
-            unitBusBuffers[u].clear (0, numSamples);
-            unitBusBuffers[u].addFromWithRamp (0, 0, send.getReadPointer (0), numSamples, from, to);
-            unitBusBuffers[u].addFromWithRamp (1, 0, send.getReadPointer (1), numSamples, from, to);
+            for (int ch = 0; ch < 2; ++ch)
+                unitBusBuffers[u].addFromWithRamp (ch, 0, send.getReadPointer (ch), numSamples,
+                                                   from * returnFrom, to * returnTo);
         }
     }
 

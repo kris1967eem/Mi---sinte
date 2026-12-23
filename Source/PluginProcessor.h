@@ -222,7 +222,9 @@ private:
     juce::AudioBuffer<float> fxSendBuffer;
     std::array<std::array<float, 9>, kNumRoutingUnits> unitShare {};   // reparto de cada efecto entre unidades
     std::array<std::array<std::atomic<float>*, 9>, kNumRoutingUnits> unitFxRaws {};
-    std::array<std::atomic<float>*, kNumRoutingUnits> unitFxMixRaws {};
+    std::array<std::array<std::atomic<float>*, 9>, kNumRoutingUnits> unitFxAmtRaws {};   // mix por efecto
+    std::array<std::array<float, 9>, kNumRoutingUnits> unitAmt {};   // mix del bloque anterior (rampas)
+    std::array<float, 9> fxReturn {};
     std::array<std::atomic<float>*, kNumRoutingUnits> unitOnRaws {};
 
 

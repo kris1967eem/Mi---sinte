@@ -72,6 +72,8 @@ namespace diffrakt_layout
 
                 for (int fx = 0; fx < 9; ++fx)
                     layout.add (std::make_unique<AudioParameterBool> (ParameterID { p + "fx" + String (fx), 1 }, label + "FX " + String (fx + 1), false));
+                for (int fx = 0; fx < 9; ++fx)
+                    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { p + "fxmix" + String (fx), 1 }, label + "FX " + String (fx + 1) + " Mix", NormalisableRange<float> (0.0f, 1.0f), 1.0f));
                 for (int arp = 1; arp <= 4; ++arp)
                     layout.add (std::make_unique<AudioParameterBool> (ParameterID { p + "arp" + String (arp), 1 }, label + "ARP " + String (arp), false));
 
@@ -146,6 +148,8 @@ namespace diffrakt_layout
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_fx_mix", 1 },    "Noise FX Mix", NormalisableRange<float> (0.0f, 1.0f), 1.0f));
         for (int fx = 0; fx < 9; ++fx)
             layout.add (std::make_unique<AudioParameterBool> (ParameterID { "noise_fx" + String (fx), 1 }, "Noise FX " + String (fx + 1), false));
+        for (int fx = 0; fx < 9; ++fx)
+            layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "noise_fxmix" + String (fx), 1 }, "Noise FX " + String (fx + 1) + " Mix", NormalisableRange<float> (0.0f, 1.0f), 1.0f));
         for (int arp = 1; arp <= 4; ++arp)
             layout.add (std::make_unique<AudioParameterBool> (ParameterID { "noise_arp" + String (arp), 1 }, "Noise ARP " + String (arp), false));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_attack", 1 },    "Noise Attack", timeRange (10.0f), 0.005f));
@@ -183,6 +187,8 @@ namespace diffrakt_layout
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_fx_mix", 1 },    "Sampler FX Mix", NormalisableRange<float> (0.0f, 1.0f), 1.0f));
         for (int fx = 0; fx < 9; ++fx)
             layout.add (std::make_unique<AudioParameterBool> (ParameterID { "smp_fx" + String (fx), 1 }, "Sampler FX " + String (fx + 1), false));
+        for (int fx = 0; fx < 9; ++fx)
+            layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "smp_fxmix" + String (fx), 1 }, "Sampler FX " + String (fx + 1) + " Mix", NormalisableRange<float> (0.0f, 1.0f), 1.0f));
         for (int arp = 1; arp <= 4; ++arp)
             layout.add (std::make_unique<AudioParameterBool> (ParameterID { "smp_arp" + String (arp), 1 }, "Sampler ARP " + String (arp), false));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_attack", 1 },    "Sampler Attack", timeRange (10.0f), 0.005f));
