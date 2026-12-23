@@ -397,8 +397,17 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     globalLfo.renderBlock (buffer.getNumSamples(), retrigSample);
 
     const int numSamples = buffer.getNumSamples();
+    for (auto& b : unitBusBuffers)
+        if (b.getNumSamples() >= numSamples)
+            b.clear (0, numSamples);
+
     synth.renderNextBlock (buffer, midi, 0, numSamples);
-    noiseEngine.process (buffer, noiseParams);
+
+    {
+        const size_t nIdx = (size_t) (diffrakt::kNumLayers * diffrakt::kNumOscKinds);
+        if (unitBusBuffers[nIdx].getNumSamples() >= numSamples)
+            noiseEngine.process (unitBusBuffers[nIdx], noiseParams);
+    }
 
     int activeAfter = 0;
     for (int v = 0; v < synth.getNumVoices(); ++v)
@@ -417,7 +426,95 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         }
     }
 
-    effectChain.process (buffer, static_cast<double> (currentBpm));
+    buffer.clear (0, numSamples);
+
+    std::array<std::uint16_t, kNumRoutingUnits> unitMasks {};
+    std::array<bool, kNumRoutingUnits> unitHasSignal {};
+    std::uint16_t anyMask = 0;
+
+    for (size_t u = 0; u < (size_t) kNumRoutingUnits; ++u)
+    {
+        if (unitBusBuffers[u].getNumSamples() < numSamples)
+            continue;
+
+        const bool isOn = (unitOnRaws[u] != nullptr) && (unitOnRaws[u]->load (std::memory_order_relaxed) > 0.5f);
+        const float mag = unitBusBuffers[u].getMagnitude (0, numSamples);
+        if (! isOn && mag < 1.0e-7f)
+            continue;
+
+        const float mix = (unitFxMixRaws[u] != nullptr)
+            ? juce::jlimit (0.0f, 1.0f, unitFxMixRaws[u]->load (std::memory_order_relaxed))
+            : 1.0f;
+
+        std::uint16_t m = 0;
+        if (mix > 0.0001f)
+        {
+            for (int fx = 0; fx < 9; ++fx)
+                if (unitFxRaws[u][(size_t) fx] != nullptr && unitFxRaws[u][(size_t) fx]->load (std::memory_order_relaxed) > 0.5f)
+                    m |= (std::uint16_t) (1u << fx);
+        }
+
+        if (m == 0)
+        {
+            buffer.addFrom (0, 0, unitBusBuffers[u], 0, 0, numSamples);
+            buffer.addFrom (1, 0, unitBusBuffers[u], 1, 0, numSamples);
+        }
+        else
+        {
+            const float dry = 1.0f - mix;
+            if (dry > 0.0001f)
+            {
+                buffer.addFrom (0, 0, unitBusBuffers[u], 0, 0, numSamples, dry);
+                buffer.addFrom (1, 0, unitBusBuffers[u], 1, 0, numSamples, dry);
+            }
+            unitBusBuffers[u].applyGain (0, numSamples, mix);
+            unitMasks[u] = m;
+            unitHasSignal[u] = true;
+            anyMask |= m;
+        }
+    }
+
+    const auto order = effectChain.getOrder();
+    for (size_t step = 0; step < order.size(); ++step)
+    {
+        const size_t fxId = order[step];
+        const std::uint16_t bit = (std::uint16_t) (1u << fxId);
+        if ((anyMask & bit) == 0)
+            continue;
+
+        fxSendBuffer.clear (0, numSamples);
+        int countInFx = 0;
+        for (size_t u = 0; u < (size_t) kNumRoutingUnits; ++u)
+        {
+            if (unitHasSignal[u] && (unitMasks[u] & bit) != 0)
+            {
+                fxSendBuffer.addFrom (0, 0, unitBusBuffers[u], 0, 0, numSamples);
+                fxSendBuffer.addFrom (1, 0, unitBusBuffers[u], 1, 0, numSamples);
+                ++countInFx;
+            }
+        }
+
+        effectChain.processSingleEffect (fxSendBuffer, (EffectId) fxId, static_cast<double> (currentBpm));
+
+        const float share = (countInFx > 1) ? (1.0f / (float) countInFx) : 1.0f;
+        for (size_t u = 0; u < (size_t) kNumRoutingUnits; ++u)
+        {
+            if (unitHasSignal[u] && (unitMasks[u] & bit) != 0)
+            {
+                unitBusBuffers[u].copyFrom (0, 0, fxSendBuffer, 0, 0, numSamples, share);
+                unitBusBuffers[u].copyFrom (1, 0, fxSendBuffer, 1, 0, numSamples, share);
+            }
+        }
+    }
+
+    for (size_t u = 0; u < (size_t) kNumRoutingUnits; ++u)
+    {
+        if (unitHasSignal[u])
+        {
+            buffer.addFrom (0, 0, unitBusBuffers[u], 0, 0, numSamples);
+            buffer.addFrom (1, 0, unitBusBuffers[u], 1, 0, numSamples);
+        }
+    }
     frkPreview.process (buffer);
     kldPreview.process (buffer,
                         kldSnapshots[0], kloudsStores[0].display.previewSlice.load (std::memory_order_relaxed),

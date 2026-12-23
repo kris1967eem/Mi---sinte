@@ -121,6 +121,17 @@ public:
     }
 
     // --- Hilo de audio ----------------------------------------------------------------------
+    void processSingleEffect (juce::AudioBuffer<float>& buffer, EffectId id, double bpm) noexcept
+    {
+        const int total = buffer.getNumSamples();
+        if (total <= 0 || buffer.getNumChannels() < 2)
+            return;
+
+        IEffect* module = modules[(size_t) id].get();
+        if (module != nullptr)
+            module->process (buffer, bpm);
+    }
+
     void process (juce::AudioBuffer<float>& buffer, double bpm) noexcept
     {
         processWithMask (buffer, 0x01FFu, bpm);

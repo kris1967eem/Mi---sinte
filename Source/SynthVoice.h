@@ -812,7 +812,10 @@ public:
 
             if (samplerEngine.isActive())
             {
-                samplerEngine.renderChunk (params.sampler, out, startSample + blockOff, chunk,
+                auto& targetBuf = (params.samplerBusBuffer != nullptr && params.samplerBusBuffer->getNumSamples() >= out.getNumSamples())
+                                      ? *params.samplerBusBuffer
+                                      : out;
+                samplerEngine.renderChunk (params.sampler, targetBuf, startSample + blockOff, chunk,
                                            isNewestNote && (blockOff + chunk >= numSamples));
             }
         }
@@ -1324,8 +1327,11 @@ private:
         }
         const double resoEff = juce::jlimit (0.0, 1.0, resoBase + lfoReso);
 
-        float* outL = out.getWritePointer (0);
-        float* outR = (out.getNumChannels() > 1) ? out.getWritePointer (1) : nullptr;
+        auto& targetBuf = (up.busBuffer != nullptr && up.busBuffer->getNumSamples() >= out.getNumSamples())
+                              ? *up.busBuffer
+                              : out;
+        float* outL = targetBuf.getWritePointer (0);
+        float* outR = (targetBuf.getNumChannels() > 1) ? targetBuf.getWritePointer (1) : nullptr;
 
         if (isKld)
         {
