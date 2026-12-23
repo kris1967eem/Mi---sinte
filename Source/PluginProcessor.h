@@ -226,6 +226,8 @@ private:
     std::array<std::array<float, 9>, kNumRoutingUnits> unitAmt {};   // mix del bloque anterior (rampas)
     std::array<float, 9> fxReturn {};
     std::array<std::atomic<float>*, kNumRoutingUnits> unitOnRaws {};
+    std::array<std::atomic<float>*, kNumRoutingUnits> unitPanRaws {};
+    std::array<std::array<float, 4>, kNumRoutingUnits> unitPanGains {};   // LL, LR, RL, RR del bloque anterior
 
 
     std::array<std::atomic<float>, 8192> lfoTables;

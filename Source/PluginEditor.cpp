@@ -662,6 +662,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
 
     oscVolLabel.setText ("VOL", juce::dontSendNotification);
     oscVolLabel.setJustificationType (juce::Justification::centredLeft);
+    oscVolLabel.setMinimumHorizontalScale (1.0f);
     oscVolLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.75f));
     oscVolLabel.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
     addToPage (0, oscVolLabel);
@@ -669,7 +670,24 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     oscVolSlider.setSliderStyle (juce::Slider::LinearHorizontal);
     oscVolSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     oscVolSlider.setColour (juce::Slider::trackColourId, kOrange);
+    oscVolSlider.getProperties().set ("orbSlider", true);
     addToPage (0, oscVolSlider);
+
+    oscPanSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    oscPanSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    oscPanSlider.setColour (juce::Slider::trackColourId, kOrange);
+    oscPanSlider.getProperties().set ("orbSlider", true);
+    addToPage (0, oscPanSlider);
+
+    oscPanLabel.setText ("PAN", juce::dontSendNotification);
+    oscPanLeftLabel.setText ("L", juce::dontSendNotification);
+    oscPanRightLabel.setText ("R", juce::dontSendNotification);
+    for (auto* l : { &oscPanLabel, &oscPanLeftLabel, &oscPanRightLabel })
+    {
+        l->setJustificationType (juce::Justification::centred);
+        l->setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.75f));
+        addToPage (0, *l);
+    }
 
     syncBtn.setClickingTogglesState (true);
     resetBtn.setClickingTogglesState (true);
@@ -1266,6 +1284,9 @@ void MiSinteEditor::rebindActiveUnit()
     oscVolAttach.reset();
     oscVolAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
         proc.apvts, p + "vol", oscVolSlider);
+    oscPanAttach.reset();
+    oscPanAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+        proc.apvts, p + "pan", oscPanSlider);
 
     filterAttach.reset();
     filterAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
@@ -1909,6 +1930,17 @@ void MiSinteEditor::updateOscVisibility()
     oscVolLabel.setVisible (showVol);
     oscVolSlider.setVisible (showVol);
 
+    oscPanSlider.setColour (juce::Slider::trackColourId, accent);
+    oscPanSlider.setAlpha (cachedUnitOn ? 1.0f : 0.45f);
+    oscPanSlider.setVisible (showVol);
+    for (auto* l : { &oscPanLabel, &oscPanLeftLabel, &oscPanRightLabel })
+    {
+        l->setAlpha (cachedUnitOn ? 0.85f : 0.45f);
+        l->setVisible (showVol);
+    }
+    oscVolSlider.repaint();
+    oscPanSlider.repaint();
+
     routingFxLabel.setVisible  (onOsc);
     routingArpLabel.setVisible (onOsc);
     for (int i = 0; i < 9; ++i)
@@ -1920,21 +1952,14 @@ void MiSinteEditor::updateOscVisibility()
     for (int i = 0; i < 4; ++i)
         routeArpBtn[i].setVisible (onOsc);
 
-    if (isNoise)
-    {
-        oscVolLabel.setBounds  (S (302), S (206), S (30),  S (16));
-        oscVolSlider.setBounds (S (334), S (205), S (362), S (18));
-    }
-    else if (isSampler || isFm || isGra || isSp || isFrk || isKld)
-    {
-        oscVolLabel.setBounds  (S (302), S (348), S (30),  S (16));
-        oscVolSlider.setBounds (S (334), S (347), S (362), S (18));
-    }
-    else
-    {
-        oscVolLabel.setBounds  (S (302), S (344), S (30),  S (16));
-        oscVolSlider.setBounds (S (334), S (343), S (362), S (18));
-    }
+    // Fila VOL + PAN (centro vertical segun la pestana)
+    const int rowY = isNoise ? 214 : 356;
+    oscVolLabel.setBounds      (S (303), S (rowY - 8),  S (32),  S (16));
+    oscVolSlider.setBounds     (S (337), S (rowY - 11), S (137), S (22));
+    oscPanLabel.setBounds      (S (496), S (rowY - 8),  S (32),  S (16));
+    oscPanSlider.setBounds     (S (530), S (rowY - 11), S (138), S (22));
+    oscPanLeftLabel.setBounds  (S (534), S (rowY + 8),  S (14),  S (11));
+    oscPanRightLabel.setBounds (S (650), S (rowY + 8),  S (14),  S (11));
 
     waveDisplay.setVisible (onOsc && ! isNs && ! isFm && ! isGra && ! isSp && ! isFrk && ! isKld);
 
@@ -2940,6 +2965,9 @@ void MiSinteEditor::resized()
     // Visor principal VA / WT en columna central
     waveDisplay.setBounds (S (304), S (116), S (392), S (104));
     oscVolLabel.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
+    oscPanLabel.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
+    for (auto* l : { &oscPanLeftLabel, &oscPanRightLabel })
+        l->setFont (juce::Font (juce::FontOptions (9.5f * s, juce::Font::bold)));
 
     // Controles VA debajo del visor
     placeKnob (pulseWidth, 316, 236, 80, 88, s);

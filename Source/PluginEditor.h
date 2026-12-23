@@ -288,6 +288,9 @@ private:
 
     juce::Slider oscVolSlider;
     juce::Label oscVolLabel;
+    juce::Slider oscPanSlider;
+    juce::Label oscPanLabel, oscPanLeftLabel, oscPanRightLabel;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> oscPanAttach;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> oscVolAttach;
 
     FlatPillButton syncBtn  { "SYNC",  juce::Colour (0xfff5842a), juce::Colour (0xff1a1006) };

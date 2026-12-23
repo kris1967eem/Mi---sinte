@@ -310,6 +310,14 @@ public:
         g.drawLine (sx1, sy1, sx2, sy2, slotW * 0.48f);
     }
 
+    int getSliderThumbRadius (juce::Slider& slider) override
+    {
+        if ((bool) slider.getProperties().getWithDefault ("orbSlider", false))
+            return slider.getHeight() / 2;
+
+        return LookAndFeel_V4::getSliderThumbRadius (slider);
+    }
+
     void drawLinearSlider (juce::Graphics& g, int x, int y, int width, int height,
                            float sliderPos, float, float,
                            juce::Slider::SliderStyle style, juce::Slider& slider) override
@@ -317,6 +325,34 @@ public:
         if (style != juce::Slider::LinearHorizontal)
         {
             LookAndFeel_V4::drawLinearSlider (g, x, y, width, height, sliderPos, 0.0f, 0.0f, style, slider);
+            return;
+        }
+
+        // VOL / PAN de oscilador: capsula oscura y esfera luminosa del color del oscilador
+        if ((bool) slider.getProperties().getWithDefault ("orbSlider", false))
+        {
+            const auto b = slider.getLocalBounds().toFloat();
+            const float u = b.getHeight() / 22.0f;   // escala respecto al diseno
+            const float midY = b.getCentreY();
+            const auto capsule = juce::Rectangle<float> (b.getX() + 0.5f, midY - 6.25f * u,
+                                                         b.getWidth() - 1.0f, 12.5f * u);
+            g.setColour (juce::Colour (0xff0a0a0c));
+            g.fillRoundedRectangle (capsule, capsule.getHeight() * 0.5f);
+            g.setColour (juce::Colour (0xff3a3d46));
+            g.drawRoundedRectangle (capsule, capsule.getHeight() * 0.5f, 1.2f * u);
+
+            const auto col = slider.findColour (juce::Slider::trackColourId);
+            const float glowR = 11.0f * u, orbR = 10.0f * u;
+
+            juce::ColourGradient glow (col.withAlpha (0.55f), sliderPos, midY,
+                                       col.withAlpha (0.0f), sliderPos + glowR * 1.5f, midY, true);
+            g.setGradientFill (glow);
+            g.fillEllipse (sliderPos - glowR * 1.5f, midY - glowR * 1.5f, glowR * 3.0f, glowR * 3.0f);
+
+            g.setColour (col);
+            g.fillEllipse (sliderPos - orbR, midY - orbR, orbR * 2.0f, orbR * 2.0f);
+            g.setColour (col.interpolatedWith (juce::Colours::white, 0.45f));
+            g.fillEllipse (sliderPos - orbR * 0.5f, midY - orbR * 0.5f, orbR, orbR);
             return;
         }
 

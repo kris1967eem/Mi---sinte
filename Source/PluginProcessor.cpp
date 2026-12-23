@@ -124,6 +124,7 @@ MiSinteProcessor::MiSinteProcessor()
             unitBusBuffers[rIdx].setSize (2, 2048);
             u.busBuffer = &unitBusBuffers[rIdx];
             unitOnRaws[rIdx] = u.on;
+            unitPanRaws[rIdx] = apvts.getRawParameterValue (p + "pan");
             for (int fx = 0; fx < 9; ++fx)
                 unitFxRaws[rIdx][(size_t) fx] = apvts.getRawParameterValue (p + "fx" + juce::String (fx));
             for (int fx = 0; fx < 9; ++fx)
@@ -159,6 +160,7 @@ MiSinteProcessor::MiSinteProcessor()
         const size_t nIdx = (size_t) (diffrakt::kNumLayers * diffrakt::kNumOscKinds);
         unitBusBuffers[nIdx].setSize (2, 2048);
         unitOnRaws[nIdx] = noiseParams.on;
+        unitPanRaws[nIdx] = apvts.getRawParameterValue ("noise_pan");
         for (int fx = 0; fx < 9; ++fx)
             unitFxRaws[nIdx][(size_t) fx] = apvts.getRawParameterValue ("noise_fx" + juce::String (fx));
         for (int fx = 0; fx < 9; ++fx)
@@ -206,6 +208,7 @@ MiSinteProcessor::MiSinteProcessor()
         unitBusBuffers[sIdx].setSize (2, 2048);
         vp.samplerBusBuffer = &unitBusBuffers[sIdx];
         unitOnRaws[sIdx] = vp.sampler.on;
+        unitPanRaws[sIdx] = apvts.getRawParameterValue ("smp_pan");
         for (int fx = 0; fx < 9; ++fx)
             unitFxRaws[sIdx][(size_t) fx] = apvts.getRawParameterValue ("smp_fx" + juce::String (fx));
         for (int fx = 0; fx < 9; ++fx)
@@ -316,6 +319,7 @@ void MiSinteProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     fxSendBuffer.setSize (2, safeBlock, false, true, true);
     fxSendBuffer.clear();
     unitShare = {};
+    unitPanGains.fill ({ 1.0f, 0.0f, 0.0f, 1.0f });
     unitAmt = {};
     fxReturn.fill (1.0f);
 
@@ -452,6 +456,31 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         const float mag = unitBusBuffers[u].getMagnitude (0, numSamples);
         if (! isOn && mag < 1.0e-7f)
             continue;
+
+        // PAN antes del routing, asi los efectos reciben la senal ya posicionada
+        {
+            const float pan = unitPanRaws[u] != nullptr ? unitPanRaws[u]->load (std::memory_order_relaxed) : 0.0f;
+            std::array<float, 4> target {};
+            ns_dsp::computeStereoPanMatrix (pan, target[0], target[1], target[2], target[3]);
+
+            auto gain = unitPanGains[u];
+            std::array<float, 4> step {};
+            for (size_t k = 0; k < 4; ++k)
+                step[k] = (target[k] - gain[k]) / (float) juce::jmax (1, numSamples);
+
+            auto* left  = unitBusBuffers[u].getWritePointer (0);
+            auto* right = unitBusBuffers[u].getWritePointer (1);
+            for (int i = 0; i < numSamples; ++i)
+            {
+                for (size_t k = 0; k < 4; ++k)
+                    gain[k] += step[k];
+
+                const float inL = left[i], inR = right[i];
+                left[i]  = gain[0] * inL + gain[1] * inR;
+                right[i] = gain[2] * inL + gain[3] * inR;
+            }
+            unitPanGains[u] = target;
+        }
 
         std::uint16_t m = 0;
         for (size_t fx = 0; fx < 9; ++fx)
