@@ -154,13 +154,17 @@ private:
         FlatPillButton ("PHS"), FlatPillButton ("FLG"), FlatPillButton ("RNG"),
         FlatPillButton ("DLY"), FlatPillButton ("REV"), FlatPillButton ("CMP")
     };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> routeFxAttach[9];
+    std::unique_ptr<juce::ParameterAttachment> routeFxAttach[9];
 
     FlatPillButton routeArpBtn[4] {
         FlatPillButton ("1"), FlatPillButton ("2"), FlatPillButton ("3"), FlatPillButton ("4")
     };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> routeArpAttach[4];
-    juce::Slider routeFxMix[9];   // un mix por efecto
+    juce::Slider routeFxMix[9];   // un mix por efecto, todos en el mismo sitio
+    juce::Label routeFxMixLabel;
+    int selectedRouteFx = 0;      // efecto cuyo knob se esta mostrando
+    void clickRouteFx (int fx);
+    void refreshRouteMix();
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> routeFxMixAttach[9];
 
     // --- Selector de generadores + LEDs ON/OFF ---
