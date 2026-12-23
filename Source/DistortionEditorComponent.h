@@ -261,6 +261,7 @@ public:
         vScratch.setup (*this, apvts, "SCRATCH", DistortionParams::kVinylScratch, kOrange, Display::Unipolar);
         vWarp   .setup (*this, apvts, "WARP",    DistortionParams::kVinylWarp,    kOrange, Display::Unipolar);
         vMech   .setup (*this, apvts, "MECH",    DistortionParams::kVinylMech,    kOrange, Display::Unipolar);
+        vElec   .setup (*this, apvts, "ELEC",    DistortionParams::kVinylElec,    kOrange, Display::Unipolar);
 
         if (auto* c = dynamic_cast<juce::AudioParameterChoice*> (apvts.getParameter (DistortionParams::kVinylYear)))
             yearBox.addItemList (c->choices, 1);
@@ -280,7 +281,7 @@ public:
         spinA = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, DistortionParams::kVinylSpinDown, spinBtn);
 
         addAndMakeVisible (vinylDisc);
-        for (auto* k : { &vWear, &vDust, &vScratch, &vWarp, &vMech }) k->setShown (false);
+        for (auto* k : { &vWear, &vDust, &vScratch, &vWarp, &vMech, &vElec }) k->setShown (false);
         yearBox.setVisible (false); rpmBox.setVisible (false); spinBtn.setVisible (false); vinylDisc.setVisible (false);
 
         descriptionLabel.setJustificationType (juce::Justification::centredLeft);
@@ -355,11 +356,12 @@ public:
         rpmBox .setBounds (S (390), S (240), S (78), S (26));
         spinBtn.setBounds (S (390), S (274), S (78), S (26));
 
-        vWear   .place (476, 204, 68, 96, s);
-        vDust   .place (548, 204, 68, 96, s);
-        vScratch.place (620, 204, 68, 96, s);
-        vWarp   .place (692, 204, 68, 96, s);
-        vMech   .place (764, 204, 68, 96, s);
+        vWear   .place (474, 204, 58, 96, s);
+        vDust   .place (534, 204, 58, 96, s);
+        vScratch.place (594, 204, 58, 96, s);
+        vWarp   .place (654, 204, 58, 96, s);
+        vMech   .place (714, 204, 58, 96, s);
+        vElec   .place (774, 204, 58, 96, s);
         vinylDisc.setBounds (S (842), S (204), S (138), S (118));
     }
 
@@ -399,7 +401,7 @@ private:
         rate.setShown (crush);
         hintLabel.setVisible (! crush && ! vinyl);
 
-        for (auto* k : { &vWear, &vDust, &vScratch, &vWarp, &vMech }) k->setShown (vinyl);
+        for (auto* k : { &vWear, &vDust, &vScratch, &vWarp, &vMech, &vElec }) k->setShown (vinyl);
         yearBox.setVisible (vinyl);
         rpmBox.setVisible (vinyl);
         spinBtn.setVisible (vinyl);
@@ -424,7 +426,7 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> typeA, qualityA;
 
     DistortionUI::VinylDiscDisplay vinylDisc;
-    FxUI::Knob vWear, vDust, vScratch, vWarp, vMech;
+    FxUI::Knob vWear, vDust, vScratch, vWarp, vMech, vElec;
     juce::ComboBox yearBox, rpmBox;
     juce::TextButton spinBtn;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> yearA, rpmA;

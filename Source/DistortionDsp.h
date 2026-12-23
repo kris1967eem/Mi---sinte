@@ -58,6 +58,7 @@ struct Settings
     int vinylYear = 3;            // 0:1930, 1:1950, 2:1960, 3:1970, 4:1980, 5:2000
     float vinylWear = 0.25f;      // 0..1
     float vinylMech = 0.15f;      // 0..1
+    float vinylElec = 0.15f;      // 0..1 (zumbido electrico 60/120/180 Hz)
     float vinylDust = 0.20f;      // 0..1
     float vinylScratch = 0.15f;   // 0..1
     float vinylWarp = 0.20f;      // 0..1
@@ -515,21 +516,22 @@ struct VinylBiquad
 
 struct VinylEngine
 {
-    static constexpr int kDelaySize = 16384; // ~370 ms a 44.1 kHz
+    static constexpr int kDelaySize = 131072; // ~2.9s a 44.1kHz para frenado real
     static constexpr int kDelayMask = kDelaySize - 1;
 
     double sr = 44100.0;
     float del[2][kDelaySize] {};
     int wp = 0;
 
-    double rotPhase = 0.0;       // 0..1 vuelta del plato
-    double flutterPhase = 0.0;   // ~5.5 Hz flutter motor
-    double humPhase = 0.0;       // 50 Hz red
-    float speed = 1.0f;          // 1.0 = normal, 0.0 = frenado (spin down)
+    double rotPhase = 0.0;
+    double flutterPhase = 0.0;
+    double humPhase = 0.0;
+    float speed = 1.0f;
     float speedCoef = 0.0001f;
+    double spinDelay = 0.0;      // retardo acumulado del frenado (caida de pitch)
 
-    // Ruido mecanico y desgaste
-    float brown = 0.0f, rumbleLp = 0.0f;
+    // Ruido rosa/marrón (Mech) y desgaste
+    float pink0 = 0.0f, pink1 = 0.0f, pink2 = 0.0f, rumbleLp = 0.0f;
     float wearLp[2] {};
 
     // Dust & Scratch
@@ -541,7 +543,7 @@ struct VinylEngine
     double scratchAngle = 0.37;
 
     // Year EQ (HP + Peak + LP por canal)
-    VinylBiquad eqHp[2], eqPeak[2], eqLp[2];
+    VinylBiquad eqHp[2], eqHp2[2], eqPeak[2], eqLp[2], eqLp2[2];
     int lastYear = -1;
 
     inline uint32_t nextRand() noexcept
@@ -568,7 +570,8 @@ struct VinylEngine
         wp = 0;
         rotPhase = flutterPhase = humPhase = 0.0;
         speed = 1.0f;
-        brown = rumbleLp = 0.0f;
+        spinDelay = 0.0;
+        pink0 = pink1 = pink2 = rumbleLp = 0.0f;
         wearLp[0] = wearLp[1] = 0.0f;
         scratchEnv = 0.0f;
         lastYear = -1;
@@ -577,8 +580,10 @@ struct VinylEngine
             dustBp[c].reset();
             scratchBody[c].reset();
             eqHp[c].reset();
+            eqHp2[c].reset();
             eqPeak[c].reset();
             eqLp[c].reset();
+            eqLp2[c].reset();
         }
     }
 
@@ -592,19 +597,21 @@ struct VinylEngine
         double hpFc = 25.0, pkFc = 1000.0, pkQ = 1.0, pkDb = 0.0, lpFc = 19500.0;
         switch (yearIdx)
         {
-            case 0: hpFc = 180.0; pkFc = 1450.0; pkQ = 1.8; pkDb = 4.5;  lpFc = 3300.0;  break; // 1930
-            case 1: hpFc = 90.0;  pkFc = 260.0;  pkQ = 0.9; pkDb = 2.5;  lpFc = 6500.0;  break; // 1950
-            case 2: hpFc = 65.0;  pkFc = 800.0;  pkQ = 0.8; pkDb = 1.5;  lpFc = 10500.0; break; // 1960
-            case 3: hpFc = 45.0;  pkFc = 180.0;  pkQ = 0.8; pkDb = 1.2;  lpFc = 14500.0; break; // 1970
-            case 4: hpFc = 30.0;  pkFc = 120.0;  pkQ = 0.7; pkDb = 0.5;  lpFc = 17800.0; break; // 1980
-            default:hpFc = 20.0;  pkFc = 1000.0; pkQ = 0.7; pkDb = 0.0;  lpFc = 20000.0; break; // 2000
+            case 0: hpFc = 340.0; pkFc = 1150.0; pkQ = 2.2; pkDb = 6.5;  lpFc = 2350.0;  break; // 1930: solo medios (radio/gramofono)
+            case 1: hpFc = 150.0; pkFc = 750.0;  pkQ = 1.3; pkDb = 3.5;  lpFc = 4800.0;  break; // 1950: microsurco temprano
+            case 2: hpFc = 85.0;  pkFc = 500.0;  pkQ = 1.0; pkDb = 2.0;  lpFc = 8500.0;  break; // 1960: valvulas calidas
+            case 3: hpFc = 48.0;  pkFc = 200.0;  pkQ = 0.8; pkDb = 1.2;  lpFc = 13500.0; break; // 1970: Hi-Fi clasico
+            case 4: hpFc = 30.0;  pkFc = 120.0;  pkQ = 0.7; pkDb = 0.5;  lpFc = 17500.0; break; // 1980: analogico moderno
+            default:hpFc = 20.0;  pkFc = 1000.0; pkQ = 0.7; pkDb = 0.0;  lpFc = 20000.0; break; // 2000: plano
         }
 
         for (int c = 0; c < 2; ++c)
         {
-            eqHp[c].setHighPass (hpFc, 0.75, sr);
+            eqHp[c].setHighPass (hpFc, 0.85, sr);
+            eqHp2[c].setHighPass (hpFc * 0.92, 0.71, sr);
             eqPeak[c].setPeak (pkFc, pkQ, pkDb, sr);
-            eqLp[c].setLowPass (lpFc, 0.72, sr);
+            eqLp[c].setLowPass (lpFc, 0.85, sr);
+            eqLp2[c].setLowPass (lpFc * 1.08, 0.71, sr);
         }
     }
 
@@ -633,33 +640,31 @@ struct VinylEngine
     {
         updateYearEq (s.vinylYear);
 
-        // 1. Velocidad del plato (RPM + Spin Down)
+        // 1. Velocidad del plato (RPM + Spin Down con caida real de afinacion)
         const double baseHz = (s.vinylRpm == 1) ? (45.0 / 60.0)
                             : (s.vinylRpm == 2) ? (78.0 / 60.0)
                                                 : (33.3333333 / 60.0);
 
         const float targetSpeed = s.vinylSpinDown ? 0.0f : 1.0f;
-        speed += (targetSpeed - speed) * speedCoef;
+        const float coef = s.vinylSpinDown ? (speedCoef * 0.45f) : (speedCoef * 1.6f);
+        speed += (targetSpeed - speed) * coef;
+
+        if (s.vinylSpinDown)
+            spinDelay = std::min ((double) (kDelaySize - 2048), spinDelay + (1.0 - (double) speed));
+        else
+            spinDelay *= std::exp (-1.0 / (0.18 * sr)); // recupera sincronia al reanudar
 
         const double instRotHz = baseHz * (double) speed;
         const double prevRot = rotPhase;
         rotPhase += instRotHz / sr;
         bool crossedScratch = false;
-        if (rotPhase >= 1.0)
-        {
-            rotPhase -= 1.0;
-            if (prevRot < scratchAngle || rotPhase >= scratchAngle)
-                crossedScratch = true;
-        }
-        else if (prevRot < scratchAngle && rotPhase >= scratchAngle)
-        {
-            crossedScratch = true;
-        }
+        if (rotPhase >= 1.0) { rotPhase -= 1.0; crossedScratch = true; }
+        else if (prevRot < scratchAngle && rotPhase >= scratchAngle) { crossedScratch = true; }
 
         flutterPhase += (5.4 * (double) speed) / sr;
         if (flutterPhase >= 1.0) flutterPhase -= 1.0;
 
-        // 2. Escribir en linea de retardo y calcular Warp (Wow & Flutter)
+        // 2. Lectura del buffer con Spin Down + Warp (Wow & Flutter)
         del[0][wp] = inL;
         del[1][wp] = inR;
 
@@ -667,8 +672,7 @@ struct VinylEngine
         const float wow = (float) (std::sin (2.0 * kPiD * rotPhase) + 0.25 * std::sin (4.0 * kPiD * rotPhase));
         const float flutter = (float) std::sin (2.0 * kPiD * flutterPhase);
 
-        // Retardo base ~40 ms para permitir alabeo y frenado suave
-        const float baseDelay = (float) (0.040 * sr);
+        const float baseDelay = (float) (0.040 * sr) + (float) spinDelay;
         const float modDelay = baseDelay + warpAmt * (float) (0.011 * sr) * (wow + 0.14f * flutter);
 
         float xL = readCubic (0, modDelay);
@@ -694,18 +698,32 @@ struct VinylEngine
         xL = needleSat (xL);
         xR = needleSat (xR);
 
-        // 4. Mechanical Noise (rumble subsónico + motor hum)
+        // 4A. Mechanical Noise (Ruido rosa + roce mecanico del plato)
         float mechSig = 0.0f;
-        if (s.vinylMech > 0.0001f)
+        if (s.vinylMech > 0.0001f && speed > 0.02f)
         {
-            brown = 0.996f * brown + 0.045f * randBi();
-            rumbleLp += 0.012f * (brown - rumbleLp);
-            humPhase += (50.0 * (0.2 + 0.8 * (double) speed)) / sr;
-            if (humPhase >= 1.0) humPhase -= 1.0;
-            const float hum = (float) (0.65 * std::sin (2.0 * kPiD * humPhase)
-                                     + 0.35 * std::sin (4.0 * kPiD * humPhase));
+            const float white = randBi();
+            pink0 = 0.99765f * pink0 + white * 0.099046f;
+            pink1 = 0.96300f * pink1 + white * 0.296516f;
+            pink2 = 0.57000f * pink2 + white * 1.052691f;
+            const float pink = (pink0 + pink1 + pink2 + white * 0.1848f) * 0.18f;
+            rumbleLp += 0.035f * (pink - rumbleLp);
             const float rotMod = 0.85f + 0.15f * (float) std::sin (2.0 * kPiD * rotPhase);
-            mechSig = (s.vinylMech * s.vinylMech) * 0.045f * (rumbleLp * 3.2f * rotMod + hum * 0.25f) * speed;
+            mechSig = (s.vinylMech * s.vinylMech) * 0.075f * (pink * 0.55f + rumbleLp * 1.4f) * rotMod * speed;
+        }
+
+        // 4B. Electrical Noise (Zumbido de transformador/valvulas 60/120/180 Hz)
+        float elecSig = 0.0f;
+        if (s.vinylElec > 0.0001f)
+        {
+            humPhase += 60.0 / sr;
+            if (humPhase >= 1.0) humPhase -= 1.0;
+            const double p = 2.0 * kPiD * humPhase;
+            const float hum = (float) (0.55 * std::sin (p)
+                                     + 0.30 * std::sin (2.0 * p)
+                                     + 0.12 * std::sin (3.0 * p)
+                                     + 0.05 * std::sin (5.0 * p));
+            elecSig = (s.vinylElec * s.vinylElec) * 0.055f * hum;
         }
 
         // 5. Dust (particulas estereo independientes)
@@ -750,10 +768,10 @@ struct VinylEngine
 
         // 7. Suma fisica + Year EQ + atenuacion final al detenerse el plato
         const float stopGain = std::clamp (speed * 5.0f, 0.0f, 1.0f);
-        float sumL = (xL + mechSig + dustL + scrL) * stopGain;
-        float sumR = (xR + mechSig + dustR + scrR) * stopGain;
-        sumL = eqLp[0].process (eqPeak[0].process (eqHp[0].process (sumL)));
-        sumR = eqLp[1].process (eqPeak[1].process (eqHp[1].process (sumR)));
+        float sumL = (xL + mechSig + elecSig + dustL + scrL) * stopGain;
+        float sumR = (xR + mechSig + elecSig + dustR + scrR) * stopGain;
+        sumL = eqLp2[0].process (eqLp[0].process (eqPeak[0].process (eqHp2[0].process (eqHp[0].process (sumL)))));
+        sumR = eqLp2[1].process (eqLp[1].process (eqPeak[1].process (eqHp2[1].process (eqHp[1].process (sumR)))));
         outL = sumL;
         outR = sumR;
     }
