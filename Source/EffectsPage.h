@@ -14,6 +14,7 @@
 #include "FlangerEditorComponent.h"
 #include "RingModEditorComponent.h"
 #include "CompressorEditorComponent.h"
+#include "StutterEditorComponent.h"
 #include "EffectChain.h"
 #include "EffectChainPresets.h"
 #include "EffectModule.h"
@@ -48,6 +49,7 @@ namespace EffectsUI
             case EffectId::Delay:       return juce::Colour (0xff3fd0d4);
             case EffectId::Reverb:      return juce::Colour (0xff8be04e);
             case EffectId::Compressor:  return juce::Colour (0xffe9b44c);
+            case EffectId::Stutter:     return juce::Colour (0xffff5c6c);
         }
         return juce::Colours::white;
     }
@@ -207,7 +209,8 @@ public:
           phaserEditor (apvts),
           flangerEditor (apvts),
           ringModEditor (apvts),
-          compressorEditor (apvts, chainToUse.getCompressorGrPtr(), chainToUse.getCompressorInPtr())
+          compressorEditor (apvts, chainToUse.getCompressorGrPtr(), chainToUse.getCompressorInPtr()),
+          stutterEditor (apvts)
     {
         for (int i = 0; i < kNumEffects; ++i)
         {
@@ -232,6 +235,7 @@ public:
         tiles[(size_t) EffectId::Delay]->setupControls (apvts, DelayParams::kOn, DelayParams::kMix, "MIX");
         tiles[(size_t) EffectId::Reverb]->setupControls (apvts, ReverbParams::kOn, ReverbParams::kMix, "MIX");
         tiles[(size_t) EffectId::Compressor]->setupControls (apvts, CompressorParams::kOn, CompressorParams::kMix, "MIX");
+        tiles[(size_t) EffectId::Stutter]->setupControls (apvts, StutterParams::kOn, StutterParams::kMix, "MIX");
 
         // ---- Barra de presets de cadena ----
         presetBox.onChange = [this] { presetChosen(); };
@@ -258,6 +262,7 @@ public:
         addChildComponent (flangerEditor);
         addChildComponent (ringModEditor);
         addChildComponent (compressorEditor);
+        addChildComponent (stutterEditor);
 
         notImplementedLabel.setJustificationType (juce::Justification::centred);
         notImplementedLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.55f));
@@ -324,6 +329,7 @@ public:
         flangerEditor.setBounds (0, S (kDetailY), S ((float) FlangerEditorComponent::kDesignW), S ((float) FlangerEditorComponent::kDesignH));
         ringModEditor.setBounds (0, S (kDetailY), S ((float) RingModEditorComponent::kDesignW), S ((float) RingModEditorComponent::kDesignH));
         compressorEditor.setBounds (0, S (kDetailY), S ((float) CompressorEditorComponent::kDesignW), S ((float) CompressorEditorComponent::kDesignH));
+        stutterEditor.setBounds (0, S (kDetailY), S ((float) StutterEditorComponent::kDesignW), S ((float) StutterEditorComponent::kDesignH));
         notImplementedLabel.setFont (juce::Font (juce::FontOptions (15.0f * s)));
         notImplementedLabel.setBounds (S (kMarginX), S (kDetailY + 20.0f), S (kDesignW - 2.0f * kMarginX), S (60.0f));
     }
@@ -344,7 +350,7 @@ public:
 
 private:
     static constexpr float kMarginX = 20.0f;
-    static constexpr float kTileW = 100.0f;
+    static constexpr float kTileW = 89.25f;   // diez fichas en el mismo ancho
     static constexpr float kGap = 7.5f;
     static constexpr float kPitch = kTileW + kGap;
     static constexpr float kTileY = 34.0f;
@@ -392,6 +398,7 @@ private:
         flangerEditor.setVisible (id == EffectId::Flanger);
         ringModEditor.setVisible (id == EffectId::RingMod);
         compressorEditor.setVisible (id == EffectId::Compressor);
+        stutterEditor.setVisible (id == EffectId::Stutter);
 
         const bool unimplemented = ! chain.isImplemented (id);
         notImplementedLabel.setVisible (unimplemented);
@@ -715,6 +722,7 @@ private:
     FlangerEditorComponent flangerEditor;
     RingModEditorComponent ringModEditor;
     CompressorEditorComponent compressorEditor;
+    StutterEditorComponent stutterEditor;
     juce::Label notImplementedLabel, statusLabel;
 
     juce::ComboBox presetBox;

@@ -125,9 +125,9 @@ MiSinteProcessor::MiSinteProcessor()
             u.busBuffer = &unitBusBuffers[rIdx];
             unitOnRaws[rIdx] = u.on;
             unitPanRaws[rIdx] = apvts.getRawParameterValue (p + "pan");
-            for (int fx = 0; fx < 9; ++fx)
+            for (int fx = 0; fx < 10; ++fx)
                 unitFxRaws[rIdx][(size_t) fx] = apvts.getRawParameterValue (p + "fx" + juce::String (fx));
-            for (int fx = 0; fx < 9; ++fx)
+            for (int fx = 0; fx < 10; ++fx)
                 unitFxAmtRaws[rIdx][(size_t) fx] = apvts.getRawParameterValue (p + "fxmix" + juce::String (fx));
         }
     }
@@ -161,9 +161,9 @@ MiSinteProcessor::MiSinteProcessor()
         unitBusBuffers[nIdx].setSize (2, 2048);
         unitOnRaws[nIdx] = noiseParams.on;
         unitPanRaws[nIdx] = apvts.getRawParameterValue ("noise_pan");
-        for (int fx = 0; fx < 9; ++fx)
+        for (int fx = 0; fx < 10; ++fx)
             unitFxRaws[nIdx][(size_t) fx] = apvts.getRawParameterValue ("noise_fx" + juce::String (fx));
-        for (int fx = 0; fx < 9; ++fx)
+        for (int fx = 0; fx < 10; ++fx)
             unitFxAmtRaws[nIdx][(size_t) fx] = apvts.getRawParameterValue ("noise_fxmix" + juce::String (fx));
     }
 
@@ -209,9 +209,9 @@ MiSinteProcessor::MiSinteProcessor()
         vp.samplerBusBuffer = &unitBusBuffers[sIdx];
         unitOnRaws[sIdx] = vp.sampler.on;
         unitPanRaws[sIdx] = apvts.getRawParameterValue ("smp_pan");
-        for (int fx = 0; fx < 9; ++fx)
+        for (int fx = 0; fx < 10; ++fx)
             unitFxRaws[sIdx][(size_t) fx] = apvts.getRawParameterValue ("smp_fx" + juce::String (fx));
-        for (int fx = 0; fx < 9; ++fx)
+        for (int fx = 0; fx < 10; ++fx)
             unitFxAmtRaws[sIdx][(size_t) fx] = apvts.getRawParameterValue ("smp_fxmix" + juce::String (fx));
     }
 
@@ -367,6 +367,8 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     float currentBpm = 120.0f;
     if (auto* hostPlayHead = getPlayHead()) {
         if (auto pos = hostPlayHead->getPosition()) {
+            effectChain.setTransport (pos->getPpqPosition().orFallback (0.0),
+                                      pos->getIsPlaying() && pos->getPpqPosition().hasValue());
             if (auto bpm = pos->getBpm()) {
                 currentBpm = juce::jlimit (20.0f, 300.0f, static_cast<float> (*bpm));
             }
@@ -443,7 +445,7 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     buffer.clear (0, numSamples);
 
     // Cantidad de cada envio: inicio y final del bloque (rampa sin clics)
-    std::array<std::array<float, 9>, kNumRoutingUnits> amtFrom {}, amtTo {};
+    std::array<std::array<float, 10>, kNumRoutingUnits> amtFrom {}, amtTo {};
     std::array<std::uint16_t, kNumRoutingUnits> unitMasks {};
     std::array<bool, kNumRoutingUnits> unitHasSignal {};
 
@@ -483,7 +485,7 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         }
 
         std::uint16_t m = 0;
-        for (size_t fx = 0; fx < 9; ++fx)
+        for (size_t fx = 0; fx < 10; ++fx)
         {
             const bool button = unitFxRaws[u][fx] != nullptr && unitFxRaws[u][fx]->load (std::memory_order_relaxed) > 0.5f;
             const float knob = unitFxAmtRaws[u][fx] != nullptr

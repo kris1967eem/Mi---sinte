@@ -237,7 +237,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     routingFxLabel.setJustificationType (juce::Justification::centredLeft);
     addToPage (0, routingFxLabel);
 
-    static const juce::Colour kInitFxColours[9] = {
+    static const juce::Colour kInitFxColours[10] = {
         juce::Colour (0xfff08a5d), // 0: DST
         juce::Colour (0xff3fd0d4), // 1: EQ
         juce::Colour (0xff8be04e), // 2: CHR
@@ -246,10 +246,11 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
         juce::Colour (0xffb48cff), // 5: RNG (Violeta)
         juce::Colour (0xff3fd0d4), // 6: DLY
         juce::Colour (0xff8be04e), // 7: REV
-        juce::Colour (0xffe9b44c)  // 8: CMP
+        juce::Colour (0xffe9b44c), // 8: CMP
+        juce::Colour (0xffff5c6c)  // 9: STU
     };
 
-    for (int i = 0; i < 9; ++i)
+    for (int i = 0; i < 10; ++i)
     {
         const auto fxCol = kInitFxColours[i];
         const auto fxTxt = fxCol.getPerceivedBrightness() > 0.55f ? juce::Colour (0xff0c0e14) : juce::Colours::white;
@@ -1325,7 +1326,7 @@ void MiSinteEditor::rebindActiveUnit()
     filterSlotABtn.setToggleState (filterDisplay.getEditSlot() == 0, juce::dontSendNotification);
     filterSlotBBtn.setToggleState (filterDisplay.getEditSlot() == 1, juce::dontSendNotification);
 
-    static const juce::Colour kFxRouteColours[9] = {
+    static const juce::Colour kFxRouteColours[10] = {
         juce::Colour (0xfff08a5d), // 0: DST
         juce::Colour (0xff3fd0d4), // 1: EQ
         juce::Colour (0xff8be04e), // 2: CHR
@@ -1334,9 +1335,10 @@ void MiSinteEditor::rebindActiveUnit()
         juce::Colour (0xffb48cff), // 5: RNG (Violeta)
         juce::Colour (0xff3fd0d4), // 6: DLY
         juce::Colour (0xff8be04e), // 7: REV
-        juce::Colour (0xffe9b44c)  // 8: CMP
+        juce::Colour (0xffe9b44c), // 8: CMP
+        juce::Colour (0xffff5c6c)  // 9: STU
     };
-    for (int fx = 0; fx < 9; ++fx)
+    for (int fx = 0; fx < 10; ++fx)
     {
         routeFxAttach[fx].reset();
         const auto fxCol = kFxRouteColours[fx];
@@ -1959,7 +1961,7 @@ void MiSinteEditor::updateOscVisibility()
 
     routingFxLabel.setVisible  (onOsc);
     routingArpLabel.setVisible (onOsc);
-    for (int i = 0; i < 9; ++i)
+    for (int i = 0; i < 10; ++i)
     {
         routeFxBtn[i].setVisible (onOsc);
         routeFxMix[i].setVisible (onOsc && i == selectedRouteFx);
@@ -2167,13 +2169,13 @@ void MiSinteEditor::clickRouteFx (int fx)
 
 void MiSinteEditor::refreshRouteMix()
 {
-    static const char* const names[9] = { "DST", "EQ", "CHR", "PHS", "FLG", "RNG", "DLY", "REV", "CMP" };
+    static const char* const names[10] = { "DST", "EQ", "CHR", "PHS", "FLG", "RNG", "DLY", "REV", "CMP", "STU" };
     const auto col = routeFxMix[selectedRouteFx].findColour (juce::Slider::rotarySliderFillColourId);
 
     routeFxMixLabel.setText (juce::String (names[selectedRouteFx]) + " MIX", juce::dontSendNotification);
     routeFxMixLabel.setColour (juce::Label::textColourId, col);
 
-    for (int i = 0; i < 9; ++i)
+    for (int i = 0; i < 10; ++i)
         routeFxMix[i].setVisible (currentPage == 0 && i == selectedRouteFx);
 
     // Atenuado si el envio esta apagado
@@ -2779,7 +2781,7 @@ void MiSinteEditor::resized()
 
     // --- Columna izquierda: ROUTING (9 Effects + 4 ARPs + Knob MIX) ---
     routingFxLabel.setBounds  (S (22), S (102), S (80), S (14));
-    for (int i = 0; i < 9; ++i)
+    for (int i = 0; i < 10; ++i)
     {
         const int col = i % 5;
         const int row = i / 5;

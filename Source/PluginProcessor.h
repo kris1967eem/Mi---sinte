@@ -220,11 +220,11 @@ private:
     static constexpr int kNumRoutingUnits = diffrakt::kNumLayers * diffrakt::kNumOscKinds + 2;
     std::array<juce::AudioBuffer<float>, kNumRoutingUnits> unitBusBuffers;
     juce::AudioBuffer<float> fxSendBuffer;
-    std::array<std::array<float, 9>, kNumRoutingUnits> unitShare {};   // reparto de cada efecto entre unidades
-    std::array<std::array<std::atomic<float>*, 9>, kNumRoutingUnits> unitFxRaws {};
-    std::array<std::array<std::atomic<float>*, 9>, kNumRoutingUnits> unitFxAmtRaws {};   // mix por efecto
-    std::array<std::array<float, 9>, kNumRoutingUnits> unitAmt {};   // mix del bloque anterior (rampas)
-    std::array<float, 9> fxReturn {};
+    std::array<std::array<float, 10>, kNumRoutingUnits> unitShare {};   // reparto de cada efecto entre unidades
+    std::array<std::array<std::atomic<float>*, 10>, kNumRoutingUnits> unitFxRaws {};
+    std::array<std::array<std::atomic<float>*, 10>, kNumRoutingUnits> unitFxAmtRaws {};   // mix por efecto
+    std::array<std::array<float, 10>, kNumRoutingUnits> unitAmt {};   // mix del bloque anterior (rampas)
+    std::array<float, 10> fxReturn {};
     std::array<std::atomic<float>*, kNumRoutingUnits> unitOnRaws {};
     std::array<std::atomic<float>*, kNumRoutingUnits> unitPanRaws {};
     std::array<std::array<float, 4>, kNumRoutingUnits> unitPanGains {};   // LL, LR, RL, RR del bloque anterior

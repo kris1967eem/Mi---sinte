@@ -21,10 +21,11 @@ enum class EffectId : int
     RingMod,       // Ring Modulator / Frequency Shifter
     Delay,
     Reverb,
-    Compressor
+    Compressor,
+    Stutter
 };
 
-inline constexpr int kNumEffects = 9;
+inline constexpr int kNumEffects = 10;
 
 namespace EffectInfo
 {
@@ -41,6 +42,7 @@ namespace EffectInfo
             case EffectId::Delay:       return "DELAY";
             case EffectId::Reverb:      return "REVERB";
             case EffectId::Compressor:  return "COMPRESSOR";
+            case EffectId::Stutter:     return "STUTTER";
         }
         return "";
     }

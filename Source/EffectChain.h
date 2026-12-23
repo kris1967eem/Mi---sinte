@@ -14,6 +14,7 @@
 #include "EffectModule.h"
 #include "ReverbModule.h"
 #include "CompressorModule.h"
+#include "StutterModule.h"
 
 // ============================================================================
 //  EffectChain
@@ -43,6 +44,7 @@ public:
         modules[(size_t) EffectId::Delay] = std::make_unique<DelayModule> (apvts);
         modules[(size_t) EffectId::Reverb] = std::make_unique<ReverbModule> (apvts);
         modules[(size_t) EffectId::Compressor] = std::make_unique<CompressorModule> (apvts);
+        modules[(size_t) EffectId::Stutter] = std::make_unique<StutterModule> (apvts);
         orderPacked.store (EffectOrderUtil::pack (EffectOrderUtil::getDefault()));
     }
 
@@ -50,6 +52,12 @@ public:
     {
         if (auto* rm = dynamic_cast<RingModModule*> (modules[(size_t) EffectId::RingMod].get()))
             rm->setLastNotePtr (notePtr);
+    }
+
+    void setTransport (double ppq, bool playing) noexcept
+    {
+        if (auto* st = dynamic_cast<StutterModule*> (modules[(size_t) EffectId::Stutter].get()))
+            st->setTransport (ppq, playing);
     }
 
     const std::atomic<float>* getCompressorGrPtr() const noexcept
@@ -134,7 +142,7 @@ public:
 
     void process (juce::AudioBuffer<float>& buffer, double bpm) noexcept
     {
-        processWithMask (buffer, 0x01FFu, bpm);
+        processWithMask (buffer, 0x03FFu, bpm);
     }
 
     void processWithMask (juce::AudioBuffer<float>& buffer, std::uint16_t effectMask, double bpm) noexcept

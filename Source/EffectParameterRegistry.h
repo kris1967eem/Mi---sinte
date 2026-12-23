@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include "CompressorParameters.h"
+#include "StutterParameters.h"
 #include "DelayParameters.h"
 #include "DistortionParameters.h"
 #include "EqParameters.h"
@@ -65,6 +66,12 @@ namespace EffectParams
                  RingModParams::kHighCut, RingModParams::kMix, RingModParams::kOutput };
     }
 
+    inline juce::StringArray getStutterIds()
+    {
+        using namespace StutterParams;
+        return { kOn, kMode, kRate, kGate, kSmooth, kInterval, kRepeats, kPitch, kDecay, kReverse, kMix };
+    }
+
     inline juce::StringArray getCompressorIds()
     {
         return { CompressorParams::kOn, CompressorParams::kMode, CompressorParams::kAutoRel,
@@ -85,6 +92,7 @@ namespace EffectParams
             case EffectId::Equalizer:   return getEqIds();
             case EffectId::RingMod:     return getRingModIds();
             case EffectId::Compressor:  return getCompressorIds();
+            case EffectId::Stutter:     return getStutterIds();
             case EffectId::Chorus:
             case EffectId::Phaser:
             case EffectId::Flanger:     break;

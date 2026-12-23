@@ -10,6 +10,7 @@
 #include "FlangerParameters.h"
 #include "RingModParameters.h"
 #include "CompressorParameters.h"
+#include "StutterParameters.h"
 #include "FM/FMAlgorithm.h"
 #include "GranularParams.h"
 #include "SpectralParams.h"
@@ -71,9 +72,9 @@ namespace diffrakt_layout
                 layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "cf_morph", 1 },  label + "Filter Morph", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
                 layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { p + "fx_mix", 1 },    label + "FX Mix", NormalisableRange<float> (0.0f, 1.0f), 1.0f));
 
-                for (int fx = 0; fx < 9; ++fx)
+                for (int fx = 0; fx < 10; ++fx)
                     layout.add (std::make_unique<AudioParameterBool> (ParameterID { p + "fx" + String (fx), 1 }, label + "FX " + String (fx + 1), false));
-                for (int fx = 0; fx < 9; ++fx)
+                for (int fx = 0; fx < 10; ++fx)
                     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { p + "fxmix" + String (fx), 1 }, label + "FX " + String (fx + 1) + " Mix", NormalisableRange<float> (0.0f, 1.0f), 1.0f));
                 for (int arp = 1; arp <= 4; ++arp)
                     layout.add (std::make_unique<AudioParameterBool> (ParameterID { p + "arp" + String (arp), 1 }, label + "ARP " + String (arp), false));
@@ -148,9 +149,9 @@ namespace diffrakt_layout
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_drive", 1 },     "Noise Filter Drive", NormalisableRange<float> (0.0f, 24.0f), 0.0f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_cf_morph", 1 },  "Noise Filter Morph", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "noise_fx_mix", 1 },    "Noise FX Mix", NormalisableRange<float> (0.0f, 1.0f), 1.0f));
-        for (int fx = 0; fx < 9; ++fx)
+        for (int fx = 0; fx < 10; ++fx)
             layout.add (std::make_unique<AudioParameterBool> (ParameterID { "noise_fx" + String (fx), 1 }, "Noise FX " + String (fx + 1), false));
-        for (int fx = 0; fx < 9; ++fx)
+        for (int fx = 0; fx < 10; ++fx)
             layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "noise_fxmix" + String (fx), 1 }, "Noise FX " + String (fx + 1) + " Mix", NormalisableRange<float> (0.0f, 1.0f), 1.0f));
         for (int arp = 1; arp <= 4; ++arp)
             layout.add (std::make_unique<AudioParameterBool> (ParameterID { "noise_arp" + String (arp), 1 }, "Noise ARP " + String (arp), false));
@@ -188,9 +189,9 @@ namespace diffrakt_layout
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_drive", 1 },     "Sampler Filter Drive", NormalisableRange<float> (0.0f, 24.0f), 0.0f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_cf_morph", 1 },  "Sampler Filter Morph", NormalisableRange<float> (0.0f, 1.0f), 0.0f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_fx_mix", 1 },    "Sampler FX Mix", NormalisableRange<float> (0.0f, 1.0f), 1.0f));
-        for (int fx = 0; fx < 9; ++fx)
+        for (int fx = 0; fx < 10; ++fx)
             layout.add (std::make_unique<AudioParameterBool> (ParameterID { "smp_fx" + String (fx), 1 }, "Sampler FX " + String (fx + 1), false));
-        for (int fx = 0; fx < 9; ++fx)
+        for (int fx = 0; fx < 10; ++fx)
             layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "smp_fxmix" + String (fx), 1 }, "Sampler FX " + String (fx + 1) + " Mix", NormalisableRange<float> (0.0f, 1.0f), 1.0f));
         for (int arp = 1; arp <= 4; ++arp)
             layout.add (std::make_unique<AudioParameterBool> (ParameterID { "smp_arp" + String (arp), 1 }, "Sampler ARP " + String (arp), false));
@@ -246,6 +247,7 @@ namespace diffrakt_layout
         FlangerParams::addFlangerParameters (layout);
         RingModParams::addRingModParameters (layout);
         CompressorParams::addCompressorParameters (layout);
+        StutterParams::addStutterParameters (layout);
 
         return layout;
     }
