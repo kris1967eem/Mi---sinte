@@ -37,6 +37,7 @@ namespace DistortionUI
             case distortion::Type::Wavefold:  return "Wavefolder: the signal folds back on itself.";
             case distortion::Type::Rectifier: return "Rectifier: clean, half-wave and full-wave (octave-up) blend.";
             case distortion::Type::Bitcrush:  return "Bit-depth and sample-rate reduction. Aliasing is the sound.";
+            case distortion::Type::Vinyl:     return "Turntable & vinyl groove emulation: era EQ, wear, dust, scratch and warp.";
         }
         return "";
     }
@@ -87,7 +88,7 @@ namespace DistortionUI
         {
             const auto s = raw.read();
             if (s.type != last.type || s.drive != last.drive || s.bias != last.bias
-                || s.shape != last.shape || s.bits != last.bits)
+                || s.shape != last.shape || s.bits != last.bits || s.vinylWear != last.vinylWear)
             {
                 last = s;
                 repaint();
@@ -145,6 +146,65 @@ namespace DistortionUI
         const DistortionParams::RawParams& raw;
         distortion::Settings last;
     };
+
+    class VinylDiscDisplay final : public juce::Component
+    {
+    public:
+        explicit VinylDiscDisplay (const DistortionParams::RawParams& r) : raw (r)
+        {
+            setInterceptsMouseClicks (false, false);
+        }
+
+        void tick (float dt)
+        {
+            const auto s = raw.read();
+            const float target = s.vinylSpinDown ? 0.0f : 1.0f;
+            speed += (target - speed) * std::min (1.0f, dt * 2.5f);
+            const float rps = (s.vinylRpm == 1) ? 0.75f : (s.vinylRpm == 2 ? 1.30f : 0.555f);
+            angle = std::fmod (angle + dt * rps * speed * juce::MathConstants<float>::twoPi,
+                               juce::MathConstants<float>::twoPi);
+            repaint();
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            const auto b = getLocalBounds().toFloat();
+            g.setColour (juce::Colour (0xff1a1b22));
+            g.fillRoundedRectangle (b, 6.0f);
+            g.setColour (juce::Colours::white.withAlpha (0.12f));
+            g.drawRoundedRectangle (b.reduced (0.5f), 6.0f, 1.0f);
+
+            const auto s = raw.read();
+            const float rad = std::min (b.getWidth(), b.getHeight()) * 0.43f;
+            const auto c = b.getCentre();
+            const float wobble = s.vinylWarp * 3.0f * std::sin (angle);
+
+            g.setColour (juce::Colour (0xff101116));
+            g.fillEllipse (c.x - rad + wobble, c.y - rad, rad * 2.0f, rad * 2.0f);
+            g.setColour (juce::Colours::white.withAlpha (0.14f));
+            g.drawEllipse (c.x - rad + wobble, c.y - rad, rad * 2.0f, rad * 2.0f, 1.2f);
+
+            for (int i = 1; i <= 3; ++i)
+            {
+                const float r = rad * (0.45f + 0.15f * (float) i);
+                g.setColour (juce::Colours::white.withAlpha (0.06f + 0.05f * s.vinylWear));
+                g.drawEllipse (c.x - r + wobble, c.y - r, r * 2.0f, r * 2.0f, 1.0f);
+            }
+            const float lblR = rad * 0.34f;
+            g.setColour (kOrange.withAlpha (0.85f));
+            g.fillEllipse (c.x - lblR + wobble, c.y - lblR, lblR * 2.0f, lblR * 2.0f);
+            g.setColour (juce::Colour (0xff1a1b22));
+            g.fillEllipse (c.x - 3.0f + wobble, c.y - 3.0f, 6.0f, 6.0f);
+
+            const float mx = c.x + wobble + std::cos (angle) * rad * 0.72f;
+            const float my = c.y + std::sin (angle) * rad * 0.72f;
+            g.setColour (kAmber);
+            g.fillEllipse (mx - 2.5f, my - 2.5f, 5.0f, 5.0f);
+        }
+    private:
+        const DistortionParams::RawParams& raw;
+        float angle = 0.0f, speed = 1.0f;
+    };
 }
 
 // ============================================================================
@@ -155,7 +215,7 @@ public:
     static constexpr int kDesignH = 330;
 
     explicit DistortionEditorComponent (juce::AudioProcessorValueTreeState& apvts)
-        : raw (apvts), display (raw)
+        : raw (apvts), display (raw), vinylDisc (raw)
     {
         using namespace FxUI;
         using namespace DistortionUI;
@@ -196,6 +256,33 @@ public:
         bits  .setup (*this, apvts, "BITS",   DistortionParams::kBits,   kOrange, Display::Integer);
         rate  .setup (*this, apvts, "RATE",   DistortionParams::kRate,   kOrange, Display::Unipolar);
 
+        vWear   .setup (*this, apvts, "WEAR",    DistortionParams::kVinylWear,    kOrange, Display::Unipolar);
+        vDust   .setup (*this, apvts, "DUST",    DistortionParams::kVinylDust,    kOrange, Display::Unipolar);
+        vScratch.setup (*this, apvts, "SCRATCH", DistortionParams::kVinylScratch, kOrange, Display::Unipolar);
+        vWarp   .setup (*this, apvts, "WARP",    DistortionParams::kVinylWarp,    kOrange, Display::Unipolar);
+        vMech   .setup (*this, apvts, "MECH",    DistortionParams::kVinylMech,    kOrange, Display::Unipolar);
+
+        if (auto* c = dynamic_cast<juce::AudioParameterChoice*> (apvts.getParameter (DistortionParams::kVinylYear)))
+            yearBox.addItemList (c->choices, 1);
+        addAndMakeVisible (yearBox);
+        yearA = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, DistortionParams::kVinylYear, yearBox);
+
+        if (auto* c = dynamic_cast<juce::AudioParameterChoice*> (apvts.getParameter (DistortionParams::kVinylRpm)))
+            rpmBox.addItemList (c->choices, 1);
+        addAndMakeVisible (rpmBox);
+        rpmA = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, DistortionParams::kVinylRpm, rpmBox);
+
+        spinBtn.setButtonText ("SPIN DOWN");
+        spinBtn.setClickingTogglesState (true);
+        spinBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffe9843a));
+        spinBtn.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff1a1208));
+        addAndMakeVisible (spinBtn);
+        spinA = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, DistortionParams::kVinylSpinDown, spinBtn);
+
+        addAndMakeVisible (vinylDisc);
+        for (auto* k : { &vWear, &vDust, &vScratch, &vWarp, &vMech }) k->setShown (false);
+        yearBox.setVisible (false); rpmBox.setVisible (false); spinBtn.setVisible (false); vinylDisc.setVisible (false);
+
         descriptionLabel.setJustificationType (juce::Justification::centredLeft);
         descriptionLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.45f));
         addAndMakeVisible (descriptionLabel);
@@ -230,7 +317,9 @@ public:
         g.drawText ("TRANSFER CURVE", S (20), S (182), S (200), S (18), juce::Justification::left);
 
         const bool crush = cachedType == (int) distortion::Type::Bitcrush;
-        g.drawText (crush ? "BITCRUSH SETTINGS" : "SHAPE CONTROL", S (390), S (182), S (300), S (18), juce::Justification::left);
+        const bool vinyl = cachedType == (int) distortion::Type::Vinyl;
+        g.drawText (vinyl ? "VINYL GROOVE & TURNTABLE" : (crush ? "BITCRUSH SETTINGS" : "SHAPE CONTROL"),
+                    S (390), S (182), S (300), S (18), juce::Justification::left);
     }
 
     void resized() override
@@ -261,6 +350,17 @@ public:
 
         hintLabel.setFont (juce::Font (juce::FontOptions (12.5f * s)));
         hintLabel.setBounds (S (390), S (206), S (590), S (70));
+
+        yearBox.setBounds (S (390), S (206), S (78), S (26));
+        rpmBox .setBounds (S (390), S (240), S (78), S (26));
+        spinBtn.setBounds (S (390), S (274), S (78), S (26));
+
+        vWear   .place (476, 204, 68, 96, s);
+        vDust   .place (548, 204, 68, 96, s);
+        vScratch.place (620, 204, 68, 96, s);
+        vWarp   .place (692, 204, 68, 96, s);
+        vMech   .place (764, 204, 68, 96, s);
+        vinylDisc.setBounds (S (842), S (204), S (138), S (118));
     }
 
     void visibilityChanged() override
@@ -284,6 +384,8 @@ private:
             return;
 
         display.refresh();
+        if (cachedType == (int) distortion::Type::Vinyl)
+            vinylDisc.tick (1.0f / 15.0f);
 
         const int t = juce::jlimit (0, distortion::kNumTypes - 1, (int) rawType->load());
         if (t == cachedType)
@@ -292,10 +394,16 @@ private:
         cachedType = t;
         const auto type = (distortion::Type) t;
         const bool crush = type == distortion::Type::Bitcrush;
-
+        const bool vinyl = type == distortion::Type::Vinyl;
         bits.setShown (crush);
         rate.setShown (crush);
-        hintLabel.setVisible (! crush);
+        hintLabel.setVisible (! crush && ! vinyl);
+
+        for (auto* k : { &vWear, &vDust, &vScratch, &vWarp, &vMech }) k->setShown (vinyl);
+        yearBox.setVisible (vinyl);
+        rpmBox.setVisible (vinyl);
+        spinBtn.setVisible (vinyl);
+        vinylDisc.setVisible (vinyl);
 
         shape.setActive (DistortionUI::usesShape (type));
         shape.label.setText (DistortionUI::getShapeLabel (type), juce::dontSendNotification);
@@ -314,6 +422,13 @@ private:
     juce::Label descriptionLabel, hintLabel;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> onA, autoA;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> typeA, qualityA;
+
+    DistortionUI::VinylDiscDisplay vinylDisc;
+    FxUI::Knob vWear, vDust, vScratch, vWarp, vMech;
+    juce::ComboBox yearBox, rpmBox;
+    juce::TextButton spinBtn;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> yearA, rpmA;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> spinA;
 
     std::atomic<float>* rawType = nullptr;
     int cachedType = -1;

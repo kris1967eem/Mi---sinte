@@ -28,10 +28,29 @@ namespace DistortionParams
     inline constexpr const char* kOutput  = "dist_output";     // dB
     inline constexpr const char* kBits    = "dist_bits";       // Bitcrush
     inline constexpr const char* kRate    = "dist_rate";       // Bitcrush: factor de reduccion de frecuencia de muestreo
+    inline constexpr const char* kVinylYear     = "dist_vinyl_year";
+    inline constexpr const char* kVinylWear     = "dist_vinyl_wear";
+    inline constexpr const char* kVinylMech     = "dist_vinyl_mech";
+    inline constexpr const char* kVinylDust     = "dist_vinyl_dust";
+    inline constexpr const char* kVinylScratch  = "dist_vinyl_scratch";
+    inline constexpr const char* kVinylWarp     = "dist_vinyl_warp";
+    inline constexpr const char* kVinylRpm      = "dist_vinyl_rpm";
+    inline constexpr const char* kVinylSpinDown = "dist_vinyl_spindown";
 
     inline juce::StringArray getTypeNames()
     {
-        return { "Tube", "Tape", "Soft Clip", "Overdrive", "Fuzz", "Hard Clip", "Wavefold", "Rectifier", "Bitcrush" };
+        return { "Tube", "Tape", "Soft Clip", "Overdrive", "Fuzz",
+                 "Hard Clip", "Wavefold", "Rectifier", "Bitcrush", "Vinyl" };
+    }
+
+    inline juce::StringArray getVinylYearNames()
+    {
+        return { "1930", "1950", "1960", "1970", "1980", "2000" };
+    }
+
+    inline juce::StringArray getVinylRpmNames()
+    {
+        return { "33 RPM", "45 RPM", "78 RPM" };
     }
 
     inline juce::StringArray getQualityNames()
@@ -72,6 +91,16 @@ namespace DistortionParams
 
         addFloat (kBits, "Distortion Bits", juce::NormalisableRange<float> (1.0f, 16.0f, 1.0f), 8.0f, " bit");
         addFloat (kRate, "Distortion Rate", range (1.0f, 64.0f, 8.0f), 4.0f, " x");
+
+        layout.add (std::make_unique<juce::AudioParameterChoice> (ParameterID { kVinylYear, 1 }, "Vinyl Year", getVinylYearNames(), 3));
+        layout.add (std::make_unique<juce::AudioParameterChoice> (ParameterID { kVinylRpm, 1 },  "Vinyl RPM",  getVinylRpmNames(), 0));
+        layout.add (std::make_unique<juce::AudioParameterBool>   (ParameterID { kVinylSpinDown, 1 }, "Vinyl Spin Down", false));
+
+        addFloat (kVinylWear,    "Vinyl Wear",    range (0.0f, 1.0f), 0.25f, "");
+        addFloat (kVinylMech,    "Vinyl Mech",    range (0.0f, 1.0f), 0.15f, "");
+        addFloat (kVinylDust,    "Vinyl Dust",    range (0.0f, 1.0f), 0.20f, "");
+        addFloat (kVinylScratch, "Vinyl Scratch", range (0.0f, 1.0f), 0.15f, "");
+        addFloat (kVinylWarp,    "Vinyl Warp",    range (0.0f, 1.0f), 0.20f, "");
     }
 
     // Punteros a los valores atomicos del APVTS. Lo usan el motor (hilo de audio) y la interfaz (curva de transferencia).
@@ -90,6 +119,10 @@ namespace DistortionParams
             drive = get (kDrive);   bias = get (kBias);     shape = get (kShape);      tight = get (kTight);
             tone = get (kTone);     mix = get (kMix);       output = get (kOutput);
             bits = get (kBits);     rate = get (kRate);
+            vinylYear = get (kVinylYear);         vinylWear = get (kVinylWear);
+            vinylMech = get (kVinylMech);         vinylDust = get (kVinylDust);
+            vinylScratch = get (kVinylScratch);   vinylWarp = get (kVinylWarp);
+            vinylRpm = get (kVinylRpm);           vinylSpinDown = get (kVinylSpinDown);
         }
 
         distortion::Settings read() const noexcept
@@ -108,6 +141,14 @@ namespace DistortionParams
             s.outputDb = std::clamp (output->load(), -24.0f, 12.0f);
             s.bits     = std::clamp (bits->load(), 1.0f, 16.0f);
             s.rate     = std::clamp (rate->load(), 1.0f, 64.0f);
+            s.vinylYear     = std::clamp ((int) vinylYear->load(), 0, 5);
+            s.vinylWear     = std::clamp (vinylWear->load(), 0.0f, 1.0f);
+            s.vinylMech     = std::clamp (vinylMech->load(), 0.0f, 1.0f);
+            s.vinylDust     = std::clamp (vinylDust->load(), 0.0f, 1.0f);
+            s.vinylScratch  = std::clamp (vinylScratch->load(), 0.0f, 1.0f);
+            s.vinylWarp     = std::clamp (vinylWarp->load(), 0.0f, 1.0f);
+            s.vinylRpm      = std::clamp ((int) vinylRpm->load(), 0, 2);
+            s.vinylSpinDown = vinylSpinDown->load() > 0.5f;
             return s;
         }
 
@@ -124,5 +165,13 @@ namespace DistortionParams
         std::atomic<float>* output = nullptr;
         std::atomic<float>* bits = nullptr;
         std::atomic<float>* rate = nullptr;
+        std::atomic<float>* vinylYear = nullptr;
+        std::atomic<float>* vinylWear = nullptr;
+        std::atomic<float>* vinylMech = nullptr;
+        std::atomic<float>* vinylDust = nullptr;
+        std::atomic<float>* vinylScratch = nullptr;
+        std::atomic<float>* vinylWarp = nullptr;
+        std::atomic<float>* vinylRpm = nullptr;
+        std::atomic<float>* vinylSpinDown = nullptr;
     };
 }

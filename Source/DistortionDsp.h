@@ -32,8 +32,8 @@ inline constexpr double kPiD = 3.14159265358979323846;
 inline constexpr int kChunk = 32;               // tamano del bloque de control (muestras)
 inline constexpr float kBiasScale = 0.6f;       // BIAS = +-1 -> desplazamiento de +-0.6 en la entrada de la curva
 
-enum class Type : int { Tube = 0, Tape, SoftClip, Overdrive, Fuzz, HardClip, Wavefold, Rectifier, Bitcrush };
-inline constexpr int kNumTypes = 9;
+enum class Type : int { Tube = 0, Tape, SoftClip, Overdrive, Fuzz, HardClip, Wavefold, Rectifier, Bitcrush, Vinyl };
+inline constexpr int kNumTypes = 10;
 
 enum class Quality : int { Eco = 0, Normal, High };   // 1x, 2x, 4x
 inline constexpr int kNumQualities = 3;
@@ -46,13 +46,23 @@ struct Settings
     bool autoGain = true;
     float drive = 0.35f;      // 0..1
     float bias = 0.0f;        // -1..1
-    float shape = 0.5f;       // 0..1 (segun el tipo: asimetria, fold sine->triangle, cantidad de rectificacion)
-    float tightHz = 10.0f;    // 10..800 (paso alto previo)
-    float tone = 0.0f;        // -1..1 (tilt oscuro <-> brillante)
+    float shape = 0.5f;       // 0..1
+    float tightHz = 10.0f;    // 10..800
+    float tone = 0.0f;        // -1..1
     float mix = 1.0f;         // 0..1
     float outputDb = 0.0f;    // -24..12
     float bits = 8.0f;        // 1..16 (Bitcrush)
-    float rate = 4.0f;        // 1..64 factor de reduccion de frecuencia de muestreo (Bitcrush)
+    float rate = 4.0f;        // 1..64 (Bitcrush)
+
+    // Vinyl
+    int vinylYear = 3;            // 0:1930, 1:1950, 2:1960, 3:1970, 4:1980, 5:2000
+    float vinylWear = 0.25f;      // 0..1
+    float vinylMech = 0.15f;      // 0..1
+    float vinylDust = 0.20f;      // 0..1
+    float vinylScratch = 0.15f;   // 0..1
+    float vinylWarp = 0.20f;      // 0..1
+    int vinylRpm = 0;             // 0:33 RPM, 1:45 RPM, 2:78 RPM
+    bool vinylSpinDown = false;   // brake
 };
 
 // ---------------------------------------------------------------------------
@@ -374,6 +384,7 @@ inline void withShaper (Type t, const ShaperCtx& ctx, Fn&& fn)
         case Type::Wavefold:  fn (ShFold (ctx));      break;
         case Type::Rectifier: fn (ShRect (ctx));      break;
         case Type::Bitcrush:  break;
+        case Type::Vinyl:     break;
     }
 }
 
@@ -391,6 +402,7 @@ inline float getMaxDriveDb (Type t) noexcept
         case Type::Wavefold:  return 28.0f;
         case Type::Rectifier: return 36.0f;
         case Type::Bitcrush:  return 24.0f;
+        case Type::Vinyl:     return 24.0f;
     }
     return 36.0f;
 }
@@ -416,12 +428,336 @@ inline float curve (const Settings& s, float x) noexcept
     if (s.type == Type::Bitcrush)
         return quantize (std::clamp (u, -1.0f, 1.0f), s.bits);
 
+    if (s.type == Type::Vinyl)
+    {
+        const double w = 1.0 + 1.4 * (double) s.vinylWear;
+        return (float) (u >= 0.0f ? std::tanh ((double) u) : w * std::tanh ((double) u / w));
+    }
+
     ShaperCtx ctx;
     ctx.shape = s.shape;
     float y = 0.0f;
     withShaper (s.type, ctx, [&] (const auto& sh) { y = (float) sh.f ((double) u); });
     return y;
 }
+
+// ---------------------------------------------------------------------------
+//  Motor DSP de Vinilo (7 etapas electromecanicas, 0 reservas de memoria)
+// ---------------------------------------------------------------------------
+struct VinylBiquad
+{
+    float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f, a1 = 0.0f, a2 = 0.0f;
+    float z1 = 0.0f, z2 = 0.0f;
+
+    void reset() noexcept { z1 = z2 = 0.0f; }
+
+    inline float process (float x) noexcept
+    {
+        const float y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        return y;
+    }
+
+    void setHighPass (double fc, double q, double sr) noexcept
+    {
+        fc = std::clamp (fc, 10.0, 0.45 * sr);
+        const double w0 = 2.0 * kPiD * fc / sr;
+        const double cw = std::cos (w0), alpha = std::sin (w0) / (2.0 * q);
+        const double a0 = 1.0 + alpha;
+        b0 = (float) (((1.0 + cw) * 0.5) / a0);
+        b1 = (float) (-(1.0 + cw) / a0);
+        b2 = b0;
+        a1 = (float) (-2.0 * cw / a0);
+        a2 = (float) ((1.0 - alpha) / a0);
+    }
+
+    void setLowPass (double fc, double q, double sr) noexcept
+    {
+        fc = std::clamp (fc, 20.0, 0.45 * sr);
+        const double w0 = 2.0 * kPiD * fc / sr;
+        const double cw = std::cos (w0), alpha = std::sin (w0) / (2.0 * q);
+        const double a0 = 1.0 + alpha;
+        b0 = (float) (((1.0 - cw) * 0.5) / a0);
+        b1 = (float) ((1.0 - cw) / a0);
+        b2 = b0;
+        a1 = (float) (-2.0 * cw / a0);
+        a2 = (float) ((1.0 - alpha) / a0);
+    }
+
+    void setPeak (double fc, double q, double gainDb, double sr) noexcept
+    {
+        fc = std::clamp (fc, 20.0, 0.45 * sr);
+        const double A = std::pow (10.0, gainDb / 40.0);
+        const double w0 = 2.0 * kPiD * fc / sr;
+        const double cw = std::cos (w0), alpha = std::sin (w0) / (2.0 * q);
+        const double a0 = 1.0 + alpha / A;
+        b0 = (float) ((1.0 + alpha * A) / a0);
+        b1 = (float) (-2.0 * cw / a0);
+        b2 = (float) ((1.0 - alpha * A) / a0);
+        a1 = (float) (-2.0 * cw / a0);
+        a2 = (float) ((1.0 - alpha / A) / a0);
+    }
+
+    void setBandPass (double fc, double q, double sr) noexcept
+    {
+        fc = std::clamp (fc, 40.0, 0.45 * sr);
+        const double w0 = 2.0 * kPiD * fc / sr;
+        const double cw = std::cos (w0), alpha = std::sin (w0) / (2.0 * q);
+        const double a0 = 1.0 + alpha;
+        b0 = (float) (alpha / a0);
+        b1 = 0.0f;
+        b2 = (float) (-alpha / a0);
+        a1 = (float) (-2.0 * cw / a0);
+        a2 = (float) ((1.0 - alpha) / a0);
+    }
+};
+
+struct VinylEngine
+{
+    static constexpr int kDelaySize = 16384; // ~370 ms a 44.1 kHz
+    static constexpr int kDelayMask = kDelaySize - 1;
+
+    double sr = 44100.0;
+    float del[2][kDelaySize] {};
+    int wp = 0;
+
+    double rotPhase = 0.0;       // 0..1 vuelta del plato
+    double flutterPhase = 0.0;   // ~5.5 Hz flutter motor
+    double humPhase = 0.0;       // 50 Hz red
+    float speed = 1.0f;          // 1.0 = normal, 0.0 = frenado (spin down)
+    float speedCoef = 0.0001f;
+
+    // Ruido mecanico y desgaste
+    float brown = 0.0f, rumbleLp = 0.0f;
+    float wearLp[2] {};
+
+    // Dust & Scratch
+    uint32_t rng = 0x1234567u;
+    VinylBiquad dustBp[2];
+    VinylBiquad scratchBody[2];
+    float scratchEnv = 0.0f;
+    float scratchPol = 1.0f;
+    double scratchAngle = 0.37;
+
+    // Year EQ (HP + Peak + LP por canal)
+    VinylBiquad eqHp[2], eqPeak[2], eqLp[2];
+    int lastYear = -1;
+
+    inline uint32_t nextRand() noexcept
+    {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        return rng;
+    }
+
+    inline float rand01() noexcept { return (float) (nextRand() & 0x00FFFFFFu) * (1.0f / 16777216.0f); }
+    inline float randBi() noexcept { return rand01() * 2.0f - 1.0f; }
+
+    void prepare (double sampleRate) noexcept
+    {
+        sr = std::max (8000.0, sampleRate);
+        speedCoef = 1.0f - (float) std::exp (-1.0 / (0.45 * sr));
+        reset();
+    }
+
+    void reset() noexcept
+    {
+        std::memset (del, 0, sizeof (del));
+        wp = 0;
+        rotPhase = flutterPhase = humPhase = 0.0;
+        speed = 1.0f;
+        brown = rumbleLp = 0.0f;
+        wearLp[0] = wearLp[1] = 0.0f;
+        scratchEnv = 0.0f;
+        lastYear = -1;
+        for (int c = 0; c < 2; ++c)
+        {
+            dustBp[c].reset();
+            scratchBody[c].reset();
+            eqHp[c].reset();
+            eqPeak[c].reset();
+            eqLp[c].reset();
+        }
+    }
+
+    void updateYearEq (int yearIdx) noexcept
+    {
+        if (yearIdx == lastYear)
+            return;
+        lastYear = yearIdx;
+
+        // 0:1930, 1:1950, 2:1960, 3:1970, 4:1980, 5:2000
+        double hpFc = 25.0, pkFc = 1000.0, pkQ = 1.0, pkDb = 0.0, lpFc = 19500.0;
+        switch (yearIdx)
+        {
+            case 0: hpFc = 180.0; pkFc = 1450.0; pkQ = 1.8; pkDb = 4.5;  lpFc = 3300.0;  break; // 1930
+            case 1: hpFc = 90.0;  pkFc = 260.0;  pkQ = 0.9; pkDb = 2.5;  lpFc = 6500.0;  break; // 1950
+            case 2: hpFc = 65.0;  pkFc = 800.0;  pkQ = 0.8; pkDb = 1.5;  lpFc = 10500.0; break; // 1960
+            case 3: hpFc = 45.0;  pkFc = 180.0;  pkQ = 0.8; pkDb = 1.2;  lpFc = 14500.0; break; // 1970
+            case 4: hpFc = 30.0;  pkFc = 120.0;  pkQ = 0.7; pkDb = 0.5;  lpFc = 17800.0; break; // 1980
+            default:hpFc = 20.0;  pkFc = 1000.0; pkQ = 0.7; pkDb = 0.0;  lpFc = 20000.0; break; // 2000
+        }
+
+        for (int c = 0; c < 2; ++c)
+        {
+            eqHp[c].setHighPass (hpFc, 0.75, sr);
+            eqPeak[c].setPeak (pkFc, pkQ, pkDb, sr);
+            eqLp[c].setLowPass (lpFc, 0.72, sr);
+        }
+    }
+
+    inline float readCubic (int ch, float delaySamples) const noexcept
+    {
+        const float d = std::clamp (delaySamples, 2.0f, (float) (kDelaySize - 4));
+        const float rPos = (float) wp - d;
+        const int i1 = (int) std::floor (rPos);
+        const float t = rPos - (float) i1;
+
+        const float y0 = del[ch][(i1 - 1) & kDelayMask];
+        const float y1 = del[ch][i1 & kDelayMask];
+        const float y2 = del[ch][(i1 + 1) & kDelayMask];
+        const float y3 = del[ch][(i1 + 2) & kDelayMask];
+
+        // Interpolacion Hermite 4 puntos
+        const float c0 = y1;
+        const float c1 = 0.5f * (y2 - y0);
+        const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+        const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+        return ((c3 * t + c2) * t + c1) * t + c0;
+    }
+
+    void processSample (float inL, float inR, float& outL, float& outR,
+                        const Settings& s, float driveGain, float bias) noexcept
+    {
+        updateYearEq (s.vinylYear);
+
+        // 1. Velocidad del plato (RPM + Spin Down)
+        const double baseHz = (s.vinylRpm == 1) ? (45.0 / 60.0)
+                            : (s.vinylRpm == 2) ? (78.0 / 60.0)
+                                                : (33.3333333 / 60.0);
+
+        const float targetSpeed = s.vinylSpinDown ? 0.0f : 1.0f;
+        speed += (targetSpeed - speed) * speedCoef;
+
+        const double instRotHz = baseHz * (double) speed;
+        const double prevRot = rotPhase;
+        rotPhase += instRotHz / sr;
+        bool crossedScratch = false;
+        if (rotPhase >= 1.0)
+        {
+            rotPhase -= 1.0;
+            if (prevRot < scratchAngle || rotPhase >= scratchAngle)
+                crossedScratch = true;
+        }
+        else if (prevRot < scratchAngle && rotPhase >= scratchAngle)
+        {
+            crossedScratch = true;
+        }
+
+        flutterPhase += (5.4 * (double) speed) / sr;
+        if (flutterPhase >= 1.0) flutterPhase -= 1.0;
+
+        // 2. Escribir en linea de retardo y calcular Warp (Wow & Flutter)
+        del[0][wp] = inL;
+        del[1][wp] = inR;
+
+        const float warpAmt = s.vinylWarp * s.vinylWarp;
+        const float wow = (float) (std::sin (2.0 * kPiD * rotPhase) + 0.25 * std::sin (4.0 * kPiD * rotPhase));
+        const float flutter = (float) std::sin (2.0 * kPiD * flutterPhase);
+
+        // Retardo base ~40 ms para permitir alabeo y frenado suave
+        const float baseDelay = (float) (0.040 * sr);
+        const float modDelay = baseDelay + warpAmt * (float) (0.011 * sr) * (wow + 0.14f * flutter);
+
+        float xL = readCubic (0, modDelay);
+        float xR = readCubic (1, modDelay);
+        wp = (wp + 1) & kDelayMask;
+
+        // 3. Wear (erosion de agudos + saturacion asimetrica de aguja + drive)
+        const float wearCut = 19000.0f * std::pow (0.20f, s.vinylWear); // 19 kHz -> 3.8 kHz
+        const float wAlpha = onePoleCoef (wearCut, sr);
+        wearLp[0] += wAlpha * (xL - wearLp[0]);
+        wearLp[1] += wAlpha * (xR - wearLp[1]);
+        xL = wearLp[0];
+        xR = wearLp[1];
+
+        const float satDrive = driveGain * (1.0f + 1.8f * s.vinylWear);
+        const float asym = 1.0f + 1.2f * s.vinylWear;
+        auto needleSat = [satDrive, bias, asym] (float v) noexcept -> float
+        {
+            const float u = v * satDrive + bias;
+            const float y = u >= 0.0f ? std::tanh (u) : asym * std::tanh (u / asym);
+            return y / std::max (1.0f, 0.55f * satDrive);
+        };
+        xL = needleSat (xL);
+        xR = needleSat (xR);
+
+        // 4. Mechanical Noise (rumble subsónico + motor hum)
+        float mechSig = 0.0f;
+        if (s.vinylMech > 0.0001f)
+        {
+            brown = 0.996f * brown + 0.045f * randBi();
+            rumbleLp += 0.012f * (brown - rumbleLp);
+            humPhase += (50.0 * (0.2 + 0.8 * (double) speed)) / sr;
+            if (humPhase >= 1.0) humPhase -= 1.0;
+            const float hum = (float) (0.65 * std::sin (2.0 * kPiD * humPhase)
+                                     + 0.35 * std::sin (4.0 * kPiD * humPhase));
+            const float rotMod = 0.85f + 0.15f * (float) std::sin (2.0 * kPiD * rotPhase);
+            mechSig = (s.vinylMech * s.vinylMech) * 0.045f * (rumbleLp * 3.2f * rotMod + hum * 0.25f) * speed;
+        }
+
+        // 5. Dust (particulas estereo independientes)
+        float dustL = 0.0f, dustR = 0.0f;
+        if (s.vinylDust > 0.0001f && speed > 0.05f)
+        {
+            const float prob = (s.vinylDust * s.vinylDust) * (42.0f / (float) sr) * speed;
+            for (int c = 0; c < 2; ++c)
+            {
+                float imp = 0.0f;
+                if (rand01() < prob)
+                {
+                    const float freq = 1800.0f + rand01() * 5800.0f;
+                    dustBp[c].setBandPass (freq, 3.5 + rand01() * 4.0, sr);
+                    imp = (rand01() > 0.5f ? 1.0f : -1.0f) * (0.18f + 0.45f * rand01());
+                }
+                const float filtered = dustBp[c].process (imp);
+                if (c == 0) dustL = filtered; else dustR = filtered;
+            }
+        }
+
+        // 6. Scratch (aranaço periodico sincronizado a la rotacion del plato)
+        float scrL = 0.0f, scrR = 0.0f;
+        if (s.vinylScratch > 0.0001f && speed > 0.08f)
+        {
+            if (crossedScratch)
+            {
+                scratchEnv = (0.25f + 0.65f * s.vinylScratch) * (0.8f + 0.4f * rand01());
+                scratchPol = (rand01() > 0.3f) ? 1.0f : -1.0f;
+                const double bodyHz = 360.0 + 320.0 * rand01();
+                scratchBody[0].setBandPass (bodyHz, 4.5, sr);
+                scratchBody[1].setBandPass (bodyHz * 1.04, 4.5, sr);
+            }
+            if (scratchEnv > 1.0e-5f)
+            {
+                const float click = scratchEnv * scratchPol * (0.7f + 0.3f * randBi());
+                scrL = click * 0.65f + scratchBody[0].process (click * 1.4f);
+                scrR = click * 0.55f + scratchBody[1].process (click * 1.4f);
+                scratchEnv *= (float) std::exp (-1.0 / (0.0016 * sr));
+            }
+        }
+
+        // 7. Suma fisica + Year EQ + atenuacion final al detenerse el plato
+        const float stopGain = std::clamp (speed * 5.0f, 0.0f, 1.0f);
+        float sumL = (xL + mechSig + dustL + scrL) * stopGain;
+        float sumR = (xR + mechSig + dustR + scrR) * stopGain;
+        sumL = eqLp[0].process (eqPeak[0].process (eqHp[0].process (sumL)));
+        sumR = eqLp[1].process (eqPeak[1].process (eqHp[1].process (sumR)));
+        outL = sumL;
+        outR = sumR;
+    }
+};
 
 // ---------------------------------------------------------------------------
 //  Core: un tipo + una calidad, estereo
@@ -442,6 +778,7 @@ public:
         toneA = onePoleCoef (900.0, sr);
         dcR = (float) std::exp (-2.0 * kPiD * 8.0 / sr);
         smoothA = 1.0f - (float) std::exp (-(double) kChunk / (0.02 * sr));
+        vinyl.prepare (sr);
         reset();
     }
 
@@ -457,6 +794,7 @@ public:
     {
         for (auto& c : ch)
             c.reset();
+        vinyl.reset();
         driveS = tgt.drive;  biasS = tgt.bias;  shapeS = tgt.shape;  tightS = tgt.tightHz;
         toneS = tgt.tone;    outS = tgt.outputDb;
         gPrev = driveToGain (type, driveS);
@@ -472,7 +810,7 @@ public:
     // Latencia (muestras a la frecuencia base) de la ruta humeda
     int getLatency() const noexcept
     {
-        if (type == Type::Bitcrush) return 0;
+        if (type == Type::Bitcrush || type == Type::Vinyl) return 0;
         switch (quality)
         {
             case Quality::Eco:    return 0;
@@ -517,6 +855,10 @@ public:
             for (int c = 0; c < 2; ++c)
                 runCrush (ch[c], ins[c], outs[c], n, k);
         }
+        else if (type == Type::Vinyl)
+        {
+            runVinyl (inL, inR, outL, outR, n, k);
+        }
         else
         {
             withShaper (type, ctx, [&] (const auto& sh)
@@ -555,6 +897,9 @@ private:
                 }
                 case Type::Bitcrush:
                     comp = 0.5f / std::max (std::min (0.5f * g, 1.0f), 1.0e-3f);   // el cuantizador recorta a +-1
+                    break;
+                case Type::Vinyl:
+                    comp = 1.0f;
                     break;
                 default:
                     withShaper (type, cx, [&] (const auto& sh)
@@ -688,6 +1033,26 @@ private:
         }
     }
 
+    void runVinyl (const float* inL, const float* inR, float* outL, float* outR, int n, const Chunk& k) noexcept
+    {
+        const float inv = 1.0f / (float) n;
+        for (int i = 0; i < n; ++i)
+        {
+            const float t = (float) (i + 1) * inv;
+            const float g = k.g0 + (k.g1 - k.g0) * t;
+            const float og = k.o0 + (k.o1 - k.o0) * t;
+
+            const float xL = tight (ch[0], inL[i]);
+            const float xR = tight (ch[1], inR[i]);
+
+            float yL = 0.0f, yR = 0.0f;
+            vinyl.processSample (xL, xR, yL, yR, tgt, g, k.bias);
+
+            outL[i] = finish (ch[0], yL, k, og);
+            outR[i] = finish (ch[1], yR, k, og);
+        }
+    }
+
     double sr = 44100.0;
     ShaperCtx ctx;
     float toneA = 0.1f, dcR = 0.999f, smoothA = 0.05f;
@@ -699,6 +1064,7 @@ private:
     float driveS = 0, biasS = 0, shapeS = 0.5f, tightS = 10, toneS = 0, outS = 0;
     float gPrev = 1.0f, oPrev = 1.0f;
     std::array<Chan, 2> ch;
+    VinylEngine vinyl;
 };
 
 // ---------------------------------------------------------------------------
