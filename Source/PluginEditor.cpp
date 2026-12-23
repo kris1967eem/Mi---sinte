@@ -671,12 +671,17 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     oscVolSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     oscVolSlider.setColour (juce::Slider::trackColourId, kOrange);
     oscVolSlider.getProperties().set ("orbSlider", true);
+    oscVolSlider.setPopupDisplayEnabled (true, false, this);   // valor solo al hacer clic o arrastrar
     addToPage (0, oscVolSlider);
 
     oscPanSlider.setSliderStyle (juce::Slider::LinearHorizontal);
     oscPanSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     oscPanSlider.setColour (juce::Slider::trackColourId, kOrange);
     oscPanSlider.getProperties().set ("orbSlider", true);
+    oscPanSlider.setPopupDisplayEnabled (true, false, this);
+    setColour (juce::BubbleComponent::backgroundColourId, juce::Colour (0xff15171c));
+    setColour (juce::BubbleComponent::outlineColourId,    juce::Colour (0xff3a3e48));
+    setColour (juce::TooltipWindow::textColourId,         juce::Colours::white);
     addToPage (0, oscPanSlider);
 
     oscPanLabel.setText ("PAN", juce::dontSendNotification);
@@ -1287,6 +1292,17 @@ void MiSinteEditor::rebindActiveUnit()
     oscPanAttach.reset();
     oscPanAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
         proc.apvts, p + "pan", oscPanSlider);
+
+    // Despues de crear los enlaces, que si no sobrescriben el formato
+    oscVolSlider.textFromValueFunction = [] (double v)
+    {
+        return juce::String (juce::roundToInt (v * 100.0));
+    };
+    oscPanSlider.textFromValueFunction = [] (double v)
+    {
+        const int pan = juce::roundToInt (v * 100.0);
+        return (pan > 0 ? "+" : "") + juce::String (pan);
+    };
 
     filterAttach.reset();
     filterAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
