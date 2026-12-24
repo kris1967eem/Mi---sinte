@@ -4,6 +4,7 @@
 #include <functional>
 #include "EffectChain.h"
 #include "FxSequencer.h"
+#include "EffectParameterRegistry.h"
 
 // Panel del secuenciador (espacio de diseno 1000 x 332), ocupa la zona de detalle de efecto
 class FxSequencerPanel final : public juce::Component, private juce::Timer
@@ -40,10 +41,44 @@ public:
         clearBtn.onClick = [this]
         {
             for (int t = 0; t < FxSeqParams::kTracks; ++t)
+            {
                 sequencer.setCells (t, 0);
+                for (int lane = 0; lane < FxSeqParams::kLanes; ++lane)
+                    sequencer.clearCurve (t, lane);
+            }
             repaint();
         };
         addAndMakeVisible (clearBtn);
+
+        for (int lane = 0; lane < kLanes; ++lane)
+        {
+            targetBox[lane].setTextWhenNothingSelected (lane == 0 ? "A: elegir..." : "B: elegir...");
+            targetBox[lane].onChange = [this, lane]
+            {
+                const int i = targetBox[lane].getSelectedItemIndex();
+                if (i >= 0 && i < targetIds.size())
+                    sequencer.setTarget (selected, lane, targetIds[i]);
+            };
+            addAndMakeVisible (targetBox[lane]);
+
+            laneBtn[lane].setButtonText (lane == 0 ? "A" : "B");
+            laneBtn[lane].setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xfff28c38));
+            laneBtn[lane].onClick = [this, lane] { editLane = lane; updateLaneButtons(); repaint(); };
+            addAndMakeVisible (laneBtn[lane]);
+        }
+
+        smoothBtn.setButtonText ("SMOOTH");
+        smoothBtn.setClickingTogglesState (true);
+        smoothBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xfff28c38));
+        smoothBtn.onClick = [this] { sequencer.setSmooth (smoothBtn.getToggleState()); };
+        addAndMakeVisible (smoothBtn);
+
+        eraseBtn.setButtonText ("BORRAR CURVA");
+        eraseBtn.onClick = [this] { sequencer.clearCurve (selected, editLane); repaint(); };
+        addAndMakeVisible (eraseBtn);
+
+        selectTrack (6);   // Delay
+        updateLaneButtons();
 
         exitBtn.setButtonText ("EXIT");
         exitBtn.onClick = [this] { if (onExit) onExit(); };
@@ -53,7 +88,10 @@ public:
     void visibilityChanged() override
     {
         if (isVisible())
+        {
+            selectTrack (selected);   // puede haberse cargado otro estado
             startTimerHz (30);
+        }
         else
             stopTimer();
     }
@@ -73,7 +111,15 @@ public:
 
         const auto order = chain.getOrder();
         for (size_t row = 0; row < order.size(); ++row)
-            trackLength[order[row]].setBounds (S (112), S (kRowY + (float) row * kRowH + 3.0f), S (38), S (kRowH - 6.0f));
+            trackLength[order[row]].setBounds (S (112), S (kRowY + (float) row * kRowH), S (38), S (kRowH - 1.0f));
+
+        for (int lane = 0; lane < kLanes; ++lane)
+        {
+            laneBtn[lane].setBounds (S (20), S (kLaneY + (float) lane * 26.0f), S (22), S (22));
+            targetBox[lane].setBounds (S (46), S (kLaneY + (float) lane * 26.0f), S (104), S (22));
+        }
+        smoothBtn.setBounds (S (20), S (kLaneY + 54.0f), S (54), S (22));
+        eraseBtn.setBounds  (S (78), S (kLaneY + 54.0f), S (72), S (22));
     }
 
     void paint (juce::Graphics& g) override
@@ -100,10 +146,15 @@ public:
             const int t = order[row];
             const auto id = (EffectId) t;
             const float y = (kRowY + (float) row * kRowH) * s;
-            const float h = (kRowH - 3.0f) * s;
+            const float h = (kRowH - 2.0f) * s;
             const bool on = isEffectOn (t);
             const auto accent = colour (id);
 
+            if (t == selected)
+            {
+                g.setColour (juce::Colours::white.withAlpha (0.10f));
+                g.fillRect (18.0f * s, y, 92.0f * s, h);
+            }
             g.setColour (accent.withAlpha (on ? 1.0f : 0.35f));
             g.drawText (EffectInfo::getName (id), juce::Rectangle<float> (20.0f * s, y, 90.0f * s, h),
                         juce::Justification::centredLeft);
@@ -124,7 +175,7 @@ public:
                     // los pasos contiguos se dibujan unidos, como un bloque
                     const bool joined = i + 1 < length && ((mask >> (i + 1)) & 1u) != 0;
                     g.setColour (accent.withAlpha (on ? 0.9f : 0.35f));
-                    g.fillRect (x + 1.0f, y + 2.0f * s, joined ? cellW : cellW - 2.0f, h - 4.0f * s);
+                    g.fillRect (x + 1.0f, y + 1.5f * s, joined ? cellW : cellW - 2.0f, h - 3.0f * s);
                 }
 
                 if (i == playing)
@@ -132,6 +183,41 @@ public:
                     g.setColour (juce::Colours::white.withAlpha (0.35f));
                     g.fillRect (x + 0.5f, y, cellW - 1.0f, h);
                 }
+            }
+        }
+
+        // ---- Carril de curva de la pista seleccionada ----
+        const float top = kLaneY * s, height = kLaneH * s;
+        const int length = sequencer.getLength (selected);
+        const auto accent = colour ((EffectId) selected);
+        g.setColour (juce::Colour (0xff0b0c10));
+        g.fillRect (kGridX * s, top, kGridW * s, height);
+
+        for (int i = 0; i < length; ++i)
+        {
+            const float x = kGridX * s + cellW * (float) i;
+            g.setColour (juce::Colour ((i / 4) % 2 == 0 ? 0xff1d2029 : 0xff171920));
+            g.fillRect (x + 0.5f, top, cellW - 1.0f, height);
+
+            // la otra curva se ve tenue
+            for (int lane : { 1 - editLane, editLane })
+            {
+                const float v = sequencer.getCurve (selected, lane, i);
+                if (v < 0.0f)
+                    continue;
+
+                const bool active = lane == editLane;
+                const float py = top + height - v * (height - 3.0f * s) - 1.5f * s;
+                g.setColour (accent.withAlpha (active ? 0.28f : 0.10f));
+                g.fillRect (x + 1.0f, py, cellW - 2.0f, top + height - py);
+                g.setColour (active ? accent : juce::Colours::white.withAlpha (0.35f));
+                g.fillRect (x + 1.0f, py - 1.5f * s, cellW - 2.0f, 3.0f * s);
+            }
+
+            if (i == sequencer.getPlayStep (selected))
+            {
+                g.setColour (juce::Colours::white.withAlpha (0.20f));
+                g.fillRect (x + 0.5f, top, cellW - 1.0f, height);
             }
         }
     }
@@ -143,9 +229,26 @@ public:
         const float s = scale();
         const int row = (int) std::floor ((e.position.y / s - kRowY) / kRowH);
         const auto order = chain.getOrder();
+        drawingCurve = false;
 
-        if (e.position.x < kGridX * s || row < 0 || row >= (int) order.size())
+        if (e.position.y >= kLaneY * s && e.position.x >= kGridX * s)
+        {
+            drawingCurve = true;
+            lastStep = curveStepAt (e);
+            drawCurve (lastStep, lastStep, curveValueAt (e));
             return;
+        }
+
+        if (row < 0 || row >= (int) order.size())
+            return;
+
+        if (e.position.x < kGridX * s)
+        {
+            selectTrack (order[(size_t) row]);
+            return;
+        }
+
+        selectTrack (order[(size_t) row]);
 
         dragTrack = order[(size_t) row];
         lastStep = stepAt (e);
@@ -153,8 +256,24 @@ public:
         paintRange (lastStep, lastStep);
     }
 
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        if (drawingCurve)
+            sequencer.storeCurve (selected, editLane);
+        drawingCurve = false;
+        dragTrack = -1;
+    }
+
     void mouseDrag (const juce::MouseEvent& e) override
     {
+        if (drawingCurve)
+        {
+            const int current = curveStepAt (e);
+            drawCurve (lastStep, current, curveValueAt (e));
+            lastStep = current;
+            return;
+        }
+
         if (dragTrack < 0)
             return;
 
@@ -164,7 +283,9 @@ public:
     }
 
 private:
-    static constexpr float kRowY = 40.0f, kRowH = 29.0f, kGridX = 156.0f, kGridW = 824.0f;
+    static constexpr int kLanes = FxSeqParams::kLanes;
+    static constexpr float kLaneY = 240.0f, kLaneH = 88.0f;
+    static constexpr float kRowY = 38.0f, kRowH = 20.0f, kGridX = 156.0f, kGridW = 824.0f;
 
     float scale() const { return (float) getWidth() / 1000.0f; }
 
@@ -193,6 +314,65 @@ private:
         }
         sequencer.setCells (dragTrack, mask);
         repaint();
+    }
+
+    int curveStepAt (const juce::MouseEvent& e) const
+    {
+        const float s = scale();
+        const int i = (int) std::floor ((e.position.x - kGridX * s) / (kGridW * s / (float) numColumns()));
+        return juce::jlimit (0, sequencer.getLength (selected) - 1, i);
+    }
+
+    float curveValueAt (const juce::MouseEvent& e) const
+    {
+        return juce::jlimit (0.0f, 1.0f, 1.0f - (e.position.y / scale() - kLaneY) / kLaneH);
+    }
+
+    void drawCurve (int a, int b, float v)
+    {
+        for (int i = juce::jmin (a, b); i <= juce::jmax (a, b); ++i)
+            sequencer.setCurve (selected, editLane, i, v);
+        repaint();
+    }
+
+    // Rellena los desplegables con los parametros del efecto de la pista
+    void selectTrack (int t)
+    {
+        selected = t;
+        targetIds.clear();
+        juce::StringArray names;
+
+        for (const auto& id : EffectParams::getParameterIds ((EffectId) t))
+        {
+            // fuera el boton de encendido y las casillas de las rejillas de STUTTER
+            if (id.endsWith ("_on") || id.startsWith ("stutter_lvl")
+                || (id.startsWith ("stutter_loop") && id != StutterParams::kDecay))
+                continue;
+
+            if (auto* p = apvts.getParameter (id))
+            {
+                targetIds.add (id);
+                names.add (p->getName (40));
+            }
+        }
+
+        for (int lane = 0; lane < kLanes; ++lane)
+        {
+            targetBox[lane].clear (juce::dontSendNotification);
+            targetBox[lane].addItemList (names, 1);
+            const int index = targetIds.indexOf (sequencer.getTarget (t, lane));
+            if (index >= 0)
+                targetBox[lane].setSelectedItemIndex (index, juce::dontSendNotification);
+        }
+
+        smoothBtn.setToggleState (sequencer.getSmooth(), juce::dontSendNotification);
+        repaint();
+    }
+
+    void updateLaneButtons()
+    {
+        for (int lane = 0; lane < kLanes; ++lane)
+            laneBtn[lane].setToggleState (lane == editLane, juce::dontSendNotification);
     }
 
     bool isEffectOn (int t) const
@@ -243,6 +423,11 @@ private:
 
     juce::TextButton onBtn, tailsBtn, clearBtn, exitBtn;
     juce::ComboBox syncBox, stepBox;
+    juce::ComboBox targetBox[FxSeqParams::kLanes];
+    juce::TextButton laneBtn[FxSeqParams::kLanes], smoothBtn, eraseBtn;
+    juce::StringArray targetIds;
+    int selected = 6, editLane = 0;
+    bool drawingCurve = false;
     juce::Slider lengthSlider, trackLength[FxSeqParams::kTracks];
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> onA, tailsA;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> syncA, stepA;

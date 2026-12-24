@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 #include "StutterParameters.h"
@@ -16,6 +17,7 @@ namespace FxSeqParams
     inline constexpr const char* kTails = "fxseq_tails";
     inline constexpr int kTracks = 10;    // una pista por efecto (indice = EffectId)
     inline constexpr int kMaxSteps = 64;
+    inline constexpr int kLanes = 2;       // curvas A y B por pista
 
     inline juce::String trackLenId (int t) { return "fxseq_len" + juce::String (t); }   // 0 = general
 
@@ -50,9 +52,56 @@ public:
         load();
     }
 
+    // ---- Curvas (hilo de interfaz) -------------------------------------------------------------
+    // Valor por paso 0..1 del parametro elegido; -1 = sin dibujar (manda el knob)
+    float getCurve (int t, int lane, int step) const noexcept { return curves[curveIndex (t, lane, step)].load(); }
+    void setCurve (int t, int lane, int step, float v) noexcept { curves[curveIndex (t, lane, step)].store (v); }
+
+    void storeCurve (int t, int lane)
+    {
+        juce::StringArray values;
+        for (int i = 0; i < FxSeqParams::kMaxSteps; ++i)
+            values.add (juce::String (getCurve (t, lane, i), 3));
+        apvts.state.setProperty (curveProperty (t, lane), values.joinIntoString (","), nullptr);
+    }
+
+    void clearCurve (int t, int lane)
+    {
+        for (int i = 0; i < FxSeqParams::kMaxSteps; ++i)
+            setCurve (t, lane, i, -1.0f);
+        storeCurve (t, lane);
+    }
+
+    juce::String getTarget (int t, int lane) const { return apvts.state.getProperty (targetProperty (t, lane)).toString(); }
+
+    void setTarget (int t, int lane, const juce::String& id)
+    {
+        apvts.state.setProperty (targetProperty (t, lane), id, nullptr);
+        bindTarget (t, lane, id);
+    }
+
+    bool getSmooth() const noexcept { return smooth.load(); }
+
+    void setSmooth (bool shouldSmooth)
+    {
+        smooth.store (shouldSmooth);
+        apvts.state.setProperty ("fxseqSmooth", shouldSmooth, nullptr);
+    }
+
     // ---- Patron (hilo de interfaz) -------------------------------------------------------------
     void load()
     {
+        smooth.store ((bool) apvts.state.getProperty ("fxseqSmooth", false));
+
+        for (int t = 0; t < FxSeqParams::kTracks; ++t)
+            for (int lane = 0; lane < FxSeqParams::kLanes; ++lane)
+            {
+                const auto values = juce::StringArray::fromTokens (apvts.state.getProperty (curveProperty (t, lane)).toString(), ",", "");
+                for (int i = 0; i < FxSeqParams::kMaxSteps; ++i)
+                    setCurve (t, lane, i, i < values.size() ? values[i].getFloatValue() : -1.0f);
+                bindTarget (t, lane, getTarget (t, lane));
+            }
+
         for (int t = 0; t < FxSeqParams::kTracks; ++t)
             cells[(size_t) t].store ((std::uint64_t) apvts.state.getProperty (property (t)).toString().getHexValue64());
     }
@@ -164,9 +213,42 @@ public:
         }
         env[(size_t) track] = g;
 
+        // Las curvas cambian el valor solo mientras se procesa; el knob no se mueve
+        std::array<std::atomic<float>*, FxSeqParams::kLanes> modified {};
+        std::array<float, FxSeqParams::kLanes> original {}, written {};
+
+        auto run = [&]
+        {
+            if (onRaw->load() > 0.5f && (blockTrigger >= 0 || wasStarted))
+                for (int lane = 0; lane < FxSeqParams::kLanes; ++lane)
+                {
+                    const auto k = (size_t) (track * FxSeqParams::kLanes + lane);
+                    auto* raw = targetRaw[k].load();
+                    auto* param = targetParam[k].load();
+                    float value = 0.0f;
+                    if (raw == nullptr || param == nullptr || ! curveValue (track, lane, length, step, value))
+                        continue;
+
+                    original[(size_t) lane] = raw->load();
+                    written[(size_t) lane] = param->convertFrom0to1 (value);
+                    raw->store (written[(size_t) lane]);
+                    modified[(size_t) lane] = raw;
+                }
+
+            process();
+
+            // si el usuario movio el knob entretanto, se respeta su valor
+            for (int lane = FxSeqParams::kLanes; --lane >= 0;)
+                if (auto* raw = modified[(size_t) lane])
+                {
+                    auto expected = written[(size_t) lane];
+                    raw->compare_exchange_strong (expected, original[(size_t) lane]);
+                }
+        };
+
         if (open)
         {
-            process();
+            run();
             return;
         }
 
@@ -180,7 +262,7 @@ public:
             for (int ch = 0; ch < 2; ++ch)
                 juce::FloatVectorOperations::multiply (buffer.getWritePointer (ch), gain.data(), n);
 
-        process();
+        run();
 
         for (int ch = 0; ch < 2; ++ch)
         {
@@ -195,6 +277,38 @@ public:
 private:
     static constexpr int kMaxBlock = 8192;
 
+    static size_t curveIndex (int t, int lane, int step) noexcept
+    {
+        return (size_t) ((t * FxSeqParams::kLanes + lane) * FxSeqParams::kMaxSteps + step);
+    }
+
+    static juce::Identifier curveProperty (int t, int lane)  { return juce::Identifier ("fxseqCurve" + juce::String (t) + "_" + juce::String (lane)); }
+    static juce::Identifier targetProperty (int t, int lane) { return juce::Identifier ("fxseqTarget" + juce::String (t) + "_" + juce::String (lane)); }
+
+    void bindTarget (int t, int lane, const juce::String& id)
+    {
+        const auto k = (size_t) (t * FxSeqParams::kLanes + lane);
+        targetRaw[k].store (id.isEmpty() ? nullptr : apvts.getRawParameterValue (id));
+        targetParam[k].store (id.isEmpty() ? nullptr : apvts.getParameter (id));
+    }
+
+    // Valor de la curva al inicio del bloque (con SMOOTH, interpolado hasta el paso siguiente)
+    bool curveValue (int track, int lane, int length, double step, float& result) const noexcept
+    {
+        const double beat = (blockTrigger >= 0) ? 0.0 : blockBeat;
+        const double position = beat / step;
+        const int index = (int) ((long long) position % length);
+        const float here = getCurve (track, lane, index);
+        if (here < 0.0f)
+            return false;
+
+        result = here;
+        const float next = getCurve (track, lane, (index + 1) % length);
+        if (smooth.load() && next >= 0.0f)
+            result += (next - here) * (float) (position - std::floor (position));
+        return true;
+    }
+
     static juce::Identifier property (int t) { return juce::Identifier ("fxseqTrack" + juce::String (t)); }
     double stepBeats() const noexcept { return (double) StutterParams::getRateBeats ((int) stepRaw->load()); }
 
@@ -207,6 +321,11 @@ private:
     std::array<std::atomic<float>*, FxSeqParams::kTracks> trackLenRaw {};
     std::array<std::atomic<std::uint64_t>, FxSeqParams::kTracks> cells {};
     std::atomic<double> uiBeat { -1.0 };
+    static constexpr int kNumCurves = FxSeqParams::kTracks * FxSeqParams::kLanes;
+    std::array<std::atomic<float>, (size_t) (kNumCurves * FxSeqParams::kMaxSteps)> curves {};
+    std::array<std::atomic<std::atomic<float>*>, (size_t) kNumCurves> targetRaw {};
+    std::array<std::atomic<juce::RangedAudioParameter*>, (size_t) kNumCurves> targetParam {};
+    std::atomic<bool> smooth { false };
 
     juce::AudioBuffer<float> dry;
     std::vector<float> gain;
