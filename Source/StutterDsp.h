@@ -48,6 +48,17 @@ public:
         lastMix = -1.0f;
     }
 
+    // Vuelve al paso 1 sin cortar de golpe lo que este sonando
+    void restart() noexcept
+    {
+        if (inBlock && count >= slice)
+            xfade = lastXfadeLen;
+        inBlock = false;
+        lastStep = -1;
+        lastBeat = 0.0;
+        count = 0;
+    }
+
     // beat = posicion en negras de la primera muestra
     void process (float* left, float* right, int numSamples, double beat, double bpm, const Settings& s) noexcept
     {
@@ -59,6 +70,7 @@ public:
         const double beatInc = bpm / (60.0 * sampleRate);
         const float gateStep = 1.0f / (float) (sampleRate * (0.0007 + 0.02 * s.smooth));
         const int xfadeLen = (int) (sampleRate * (0.001 + 0.008 * s.smooth));
+        lastXfadeLen = xfadeLen;
         const double ratio = std::pow (2.0, s.pitch / 12.0);
         const float mixFrom = lastMix < 0.0f ? s.mix : lastMix;
         const float mixStep = (s.mix - mixFrom) / (float) numSamples;
@@ -169,6 +181,6 @@ private:
     bool inBlock = false;
     long long lastStep = -1;
     double lastBeat = 0.0;
-    int count = 0, slice = 64, xfade = 0;
+    int count = 0, slice = 64, xfade = 0, lastXfadeLen = 0;
     float gateEnv = 0.0f, lastMix = -1.0f, heldL = 0.0f, heldR = 0.0f;
 };

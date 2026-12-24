@@ -7,7 +7,7 @@
 class StutterModule final : public IEffect
 {
 public:
-    explicit StutterModule (juce::AudioProcessorValueTreeState& apvts)
+    explicit StutterModule (juce::AudioProcessorValueTreeState& state) : apvts (state)
     {
         using namespace StutterParams;
         const char* ids[11] = { kOn, kMode, kRate, kGate, kSmooth, kStep, kSteps, kPitch, kDecay, kReverse, kMix };
@@ -31,12 +31,22 @@ public:
         hostPlaying = playing;
     }
 
+    // Muestra del bloque en la que entra la primera tecla (-1 si no hay)
+    void setKeyTrigger (int sample) noexcept { keyTrigger = sample; }
+
     void process (juce::AudioBuffer<float>& buffer, double bpm) noexcept override
     {
         const double tempo = (bpm >= 1.0 && bpm <= 999.0) ? bpm : 120.0;
         const int n = buffer.getNumSamples();
-        const double beat = hostPlaying ? hostBeat : freeBeat;
-        freeBeat = beat + (double) n * tempo / (60.0 * sampleRate);
+        const double beatInc = tempo / (60.0 * sampleRate);
+        const bool keySync = apvts.getRawParameterValue (StutterParams::kSync)->load (std::memory_order_relaxed) < 0.5f;
+        const int trigger = juce::jlimit (-1, n - 1, keyTrigger);
+        keyTrigger = -1;
+
+        // PLAY: posicion de Ableton. KEY: cuenta propia desde la ultima pulsacion
+        const double beat = (! keySync && hostPlaying) ? hostBeat : freeBeat;
+        freeBeat = (keySync && trigger >= 0) ? (double) (n - trigger) * beatInc
+                                             : beat + (double) n * beatInc;
 
         auto value = [this] (int i) { return raw[i]->load (std::memory_order_relaxed); };
 
@@ -67,11 +77,25 @@ public:
             dsp.reset();
         lastLoopMode = s.loopMode;
 
-        dsp.process (buffer.getWritePointer (0), buffer.getWritePointer (1), n, beat, tempo, s);
+        auto* left = buffer.getWritePointer (0);
+        auto* right = buffer.getWritePointer (1);
+
+        if (keySync && trigger >= 0)
+        {
+            dsp.process (left, right, trigger, beat, tempo, s);
+            dsp.restart();
+            dsp.process (left + trigger, right + trigger, n - trigger, 0.0, tempo, s);
+        }
+        else
+        {
+            dsp.process (left, right, n, beat, tempo, s);
+        }
     }
 
 private:
+    juce::AudioProcessorValueTreeState& apvts;
     StutterDsp dsp;
+    int keyTrigger = -1;
     std::atomic<float>* raw[11] {};
     std::atomic<float>* levelRaw[StutterParams::kMaxSteps] {};
     std::atomic<float>* cellRaw[StutterParams::kMaxSteps] {};

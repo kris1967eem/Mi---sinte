@@ -319,6 +319,7 @@ void MiSinteProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     fxSendBuffer.setSize (2, safeBlock, false, true, true);
     fxSendBuffer.clear();
     unitShare = {};
+    heldKeys.reset();
     unitPanGains.fill ({ 1.0f, 0.0f, 0.0f, 1.0f });
     unitAmt = {};
     fxReturn.fill (1.0f);
@@ -363,6 +364,24 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         else if (msg.isControllerOfType (1))
             wheelMod01.store ((float) msg.getControllerValue() / 127.0f, std::memory_order_relaxed);
     }
+
+    // Primera tecla tras no haber ninguna pulsada: reinicia STUTTER/LOOP (legato no reinicia)
+    int keyTrigger = -1;
+    for (const auto metadata : midi)
+    {
+        const auto msg = metadata.getMessage();
+        if (msg.isNoteOn())
+        {
+            if (heldKeys.none() && keyTrigger < 0)
+                keyTrigger = metadata.samplePosition;
+            heldKeys.set ((size_t) msg.getNoteNumber());
+        }
+        else if (msg.isNoteOff())
+            heldKeys.reset ((size_t) msg.getNoteNumber());
+        else if (msg.isAllNotesOff() || msg.isAllSoundOff())
+            heldKeys.reset();
+    }
+    effectChain.setKeyTrigger (keyTrigger);
 
     float currentBpm = 120.0f;
     if (auto* hostPlayHead = getPlayHead()) {

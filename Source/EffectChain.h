@@ -60,6 +60,12 @@ public:
             st->setTransport (ppq, playing);
     }
 
+    void setKeyTrigger (int sample) noexcept
+    {
+        if (auto* st = dynamic_cast<StutterModule*> (modules[(size_t) EffectId::Stutter].get()))
+            st->setKeyTrigger (sample);
+    }
+
     const std::atomic<float>* getCompressorGrPtr() const noexcept
     {
         if (auto* cm = dynamic_cast<const CompressorModule*> (modules[(size_t) EffectId::Compressor].get()))

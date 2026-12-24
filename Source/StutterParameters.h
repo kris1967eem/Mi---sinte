@@ -15,8 +15,10 @@ namespace StutterParams
     inline constexpr const char* kDecay    = "stutter_decay";
     inline constexpr const char* kReverse  = "stutter_reverse";
     inline constexpr const char* kMix      = "stutter_mix";
+    inline constexpr const char* kSync     = "stutter_sync";
 
     inline juce::StringArray getModeNames()     { return { "STUTTER", "LOOP" }; }
+    inline juce::StringArray getSyncNames()     { return { "KEY", "PLAY" }; }
     inline juce::StringArray getRateNames()     { return { "1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32", "1/64" }; }
     inline constexpr int kMaxSteps = 64;
     inline juce::String levelId (int i) { return "stutter_lvl" + juce::String (i); }    // STUTTER
@@ -48,6 +50,7 @@ namespace StutterParams
         layout.add (std::make_unique<juce::AudioParameterFloat>  (ParameterID { kDecay, 1 },    "Stutter Decay", unit, 0.0f));
         layout.add (std::make_unique<juce::AudioParameterBool>   (ParameterID { kReverse, 1 },  "Stutter Reverse", false));
         layout.add (std::make_unique<juce::AudioParameterFloat>  (ParameterID { kMix, 1 },      "Stutter Mix", unit, 1.0f));
+        layout.add (std::make_unique<juce::AudioParameterChoice> (ParameterID { kSync, 1 },     "Stutter Sync", getSyncNames(), 0));
 
         for (int i = 0; i < kMaxSteps; ++i)
             layout.add (std::make_unique<juce::AudioParameterFloat> (ParameterID { levelId (i), 1 },

@@ -207,6 +207,7 @@ public:
 
         setupBox (apvts, mode, modeLabel, "MODE", kMode, getModeNames(), modeA);
         setupBox (apvts, step, stepLabel, "STEP", kStep, getRateNames(), stepA);
+        setupBox (apvts, sync, syncLabel, "SYNC", kSync, getSyncNames(), syncA);
 
         reverse.setButtonText ("REVERSE");
         reverse.setClickingTogglesState (true);
@@ -246,7 +247,10 @@ public:
         mode.setBounds      (S (20), S (24), S (130), S (26));
         stepLabel.setBounds (S (20), S (56), S (130), S (16));
         step.setBounds      (S (20), S (74), S (130), S (26));
-        reverse.setBounds   (S (860), S (50), S (110), S (28));
+        syncLabel.setFont (juce::Font (juce::FontOptions (12.0f * scale)));
+        syncLabel.setBounds (S (850), S (6), S (120), S (16));
+        sync.setBounds      (S (850), S (24), S (120), S (26));
+        reverse.setBounds   (S (850), S (74), S (120), S (26));
         grid.setBounds      (S (20), S (134), S (960), S (184));
 
         placeKnobs();
@@ -291,10 +295,10 @@ private:
 
     StutterGrid grid;
     float scale = 1.0f;
-    juce::ComboBox mode, step;
-    juce::Label modeLabel, stepLabel;
+    juce::ComboBox mode, step, sync;
+    juce::Label modeLabel, stepLabel, syncLabel;
     juce::TextButton reverse;
     FxUI::Knob stepCount, rate, gate, pitch, decay, smooth, mix;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> modeA, stepA;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> modeA, stepA, syncA;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> reverseA;
 };

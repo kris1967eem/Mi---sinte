@@ -1,4 +1,6 @@
 #pragma once
+
+#include <bitset>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <atomic>
 #include <memory>
@@ -220,6 +222,7 @@ private:
     static constexpr int kNumRoutingUnits = diffrakt::kNumLayers * diffrakt::kNumOscKinds + 2;
     std::array<juce::AudioBuffer<float>, kNumRoutingUnits> unitBusBuffers;
     juce::AudioBuffer<float> fxSendBuffer;
+    std::bitset<128> heldKeys;
     std::array<std::array<float, 10>, kNumRoutingUnits> unitShare {};   // reparto de cada efecto entre unidades
     std::array<std::array<std::atomic<float>*, 10>, kNumRoutingUnits> unitFxRaws {};
     std::array<std::array<std::atomic<float>*, 10>, kNumRoutingUnits> unitFxAmtRaws {};   // mix por efecto
