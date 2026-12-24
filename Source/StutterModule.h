@@ -10,8 +10,8 @@ public:
     explicit StutterModule (juce::AudioProcessorValueTreeState& state) : apvts (state)
     {
         using namespace StutterParams;
-        const char* ids[11] = { kOn, kMode, kRate, kGate, kSmooth, kStep, kSteps, kPitch, kDecay, kReverse, kMix };
-        for (int i = 0; i < 11; ++i)
+        const char* ids[kNumRaw] = { kOn, kMode, kGate, kSmooth, kStep, kSteps, kSize, kSpeed, kXfade, kDecay, kAttack, kRelease, kMix };
+        for (int i = 0; i < kNumRaw; ++i)
             raw[i] = apvts.getRawParameterValue (ids[i]);
         for (int i = 0; i < kMaxSteps; ++i)
         {
@@ -57,21 +57,23 @@ public:
         }
 
         StutterDsp::Settings s;
-        s.loopMode      = value (1) > 0.5f;
-        s.sliceBeats    = StutterParams::getRateBeats ((int) value (2));
-        s.gate          = value (3);
-        s.smooth        = value (4);
-        s.stepBeats     = StutterParams::getRateBeats ((int) value (5));
-        s.steps         = (int) value (6);
+        s.loopMode  = value (1) > 0.5f;
+        s.gate      = value (2);
+        s.smooth    = value (3);
+        s.stepBeats = StutterParams::getRateBeats ((int) value (4));
+        s.steps     = (int) value (5);
+        s.sizeBeats = StutterParams::getSizeBeats ((int) value (6));
+        s.speed     = value (7);
+        s.xfade     = value (8);
+        s.decay     = value (9);
+        s.attack    = value (10);
+        s.release   = value (11);
+        s.mix       = value (12);
         for (int i = 0; i < StutterParams::kMaxSteps; ++i)
         {
             s.level[(size_t) i] = levelRaw[i]->load (std::memory_order_relaxed);
             s.cell[(size_t) i]  = (int) std::lround (cellRaw[i]->load (std::memory_order_relaxed));
         }
-        s.pitch         = (int) value (7);
-        s.decay         = value (8);
-        s.reverse       = value (9) > 0.5f;
-        s.mix           = value (10);
 
         if (s.loopMode != lastLoopMode)
             dsp.reset();
@@ -96,7 +98,8 @@ private:
     juce::AudioProcessorValueTreeState& apvts;
     StutterDsp dsp;
     int keyTrigger = -1;
-    std::atomic<float>* raw[11] {};
+    static constexpr int kNumRaw = 13;
+    std::atomic<float>* raw[kNumRaw] {};
     std::atomic<float>* levelRaw[StutterParams::kMaxSteps] {};
     std::atomic<float>* cellRaw[StutterParams::kMaxSteps] {};
     double sampleRate = 44100.0, freeBeat = 0.0, hostBeat = 0.0;

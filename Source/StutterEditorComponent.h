@@ -5,7 +5,8 @@
 
 // Rejilla de pasos.
 //  STUTTER: arrastrar dibuja el volumen de cada paso (abajo del todo = silencio).
-//  LOOP:    arrastrar crea un bloque con su duracion; un clic sobre un bloque lo borra.
+//  LOOP:    arrastrar en vacio crea un bloque; por el centro se mueve, por los
+//           extremos se estira y con doble clic se borra.
 class StutterGrid final : public juce::Component, private juce::Timer
 {
 public:
@@ -77,11 +78,44 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        startStep = lastDragStep = stepAt (e);
-        dragged = false;
+        const int step = stepAt (e);
 
         if (! isLoop())
-            drawLevel (startStep, levelAt (e));
+        {
+            lastDragStep = step;
+            drawLevel (step, levelAt (e));
+            return;
+        }
+
+        startStep = step;
+
+        if (cellAt (step) == 0)
+        {
+            drag = Drag::draw;
+            from = to = step;
+        }
+        else
+        {
+            findBlock (step, from, to);
+            const float w = (float) getWidth() / (float) numSteps();
+            const float length = w * (float) (to - from + 1);
+            const float inside = e.position.x - w * (float) from;
+            const float edge = juce::jmin (14.0f, length * 0.3f);
+
+            drag = inside < edge ? Drag::resizeStart
+                 : inside > length - edge ? Drag::resizeEnd
+                                          : Drag::move;
+        }
+
+        // copia del resto de la rejilla, sin el bloque que se esta editando
+        for (int i = 0; i < StutterParams::kMaxSteps; ++i)
+            base[i] = (drag != Drag::draw && i >= from && i <= to) ? 0 : cellAt (i);
+
+        origFrom = from;
+        origTo = to;
+
+        if (drag == Drag::draw)
+            placeBlock (from, to);
     }
 
     void mouseDrag (const juce::MouseEvent& e) override
@@ -96,24 +130,47 @@ public:
                 drawLevel (i, levelAt (e));
             drawLevel (step, levelAt (e));
             lastDragStep = step;
+            return;
         }
-        else if (step != startStep || dragged)
-        {
-            dragged = true;
-            makeBlock (juce::jmin (startStep, step), juce::jmax (startStep, step));
-        }
-    }
 
-    void mouseUp (const juce::MouseEvent&) override
-    {
-        lastFrom = -1;
-        if (! isLoop() || dragged)
+        int a = origFrom, b = origTo;
+
+        if (drag == Drag::draw)
+        {
+            a = juce::jmin (startStep, step);
+            b = juce::jmax (startStep, step);
+        }
+        else if (drag == Drag::move)
+        {
+            const int shift = juce::jlimit (-origFrom, numSteps() - 1 - juce::jmin (origTo, numSteps() - 1), step - startStep);
+            a += shift;
+            b += shift;
+        }
+        else if (drag == Drag::resizeStart)
+            a = juce::jmin (step, origTo);
+        else if (drag == Drag::resizeEnd)
+            b = juce::jmax (step, origFrom);
+        else
             return;
 
-        if (cellAt (startStep) != 0)
-            eraseBlock (startStep);
-        else
-            makeBlock (startStep, startStep);
+        if (a != from || b != to)
+            placeBlock (a, b);
+    }
+
+    void mouseUp (const juce::MouseEvent&) override { drag = Drag::none; }
+
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        const int step = stepAt (e);
+        if (! isLoop() || cellAt (step) == 0)
+            return;
+
+        int a = step, b = step;
+        findBlock (step, a, b);
+        for (int i = a; i <= b; ++i)
+            set (cell[i], 0.0f);
+        drag = Drag::none;
+        repaint();
     }
 
 private:
@@ -154,34 +211,30 @@ private:
         repaint();
     }
 
-    void eraseBlock (int i)
+    void findBlock (int i, int& a, int& b) const
     {
-        while (i > 0 && cellAt (i) == 2)
-            --i;
-        set (cell[i], 0.0f);
-        for (++i; i < StutterParams::kMaxSteps && cellAt (i) == 2; ++i)
-            set (cell[i], 0.0f);
-        repaint();
+        a = i;
+        while (a > 0 && cellAt (a) == 2)
+            --a;
+        b = i;
+        while (b + 1 < StutterParams::kMaxSteps && cellAt (b + 1) == 2)
+            ++b;
     }
 
-    void makeBlock (int from, int to)
+    void placeBlock (int a, int b)
     {
-        if (from != lastFrom || to != lastTo)
+        from = a;
+        to = b;
+
+        for (int i = 0; i < StutterParams::kMaxSteps; ++i)
         {
-            // si se acorta durante el arrastre, limpia el bloque anterior
-            if (lastFrom >= 0)
-                for (int i = lastFrom; i <= lastTo; ++i)
-                    set (cell[i], 0.0f);
+            int value = base[i];
+            if (i >= a && i <= b)
+                value = i == a ? 1 : 2;
+            else if (i == b + 1 && value == 2)
+                value = 1;                      // resto de un bloque partido
+            set (cell[i], (float) value);
         }
-
-        for (int i = from; i <= to; ++i)
-            set (cell[i], i == from ? 1.0f : 2.0f);
-
-        if (to + 1 < StutterParams::kMaxSteps && cellAt (to + 1) == 2)
-            set (cell[to + 1], 1.0f);
-
-        lastFrom = dragged ? from : -1;
-        lastTo = to;
         repaint();
     }
 
@@ -189,8 +242,10 @@ private:
     juce::RangedAudioParameter* cell[StutterParams::kMaxSteps] {};
     std::atomic<float>* mode = nullptr;
     std::atomic<float>* steps = nullptr;
-    int startStep = 0, lastDragStep = 0, lastFrom = -1, lastTo = -1;
-    bool dragged = false;
+    enum class Drag { none, draw, move, resizeStart, resizeEnd };
+    Drag drag = Drag::none;
+    int base[StutterParams::kMaxSteps] {};
+    int startStep = 0, lastDragStep = 0, from = 0, to = 0, origFrom = 0, origTo = 0;
 };
 
 // Panel de detalle del efecto STUTTER (espacio de diseno 1000 x 332)
@@ -209,27 +264,27 @@ public:
         setupBox (apvts, step, stepLabel, "STEP", kStep, getRateNames(), stepA);
         setupBox (apvts, sync, syncLabel, "SYNC", kSync, getSyncNames(), syncA);
 
-        reverse.setButtonText ("REVERSE");
-        reverse.setClickingTogglesState (true);
-        reverse.setColour (juce::TextButton::buttonOnColourId, accent);
-        addChildComponent (reverse);
-        reverseA = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, kReverse, reverse);
-
         stepCount.setup (*this, apvts, "STEPS",  kSteps,  accent, FxUI::Display::Integer);
-        rate.setup      (*this, apvts, "RATE",   kRate,   accent, FxUI::Display::Integer);
-        gate.setup      (*this, apvts, "GATE",   kGate,   accent, FxUI::Display::Unipolar);
-        pitch.setup     (*this, apvts, "PITCH",  kPitch,  accent, FxUI::Display::Integer);
-        decay.setup     (*this, apvts, "DECAY",  kDecay,  accent, FxUI::Display::Unipolar);
+        gate.setup      (*this, apvts, "GATE",    kGate,    accent, FxUI::Display::Unipolar);
+        size.setup      (*this, apvts, "SIZE",    kSize,    accent, FxUI::Display::Integer);
+        xfade.setup     (*this, apvts, "XFADE",   kXfade,   accent, FxUI::Display::Unipolar);
+        speed.setup     (*this, apvts, "SPEED",   kSpeed,   accent, FxUI::Display::Integer);
+        decay.setup     (*this, apvts, "DECAY",   kDecay,   accent, FxUI::Display::Unipolar);
+        attack.setup    (*this, apvts, "ATTACK",  kAttack,  accent, FxUI::Display::Unipolar);
+        release.setup   (*this, apvts, "RELEASE", kRelease, accent, FxUI::Display::Unipolar);
         smooth.setup    (*this, apvts, "SMOOTH", kSmooth, accent, FxUI::Display::Unipolar);
         mix.setup       (*this, apvts, "MIX",    kMix,    accent, FxUI::Display::Unipolar);
 
-        // RATE muestra la figura musical en lugar de un numero
-        rate.slider.textFromValueFunction = [] (double v) { return getRateNames()[juce::roundToInt (v)]; };
-        rate.slider.valueFromTextFunction = [] (const juce::String& t)
+        // SIZE muestra la figura musical; SPEED va de -200 a 200 (%)
+        size.slider.textFromValueFunction = [] (double v) { return getSizeNames()[juce::roundToInt (v)]; };
+        size.slider.valueFromTextFunction = [] (const juce::String& t)
         {
-            return (double) juce::jmax (0, getRateNames().indexOf (t.trim()));
+            return (double) juce::jmax (0, getSizeNames().indexOf (t.trim()));
         };
-        rate.slider.updateText();
+        size.slider.updateText();
+        speed.slider.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v * 100.0)); };
+        speed.slider.valueFromTextFunction = [] (const juce::String& t) { return t.getDoubleValue() / 100.0; };
+        speed.slider.updateText();
 
         addAndMakeVisible (grid);
         mode.onChange = [this] { updateMode(); };
@@ -250,7 +305,6 @@ public:
         syncLabel.setFont (juce::Font (juce::FontOptions (12.0f * scale)));
         syncLabel.setBounds (S (850), S (6), S (120), S (16));
         sync.setBounds      (S (850), S (24), S (120), S (26));
-        reverse.setBounds   (S (850), S (74), S (120), S (26));
         grid.setBounds      (S (20), S (134), S (960), S (184));
 
         placeKnobs();
@@ -261,11 +315,13 @@ private:
     {
         const bool loop = mode.getSelectedItemIndex() == 1;
         FxUI::Knob* stutterKnobs[] = { &stepCount, &gate, &smooth, &mix };
-        FxUI::Knob* loopKnobs[] = { &stepCount, &rate, &pitch, &decay, &smooth, &mix };
+        FxUI::Knob* loopKnobs[] = { &stepCount, &size, &xfade, &speed, &decay, &attack, &release, &mix };
 
-        const int n = loop ? 6 : 4;
+        const bool isLoop = loop;
+        const int n = isLoop ? 8 : 4;
+        const int spacing = isLoop ? 83 : 110;
         for (int i = 0; i < n; ++i)
-            (loop ? loopKnobs[i] : stutterKnobs[i])->place (180 + i * 110, 4, 100, 98, scale);
+            (isLoop ? loopKnobs[i] : stutterKnobs[i])->place (170 + i * spacing, 4, isLoop ? 80 : 100, 98, scale);
     }
 
     void setupBox (juce::AudioProcessorValueTreeState& apvts, juce::ComboBox& box, juce::Label& label,
@@ -285,10 +341,9 @@ private:
     {
         const bool loop = mode.getSelectedItemIndex() == 1;
         gate.setShown (! loop);
-        rate.setShown (loop);
-        pitch.setShown (loop);
-        decay.setShown (loop);
-        reverse.setVisible (loop);
+        smooth.setShown (! loop);
+        for (auto* k : { &size, &xfade, &speed, &decay, &attack, &release })
+            k->setShown (loop);
         placeKnobs();
         grid.repaint();
     }
@@ -297,8 +352,6 @@ private:
     float scale = 1.0f;
     juce::ComboBox mode, step, sync;
     juce::Label modeLabel, stepLabel, syncLabel;
-    juce::TextButton reverse;
-    FxUI::Knob stepCount, rate, gate, pitch, decay, smooth, mix;
+    FxUI::Knob stepCount, gate, smooth, mix, size, xfade, speed, decay, attack, release;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> modeA, stepA, syncA;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> reverseA;
 };

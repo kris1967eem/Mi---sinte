@@ -19,10 +19,11 @@ public:
     struct Settings
     {
         bool  loopMode = false;
-        float stepBeats = 0.25f, sliceBeats = 0.125f;
-        int   steps = 16, pitch = 0;
-        float gate = 0.8f, smooth = 0.2f, decay = 0.0f, mix = 1.0f;
-        bool  reverse = false;
+        float stepBeats = 0.25f;
+        int   steps = 16;
+        float gate = 0.8f, smooth = 0.2f, mix = 1.0f;      // STUTTER (y mix comun)
+        float sizeBeats = 0.25f, speed = 1.0f, xfade = 0.1f;  // LOOP
+        float decay = 1.0f, attack = 0.0f, release = 0.0f;    // LOOP (0..1)
         std::array<float, kMaxSteps> level {};   // STUTTER: 0..1
         std::array<int, kMaxSteps> cell {};      // LOOP: 0 vacio, 1 inicio, 2 continua
     };
@@ -30,9 +31,10 @@ public:
     void prepare (double newSampleRate)
     {
         sampleRate = newSampleRate;
-        const size_t size = (size_t) (sampleRate * 4.0);
-        for (auto& c : capture)
+        const size_t size = (size_t) (sampleRate * 8.0);
+        for (auto& c : ring)
             c.assign (size, 0.0f);
+        writePos = 0;
         reset();
     }
 
@@ -43,7 +45,8 @@ public:
         lastStep = -1;
         lastBeat = 0.0;
         count = 0;
-        xfade = 0;
+        env = 0.0f;
+        declick = 0;
         heldL = heldR = 0.0f;
         lastMix = -1.0f;
     }
@@ -51,27 +54,27 @@ public:
     // Vuelve al paso 1 sin cortar de golpe lo que este sonando
     void restart() noexcept
     {
-        if (inBlock && count >= slice)
-            xfade = lastXfadeLen;
+        if (env > 0.0f)
+            declick = declickLen();
+        env = 0.0f;
         inBlock = false;
         lastStep = -1;
         lastBeat = 0.0;
-        count = 0;
     }
 
     // beat = posicion en negras de la primera muestra
     void process (float* left, float* right, int numSamples, double beat, double bpm, const Settings& s) noexcept
     {
-        const int size = (int) capture[0].size();
+        const int size = (int) ring[0].size();
         if (size <= 0 || numSamples <= 0)
             return;
 
         const int steps = std::clamp (s.steps, 1, kMaxSteps);
         const double beatInc = bpm / (60.0 * sampleRate);
         const float gateStep = 1.0f / (float) (sampleRate * (0.0007 + 0.02 * s.smooth));
-        const int xfadeLen = (int) (sampleRate * (0.001 + 0.008 * s.smooth));
-        lastXfadeLen = xfadeLen;
-        const double ratio = std::pow (2.0, s.pitch / 12.0);
+        // Attack y Release: de 2 ms a 500 ms
+        const float attackStep  = 1.0f / (float) (sampleRate * (0.002 + 0.5 * s.attack * s.attack));
+        const float releaseStep = 1.0f / (float) (sampleRate * (0.002 + 0.5 * s.release * s.release));
         const float mixFrom = lastMix < 0.0f ? s.mix : lastMix;
         const float mixStep = (s.mix - mixFrom) / (float) numSamples;
         lastMix = s.mix;
@@ -102,65 +105,72 @@ public:
                 if (newStep)
                 {
                     const int c = s.cell[(size_t) k];
-                    const bool starts = c == 1 || (c != 0 && ! inBlock);
-
-                    // al cortar una repeticion se funde desde su ultima muestra
-                    if (inBlock && (c == 0 || starts) && count >= slice)
-                        xfade = xfadeLen;
-
-                    if (starts)
-                    {
-                        count = 0;
-                        slice = std::clamp ((int) std::lround (s.sliceBeats / beatInc), 64, size);
-                    }
+                    if (c == 1 || (c != 0 && ! inBlock))
+                        startBlock (s, k, steps, beatInc, size);
                     inBlock = c != 0;
                 }
 
-                if (inBlock)
+                // historial de entrada: se congela una vez capturado el fragmento
+                const bool looping = (inBlock || env > 0.0f) && count >= slice;
+                if (! looping)
                 {
-                    const int repeat = count / slice;          // 0 = captura en directo
-                    const int pos = count % slice;
-                    const float fadeLen = std::min ((float) slice * 0.25f, (float) xfadeLen + 1.0f);
-                    const float fadeIn  = std::min (1.0f, (float) pos / fadeLen);
-                    const float fadeOut = std::min (1.0f, (float) (slice - pos) / fadeLen);
+                    ring[0][(size_t) writePos] = inL;
+                    ring[1][(size_t) writePos] = inR;
+                    writePos = (writePos + 1) % size;
+                }
 
-                    if (repeat == 0)
+                env = inBlock ? std::min (1.0f, env + attackStep) : std::max (0.0f, env - releaseStep);
+
+                float outL = inL, outR = inR;
+
+                if (env > 0.0f)
+                {
+                    // fundido entre el final del fragmento y lo que sonaba justo antes
+                    const float fade = std::max ((float) (sampleRate * 0.002), s.xfade * 0.5f * (float) slice);
+                    const bool firstPass = count < slice;
+                    const double pos = firstPass ? (double) count : phase;
+                    const float t = std::clamp ((float) ((pos - ((double) slice - fade)) / fade), 0.0f, 1.0f);
+
+                    float loopL = firstPass ? inL : read (0, pos, size);
+                    float loopR = firstPass ? inR : read (1, pos, size);
+                    if (t > 0.0f)
                     {
-                        capture[0][(size_t) pos] = inL;
-                        capture[1][(size_t) pos] = inR;
-                        wetL *= fadeOut;
-                        wetR *= fadeOut;
+                        loopL += t * (read (0, pos - slice, size) - loopL);
+                        loopR += t * (read (1, pos - slice, size) - loopR);
                     }
-                    else
+
+                    // Decay: el loop se apaga al llegar a esa fraccion del bloque
+                    float g = 1.0f;
+                    if (s.decay < 0.999f)
+                        g = std::max (0.0f, 1.0f - (float) count / (std::max (0.01f, s.decay) * (float) blockLength));
+                    if (! firstPass)
+                        g *= std::min (1.0f, std::fabs (s.speed) * 20.0f);   // Speed 0 = parado
+
+                    outL = inL + env * (g * loopL - inL);
+                    outR = inR + env * (g * loopR - inR);
+
+                    if (! firstPass)
                     {
-                        double read = std::fmod ((double) pos * ratio, (double) slice);
-                        const float wrapFade = ratio > 1.0
-                            ? std::min (1.0f, (float) std::min (read, (double) slice - read) / fadeLen)
-                            : 1.0f;
-                        if (s.reverse)
-                            read = (double) (slice - 1) - read;
-                        read = std::max (0.0, read);
-
-                        const int a = (int) read;
-                        const int b = (a + 1) % slice;
-                        const float frac = (float) (read - a);
-                        const float g = fadeIn * fadeOut * wrapFade
-                                      * std::pow (1.0f - 0.6f * s.decay, (float) (repeat - 1));
-
-                        wetL = g * (capture[0][(size_t) a] + frac * (capture[0][(size_t) b] - capture[0][(size_t) a]));
-                        wetR = g * (capture[1][(size_t) a] + frac * (capture[1][(size_t) b] - capture[1][(size_t) a]));
+                        phase = std::fmod (phase + (double) s.speed, (double) slice);
+                        if (phase < 0.0)
+                            phase += (double) slice;
                     }
 
                     if (count < 0x3fffffff)
                         ++count;
+                    if (count == slice)
+                        phase = s.speed < 0.0f ? (double) slice - 1.0 : 0.0;
                 }
 
-                if (xfade > 0)
+                wetL = outL;
+                wetR = outR;
+
+                if (declick > 0)
                 {
-                    const float f = (float) xfade / (float) std::max (1, xfadeLen);
+                    const float f = (float) declick / (float) declickLen();
                     wetL += (heldL - wetL) * f;
                     wetR += (heldR - wetR) * f;
-                    --xfade;
+                    --declick;
                 }
                 else
                 {
@@ -176,11 +186,43 @@ public:
     }
 
 private:
+    int declickLen() const noexcept { return 1 + (int) (sampleRate * 0.003); }
+
+    void startBlock (const Settings& s, int k, int steps, double beatInc, int size) noexcept
+    {
+        if (env > 0.0f && count >= slice)
+            declick = declickLen();
+
+        int length = 1;
+        while (length < steps && s.cell[(size_t) ((k + length) % steps)] == 2)
+            ++length;
+
+        blockLength = std::max (1, (int) std::lround (length * s.stepBeats / beatInc));
+        slice = std::clamp ((int) std::lround (s.sizeBeats / beatInc), 256, size / 3);
+        count = 0;
+        phase = 0.0;
+        env = 0.0f;
+    }
+
+    // offset relativo al inicio del fragmento (negativo = audio anterior)
+    float read (int ch, double offset, int size) const noexcept
+    {
+        // writePos queda al final de lo grabado: el fragmento empieza "recorded" muestras atras
+        const int recorded = std::min (count + 1, slice);
+        double index = (double) (writePos - recorded) + offset;
+        index = std::fmod (index + 2.0 * size, (double) size);
+        const int a = (int) index;
+        const int b = (a + 1) % size;
+        const float frac = (float) (index - a);
+        const auto& data = ring[(size_t) ch];
+        return data[(size_t) a] + frac * (data[(size_t) b] - data[(size_t) a]);
+    }
+
     double sampleRate = 44100.0;
-    std::vector<float> capture[2];
+    std::array<std::vector<float>, 2> ring;
     bool inBlock = false;
     long long lastStep = -1;
-    double lastBeat = 0.0;
-    int count = 0, slice = 64, xfade = 0, lastXfadeLen = 0;
-    float gateEnv = 0.0f, lastMix = -1.0f, heldL = 0.0f, heldR = 0.0f;
+    double lastBeat = 0.0, phase = 0.0;
+    int writePos = 0, count = 0, slice = 256, blockLength = 1, declick = 0;
+    float env = 0.0f, gateEnv = 0.0f, lastMix = -1.0f, heldL = 0.0f, heldR = 0.0f;
 };

@@ -69,7 +69,7 @@ namespace EffectParams
     inline juce::StringArray getStutterIds()
     {
         using namespace StutterParams;
-        juce::StringArray ids { kOn, kMode, kRate, kGate, kSmooth, kStep, kSteps, kPitch, kDecay, kReverse, kMix, kSync };
+        juce::StringArray ids { kOn, kMode, kGate, kSmooth, kStep, kSteps, kSize, kSpeed, kXfade, kDecay, kAttack, kRelease, kMix, kSync };
         for (int i = 0; i < kMaxSteps; ++i)
         {
             ids.add (levelId (i));
