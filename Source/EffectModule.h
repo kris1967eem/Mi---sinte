@@ -71,10 +71,8 @@ namespace EffectOrderUtil
 {
     inline EffectOrder getDefault() noexcept
     {
-        EffectOrder o {};
-        for (size_t i = 0; i < o.size(); ++i)
-            o[i] = (std::uint8_t) i;
-        return o;
+        // STUTTER (9) va justo despues de RING MOD (5)
+        return EffectOrder { 0, 1, 2, 3, 4, 5, 9, 6, 7, 8 };
     }
 
     // true si es una permutacion valida de 0..8

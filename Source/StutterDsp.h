@@ -1,30 +1,36 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <vector>
 
 // ============================================================================
-//  StutterDsp  -  dos modos sincronizados al tempo (sin dependencias de JUCE)
-//    STUTTER: puerta ritmica.
-//    LOOP:    al empezar cada intervalo captura un fragmento y lo repite.
+//  StutterDsp  -  secuenciador de pasos sincronizado al tempo (sin JUCE)
+//    STUTTER: cada paso tiene un volumen; los pasos vacios quedan en silencio.
+//    LOOP:    los bloques dibujados capturan el audio en su inicio y lo repiten
+//             mientras duran. Fuera de los bloques pasa el directo.
 // ============================================================================
 class StutterDsp
 {
 public:
+    static constexpr int kMaxSteps = 64;
+
     struct Settings
     {
         bool  loopMode = false;
-        float sliceBeats = 0.25f, intervalBeats = 4.0f;
-        float gate = 0.5f, smooth = 0.2f, decay = 0.0f, mix = 1.0f;
-        int   repeats = 8, pitch = 0;
+        float stepBeats = 0.25f, sliceBeats = 0.125f;
+        int   steps = 16, pitch = 0;
+        float gate = 0.8f, smooth = 0.2f, decay = 0.0f, mix = 1.0f;
         bool  reverse = false;
+        std::array<float, kMaxSteps> level {};   // STUTTER: 0..1
+        std::array<int, kMaxSteps> cell {};      // LOOP: 0 vacio, 1 inicio, 2 continua
     };
 
     void prepare (double newSampleRate)
     {
         sampleRate = newSampleRate;
-        const size_t size = (size_t) (sampleRate * 4.0);   // 1/4 de nota hasta 15 BPM
+        const size_t size = (size_t) (sampleRate * 4.0);
         for (auto& c : capture)
             c.assign (size, 0.0f);
         reset();
@@ -32,10 +38,12 @@ public:
 
     void reset()
     {
-        started = false;
         gateEnv = 0.0f;
+        inBlock = false;
+        lastStep = -1;
+        lastBeat = 0.0;
         count = 0;
-        fromRepeat = false;
+        xfade = 0;
         heldL = heldR = 0.0f;
         lastMix = -1.0f;
     }
@@ -47,8 +55,11 @@ public:
         if (size <= 0 || numSamples <= 0)
             return;
 
+        const int steps = std::clamp (s.steps, 1, kMaxSteps);
         const double beatInc = bpm / (60.0 * sampleRate);
         const float gateStep = 1.0f / (float) (sampleRate * (0.0007 + 0.02 * s.smooth));
+        const int xfadeLen = (int) (sampleRate * (0.001 + 0.008 * s.smooth));
+        const double ratio = std::pow (2.0, s.pitch / 12.0);
         const float mixFrom = lastMix < 0.0f ? s.mix : lastMix;
         const float mixStep = (s.mix - mixFrom) / (float) numSamples;
         lastMix = s.mix;
@@ -58,82 +69,92 @@ public:
             const float inL = left[i], inR = right[i];
             float wetL = inL, wetR = inR;
 
+            const double stepPos = beat / s.stepBeats;
+            const long long absStep = (long long) std::floor (stepPos);
+            const int k = (int) (((absStep % steps) + steps) % steps);
+
             if (! s.loopMode)
             {
-                const double cycle = beat / s.sliceBeats;
-                const float target = (cycle - std::floor (cycle)) < s.gate ? 1.0f : 0.0f;
+                const double frac = stepPos - std::floor (stepPos);
+                const float target = frac < s.gate ? s.level[(size_t) k] : 0.0f;
                 gateEnv += std::clamp (target - gateEnv, -gateStep, gateStep);
                 wetL *= gateEnv;
                 wetR *= gateEnv;
             }
             else
             {
-                const long long index = (long long) std::floor (beat / s.intervalBeats);
-                if (! started || index > lastIndex || beat < lastBeat - 0.01)
-                {
-                    // si se corta una repeticion, se funde desde su ultima muestra
-                    fromRepeat = started && count >= slice && count < slice * (s.repeats + 1);
-                    started = true;
-                    count = 0;
-                    slice = std::clamp ((int) std::lround (s.sliceBeats / beatInc), 64, size);
-                }
-                lastIndex = index;
+                const bool newStep = absStep != lastStep || beat < lastBeat - 0.01;
+                lastStep = absStep;
                 lastBeat = beat;
 
-                const int repeat = count / slice;          // 0 = captura en directo
-                const int pos = count % slice;
-                const float fadeLen = std::min ((float) slice * 0.25f,
-                                                (float) (sampleRate * (0.001 + 0.008 * s.smooth)));
-                const float fadeIn  = std::min (1.0f, (float) pos / fadeLen);
-                const float fadeOut = std::min (1.0f, (float) (slice - pos) / fadeLen);
-
-                if (repeat == 0)
+                if (newStep)
                 {
-                    capture[0][(size_t) pos] = inL;
-                    capture[1][(size_t) pos] = inR;
-                    if (fromRepeat && pos < (int) fadeLen)
+                    const int c = s.cell[(size_t) k];
+                    const bool starts = c == 1 || (c != 0 && ! inBlock);
+
+                    // al cortar una repeticion se funde desde su ultima muestra
+                    if (inBlock && (c == 0 || starts) && count >= slice)
+                        xfade = xfadeLen;
+
+                    if (starts)
                     {
-                        wetL = inL * fadeIn + heldL * (1.0f - fadeIn);
-                        wetR = inR * fadeIn + heldR * (1.0f - fadeIn);
+                        count = 0;
+                        slice = std::clamp ((int) std::lround (s.sliceBeats / beatInc), 64, size);
                     }
-                    wetL *= fadeOut;
-                    wetR *= fadeOut;
+                    inBlock = c != 0;
                 }
-                else if (repeat <= s.repeats)
+
+                if (inBlock)
                 {
-                    const double ratio = std::pow (2.0, s.pitch / 12.0);
-                    double read = std::fmod ((double) pos * ratio, (double) slice);
-                    // con pitch positivo el fragmento da la vuelta: fundido en la union
-                    const float wrapFade = ratio > 1.0
-                        ? std::min (1.0f, (float) std::min (read, (double) slice - read) / fadeLen)
-                        : 1.0f;
-                    if (s.reverse)
-                        read = (double) (slice - 1) - read;
-                    read = std::max (0.0, read);
+                    const int repeat = count / slice;          // 0 = captura en directo
+                    const int pos = count % slice;
+                    const float fadeLen = std::min ((float) slice * 0.25f, (float) xfadeLen + 1.0f);
+                    const float fadeIn  = std::min (1.0f, (float) pos / fadeLen);
+                    const float fadeOut = std::min (1.0f, (float) (slice - pos) / fadeLen);
 
-                    const int a = (int) read;
-                    const int b = (a + 1) % slice;
-                    const float frac = (float) (read - a);
-                    const float g = fadeIn * fadeOut * wrapFade
-                                  * std::pow (1.0f - 0.6f * s.decay, (float) (repeat - 1));
+                    if (repeat == 0)
+                    {
+                        capture[0][(size_t) pos] = inL;
+                        capture[1][(size_t) pos] = inR;
+                        wetL *= fadeOut;
+                        wetR *= fadeOut;
+                    }
+                    else
+                    {
+                        double read = std::fmod ((double) pos * ratio, (double) slice);
+                        const float wrapFade = ratio > 1.0
+                            ? std::min (1.0f, (float) std::min (read, (double) slice - read) / fadeLen)
+                            : 1.0f;
+                        if (s.reverse)
+                            read = (double) (slice - 1) - read;
+                        read = std::max (0.0, read);
 
-                    wetL = g * (capture[0][(size_t) a] + frac * (capture[0][(size_t) b] - capture[0][(size_t) a]));
-                    wetR = g * (capture[1][(size_t) a] + frac * (capture[1][(size_t) b] - capture[1][(size_t) a]));
+                        const int a = (int) read;
+                        const int b = (a + 1) % slice;
+                        const float frac = (float) (read - a);
+                        const float g = fadeIn * fadeOut * wrapFade
+                                      * std::pow (1.0f - 0.6f * s.decay, (float) (repeat - 1));
+
+                        wetL = g * (capture[0][(size_t) a] + frac * (capture[0][(size_t) b] - capture[0][(size_t) a]));
+                        wetR = g * (capture[1][(size_t) a] + frac * (capture[1][(size_t) b] - capture[1][(size_t) a]));
+                    }
+
+                    if (count < 0x3fffffff)
+                        ++count;
                 }
-                else if (repeat == s.repeats + 1 && (float) pos < fadeLen && count < slice * (s.repeats + 2))
+
+                if (xfade > 0)
                 {
-                    wetL *= fadeIn;                        // vuelta suave al directo
-                    wetR *= fadeIn;
+                    const float f = (float) xfade / (float) std::max (1, xfadeLen);
+                    wetL += (heldL - wetL) * f;
+                    wetR += (heldR - wetR) * f;
+                    --xfade;
                 }
-
-                if (! (repeat == 0 && fromRepeat && pos < (int) fadeLen))
+                else
                 {
                     heldL = wetL;
                     heldR = wetR;
                 }
-
-                if (count < 0x3fffffff)
-                    ++count;
             }
 
             const float m = mixFrom + mixStep * (float) (i + 1);
@@ -145,11 +166,9 @@ public:
 private:
     double sampleRate = 44100.0;
     std::vector<float> capture[2];
-    bool started = false;
-    long long lastIndex = 0;
+    bool inBlock = false;
+    long long lastStep = -1;
     double lastBeat = 0.0;
-    int count = 0, slice = 64;
-    bool fromRepeat = false;
-    float heldL = 0.0f, heldR = 0.0f;
-    float gateEnv = 0.0f, lastMix = -1.0f;
+    int count = 0, slice = 64, xfade = 0;
+    float gateEnv = 0.0f, lastMix = -1.0f, heldL = 0.0f, heldR = 0.0f;
 };

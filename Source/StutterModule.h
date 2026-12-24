@@ -10,9 +10,14 @@ public:
     explicit StutterModule (juce::AudioProcessorValueTreeState& apvts)
     {
         using namespace StutterParams;
-        const char* ids[11] = { kOn, kMode, kRate, kGate, kSmooth, kInterval, kRepeats, kPitch, kDecay, kReverse, kMix };
+        const char* ids[11] = { kOn, kMode, kRate, kGate, kSmooth, kStep, kSteps, kPitch, kDecay, kReverse, kMix };
         for (int i = 0; i < 11; ++i)
             raw[i] = apvts.getRawParameterValue (ids[i]);
+        for (int i = 0; i < kMaxSteps; ++i)
+        {
+            levelRaw[i] = apvts.getRawParameterValue (levelId (i));
+            cellRaw[i]  = apvts.getRawParameterValue (cellId (i));
+        }
     }
 
     EffectId getId() const noexcept override { return EffectId::Stutter; }
@@ -46,8 +51,13 @@ public:
         s.sliceBeats    = StutterParams::getRateBeats ((int) value (2));
         s.gate          = value (3);
         s.smooth        = value (4);
-        s.intervalBeats = StutterParams::getIntervalBeats ((int) value (5));
-        s.repeats       = (int) value (6);
+        s.stepBeats     = StutterParams::getRateBeats ((int) value (5));
+        s.steps         = (int) value (6);
+        for (int i = 0; i < StutterParams::kMaxSteps; ++i)
+        {
+            s.level[(size_t) i] = levelRaw[i]->load (std::memory_order_relaxed);
+            s.cell[(size_t) i]  = (int) std::lround (cellRaw[i]->load (std::memory_order_relaxed));
+        }
         s.pitch         = (int) value (7);
         s.decay         = value (8);
         s.reverse       = value (9) > 0.5f;
@@ -63,6 +73,8 @@ public:
 private:
     StutterDsp dsp;
     std::atomic<float>* raw[11] {};
+    std::atomic<float>* levelRaw[StutterParams::kMaxSteps] {};
+    std::atomic<float>* cellRaw[StutterParams::kMaxSteps] {};
     double sampleRate = 44100.0, freeBeat = 0.0, hostBeat = 0.0;
     bool hostPlaying = false, lastLoopMode = false;
 };
