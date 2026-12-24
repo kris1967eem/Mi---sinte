@@ -15,6 +15,7 @@
 #include "RingModEditorComponent.h"
 #include "CompressorEditorComponent.h"
 #include "StutterEditorComponent.h"
+#include "FxSequencerPanel.h"
 #include "EffectChain.h"
 #include "EffectChainPresets.h"
 #include "EffectModule.h"
@@ -210,7 +211,8 @@ public:
           flangerEditor (apvts),
           ringModEditor (apvts),
           compressorEditor (apvts, chainToUse.getCompressorGrPtr(), chainToUse.getCompressorInPtr()),
-          stutterEditor (apvts)
+          stutterEditor (apvts),
+          sequencerPanel (apvts, chainToUse, [] (EffectId id) { return EffectsUI::getAccent (id); })
     {
         for (int i = 0; i < kNumEffects; ++i)
         {
@@ -253,6 +255,10 @@ public:
 
         refreshPresetList();
 
+        setupButton (seqBtn, "SEQ", [this] { showSequencer (! sequencerPanel.isVisible()); });
+        seqBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xfff28c38));
+        sequencerPanel.onExit = [this] { showSequencer (false); };
+
         addAndMakeVisible (delayEditor);
         addChildComponent (reverbEditor);
         addChildComponent (distortionEditor);
@@ -263,6 +269,7 @@ public:
         addChildComponent (ringModEditor);
         addChildComponent (compressorEditor);
         addChildComponent (stutterEditor);
+        addChildComponent (sequencerPanel);   // el ultimo: tapa la zona de detalle
 
         notImplementedLabel.setJustificationType (juce::Justification::centred);
         notImplementedLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.55f));
@@ -316,7 +323,8 @@ public:
         deleteBtn.setBounds (S (536.0f), S (5.0f), S (60.0f),  S (24.0f));
         resetBtn .setBounds (S (600.0f), S (5.0f), S (96.0f),  S (24.0f));
         statusLabel.setFont (juce::Font (juce::FontOptions (11.0f * s)));
-        statusLabel.setBounds (S (704.0f), S (5.0f), S (kDesignW - kMarginX - 704.0f), S (24.0f));
+        seqBtn.setBounds (S (702.0f), S (5.0f), S (64.0f), S (24.0f));
+        statusLabel.setBounds (S (772.0f), S (5.0f), S (kDesignW - kMarginX - 772.0f), S (24.0f));
 
         layoutTiles();
 
@@ -330,6 +338,7 @@ public:
         ringModEditor.setBounds (0, S (kDetailY), S ((float) RingModEditorComponent::kDesignW), S ((float) RingModEditorComponent::kDesignH));
         compressorEditor.setBounds (0, S (kDetailY), S ((float) CompressorEditorComponent::kDesignW), S ((float) CompressorEditorComponent::kDesignH));
         stutterEditor.setBounds (0, S (kDetailY), S ((float) StutterEditorComponent::kDesignW), S ((float) StutterEditorComponent::kDesignH));
+        sequencerPanel.setBounds (0, S (kDetailY), S (1000.0f), S (332.0f));
         notImplementedLabel.setFont (juce::Font (juce::FontOptions (15.0f * s)));
         notImplementedLabel.setBounds (S (kMarginX), S (kDetailY + 20.0f), S (kDesignW - 2.0f * kMarginX), S (60.0f));
     }
@@ -381,6 +390,14 @@ private:
             if (viewOrder[(size_t) slot] == (std::uint8_t) tile.getId())
                 return slot;
         return 0;
+    }
+
+    void showSequencer (bool show)
+    {
+        sequencerPanel.setVisible (show);
+        if (show)
+            sequencerPanel.toFront (false);
+        seqBtn.setToggleState (show, juce::dontSendNotification);
     }
 
     void select (EffectId id)
@@ -723,6 +740,8 @@ private:
     RingModEditorComponent ringModEditor;
     CompressorEditorComponent compressorEditor;
     StutterEditorComponent stutterEditor;
+    FxSequencerPanel sequencerPanel;
+    juce::TextButton seqBtn;
     juce::Label notImplementedLabel, statusLabel;
 
     juce::ComboBox presetBox;

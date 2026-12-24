@@ -15,6 +15,7 @@
 #include "ReverbModule.h"
 #include "CompressorModule.h"
 #include "StutterModule.h"
+#include "FxSequencer.h"
 
 // ============================================================================
 //  EffectChain
@@ -45,8 +46,11 @@ public:
         modules[(size_t) EffectId::Reverb] = std::make_unique<ReverbModule> (apvts);
         modules[(size_t) EffectId::Compressor] = std::make_unique<CompressorModule> (apvts);
         modules[(size_t) EffectId::Stutter] = std::make_unique<StutterModule> (apvts);
+        sequencer = std::make_unique<FxSequencer> (apvts);
         orderPacked.store (EffectOrderUtil::pack (EffectOrderUtil::getDefault()));
     }
+
+    FxSequencer& getSequencer() noexcept { return *sequencer; }
 
     void setLastNotePtr (const std::atomic<float>* notePtr) noexcept
     {
@@ -56,12 +60,14 @@ public:
 
     void setTransport (double ppq, bool playing) noexcept
     {
+        sequencer->setTransport (ppq, playing);
         if (auto* st = dynamic_cast<StutterModule*> (modules[(size_t) EffectId::Stutter].get()))
             st->setTransport (ppq, playing);
     }
 
     void setKeyTrigger (int sample) noexcept
     {
+        sequencer->setKeyTrigger (sample);
         if (auto* st = dynamic_cast<StutterModule*> (modules[(size_t) EffectId::Stutter].get()))
             st->setKeyTrigger (sample);
     }
@@ -240,6 +246,7 @@ public:
     }
 
 private:
+    std::unique_ptr<FxSequencer> sequencer;
     enum class Phase { Stable, FadeOut, FadeIn };
 
     void processSegment (float* const* channels, int start, int len, std::uint16_t effectMask, double bpm) noexcept

@@ -11,6 +11,7 @@
 #include "RingModParameters.h"
 #include "CompressorParameters.h"
 #include "StutterParameters.h"
+#include "FxSequencer.h"
 #include "FM/FMAlgorithm.h"
 #include "GranularParams.h"
 #include "SpectralParams.h"
@@ -248,6 +249,7 @@ namespace diffrakt_layout
         RingModParams::addRingModParameters (layout);
         CompressorParams::addCompressorParameters (layout);
         StutterParams::addStutterParameters (layout);
+        FxSeqParams::addParameters (layout);
 
         return layout;
     }

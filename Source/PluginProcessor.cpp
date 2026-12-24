@@ -318,6 +318,7 @@ void MiSinteProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     }
     fxSendBuffer.setSize (2, safeBlock, false, true, true);
     fxSendBuffer.clear();
+    effectChain.getSequencer().prepare (sampleRate);
     unitShare = {};
     heldKeys.reset();
     unitPanGains.fill ({ 1.0f, 0.0f, 0.0f, 1.0f });
@@ -532,6 +533,9 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         }
     }
 
+    auto& sequencer = effectChain.getSequencer();
+    sequencer.beginBlock (numSamples, static_cast<double> (currentBpm), heldKeys.any());
+
     const auto order = effectChain.getOrder();
     for (size_t step = 0; step < order.size(); ++step)
     {
@@ -581,7 +585,10 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             }
         }
 
-        effectChain.processSingleEffect (send, (EffectId) fxId, static_cast<double> (currentBpm));
+        sequencer.processEffect ((int) fxId, send, [&]
+        {
+            effectChain.processSingleEffect (send, (EffectId) fxId, static_cast<double> (currentBpm));
+        });
 
         // Nadie envia aqui: se deja sonar la cola del efecto
         if (countInFx == 0)
@@ -732,6 +739,7 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
         }
 
         apvts.replaceState (restored);
+        effectChain.getSequencer().load();
 
         // Espectros del oscilador espectral
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
