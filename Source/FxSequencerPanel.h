@@ -50,6 +50,42 @@ public:
         };
         addAndMakeVisible (clearBtn);
 
+        setupNumber (swingSlider);
+        swingA = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, kSwing, swingSlider);
+        swingSlider.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v * 100.0)); };
+        swingSlider.updateText();
+
+        randomBtn.setButtonText ("RANDOM");
+        randomBtn.onClick = [this]
+        {
+            std::uint64_t mask = 0;
+            for (int i = 0; i < sequencer.getLength (selected); ++i)
+                if (juce::Random::getSystemRandom().nextFloat() < 0.45f)
+                    mask |= std::uint64_t (1) << i;
+            sequencer.setCells (selected, mask);
+            repaint();
+        };
+        addAndMakeVisible (randomBtn);
+
+        for (int p = 0; p < kPatterns; ++p)
+        {
+            patternBtn[p].setButtonText (juce::String (p + 1));
+            patternBtn[p].setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xfff28c38));
+            patternBtn[p].onClick = [this, p]
+            {
+                if (auto* param = apvts.getParameter (FxSeqParams::kPattern))
+                {
+                    param->beginChangeGesture();
+                    param->setValueNotifyingHost (param->convertTo0to1 ((float) (p + 1)));
+                    param->endChangeGesture();
+                }
+                updatePatternButtons();
+                repaint();
+            };
+            addAndMakeVisible (patternBtn[p]);
+        }
+        updatePatternButtons();
+
         for (int lane = 0; lane < kLanes; ++lane)
         {
             targetBox[lane].setTextWhenNothingSelected (lane == 0 ? "A: elegir..." : "B: elegir...");
@@ -59,9 +95,9 @@ public:
                 if (i >= 0 && i < targetIds.size())
                     sequencer.setTarget (selected, lane, targetIds[i]);
             };
-            addAndMakeVisible (targetBox[lane]);
+            addChildComponent (targetBox[lane]);
 
-            laneBtn[lane].setButtonText (lane == 0 ? "A" : "B");
+            laneBtn[lane].setButtonText (lane == 0 ? "A" : lane == 1 ? "B" : "%");
             laneBtn[lane].setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xfff28c38));
             laneBtn[lane].onClick = [this, lane] { editLane = lane; updateLaneButtons(); repaint(); };
             addAndMakeVisible (laneBtn[lane]);
@@ -72,6 +108,29 @@ public:
         smoothBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xfff28c38));
         smoothBtn.onClick = [this] { sequencer.setSmooth (smoothBtn.getToggleState()); };
         addAndMakeVisible (smoothBtn);
+
+        // Cada curva con su color
+        for (int lane = 0; lane < kLanes; ++lane)
+        {
+            laneBtn[lane].setColour (juce::TextButton::buttonOnColourId, laneColour (lane));
+            laneBtn[lane].setColour (juce::TextButton::textColourOffId, laneColour (lane));
+            laneBtn[lane].setColour (juce::TextButton::textColourOnId, juce::Colours::black);
+            targetBox[lane].setColour (juce::ComboBox::outlineColourId, laneColour (lane));
+            targetBox[lane].setColour (juce::ComboBox::textColourId, laneColour (lane));
+        }
+
+        freeBtn.setButtonText ("DIBUJO LIBRE");
+        freeBtn.setClickingTogglesState (true);
+        freeBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xfff28c38));
+        addAndMakeVisible (freeBtn);
+
+        saveBtn.setButtonText ("GUARDAR");
+        saveBtn.onClick = [this] { chooseFile (true); };
+        addAndMakeVisible (saveBtn);
+
+        loadBtn.setButtonText ("CARGAR");
+        loadBtn.onClick = [this] { chooseFile (false); };
+        addAndMakeVisible (loadBtn);
 
         eraseBtn.setButtonText ("BORRAR CURVA");
         eraseBtn.onClick = [this] { sequencer.clearCurve (selected, editLane); repaint(); };
@@ -115,11 +174,20 @@ public:
 
         for (int lane = 0; lane < kLanes; ++lane)
         {
-            laneBtn[lane].setBounds (S (20), S (kLaneY + (float) lane * 26.0f), S (22), S (22));
-            targetBox[lane].setBounds (S (46), S (kLaneY + (float) lane * 26.0f), S (104), S (22));
+            laneBtn[lane].setBounds (S (20 + (float) lane * 26.0f), S (kLaneY), S (22), S (22));
+            targetBox[lane].setBounds (S (20), S (kLaneY + 26.0f), S (130), S (22));
         }
-        smoothBtn.setBounds (S (20), S (kLaneY + 54.0f), S (54), S (22));
-        eraseBtn.setBounds  (S (78), S (kLaneY + 54.0f), S (72), S (22));
+        smoothBtn.setBounds (S (20), S (kLaneY + 52.0f), S (54), S (22));
+        eraseBtn.setBounds  (S (78), S (kLaneY + 52.0f), S (72), S (22));
+
+        freeBtn.setBounds (S (540), S (311), S (110), S (18));
+        saveBtn.setBounds (S (800), S (311), S (86), S (18));
+        loadBtn.setBounds (S (894), S (311), S (86), S (18));
+
+        swingSlider.setBounds (S (650), S (6), S (50), S (26));
+        randomBtn.setBounds   (S (720), S (6), S (76), S (26));
+        for (int p = 0; p < kPatterns; ++p)
+            patternBtn[p].setBounds (S (230 + (float) p * 34.0f), S (311), S (30), S (18));
     }
 
     void paint (juce::Graphics& g) override
@@ -136,6 +204,8 @@ public:
         label ("SYNC", 80.0f, 44.0f);
         label ("STEP", 220.0f, 44.0f);
         label ("STEPS", 360.0f, 54.0f);
+        label ("SWING", 596.0f, 50.0f);
+        g.drawText ("PATRON", juce::Rectangle<float> (156.0f * s, 311.0f * s, 70.0f * s, 18.0f * s), juce::Justification::centredLeft);
 
         const auto order = chain.getOrder();
         const int columns = numColumns();
@@ -199,26 +269,47 @@ public:
             g.setColour (juce::Colour ((i / 4) % 2 == 0 ? 0xff1d2029 : 0xff171920));
             g.fillRect (x + 0.5f, top, cellW - 1.0f, height);
 
-            // la otra curva se ve tenue
-            for (int lane : { 1 - editLane, editLane })
-            {
-                const float v = sequencer.getCurve (selected, lane, i);
-                if (v < 0.0f)
-                    continue;
-
-                const bool active = lane == editLane;
-                const float py = top + height - v * (height - 3.0f * s) - 1.5f * s;
-                g.setColour (accent.withAlpha (active ? 0.28f : 0.10f));
-                g.fillRect (x + 1.0f, py, cellW - 2.0f, top + height - py);
-                g.setColour (active ? accent : juce::Colours::white.withAlpha (0.35f));
-                g.fillRect (x + 1.0f, py - 1.5f * s, cellW - 2.0f, 3.0f * s);
-            }
-
             if (i == sequencer.getPlayStep (selected))
             {
                 g.setColour (juce::Colours::white.withAlpha (0.20f));
                 g.fillRect (x + 0.5f, top, cellW - 1.0f, height);
             }
+        }
+
+        // La curva que se edita va encima y mas gruesa
+        const bool probability = editLane == FxSeqParams::kProbLane;
+        const int other = editLane == 0 ? 1 : 0;
+
+        for (int lane : { other, editLane })
+        {
+            if (probability && lane != editLane)
+                continue;
+
+            juce::Path path;
+            bool open = false;
+            const float pointW = cellW / (float) FxSeqParams::kRes;
+
+            for (int i = 0; i < length * FxSeqParams::kRes; ++i)
+            {
+                const float v = sequencer.getPoint (selected, lane, i);
+                if (v < 0.0f)
+                {
+                    open = false;
+                    continue;
+                }
+
+                const float x = kGridX * s + pointW * (float) i;
+                const float y = top + height - 1.5f * s - v * (height - 3.0f * s);
+                if (open)
+                    path.lineTo (x, y);
+                else
+                    path.startNewSubPath (x, y);
+                path.lineTo (x + pointW, y);
+                open = true;
+            }
+
+            g.setColour (laneColour (lane).withAlpha (lane == editLane ? 1.0f : 0.75f));
+            g.strokePath (path, juce::PathStrokeType ((lane == editLane ? 2.6f : 1.6f) * s));
         }
     }
 
@@ -234,8 +325,9 @@ public:
         if (e.position.y >= kLaneY * s && e.position.x >= kGridX * s)
         {
             drawingCurve = true;
-            lastStep = curveStepAt (e);
-            drawCurve (lastStep, lastStep, curveValueAt (e));
+            lastPoint = curvePointAt (e);
+            lastValue = curveValueAt (e);
+            drawCurve (lastPoint, lastValue);
             return;
         }
 
@@ -268,9 +360,7 @@ public:
     {
         if (drawingCurve)
         {
-            const int current = curveStepAt (e);
-            drawCurve (lastStep, current, curveValueAt (e));
-            lastStep = current;
+            drawCurve (curvePointAt (e), curveValueAt (e));
             return;
         }
 
@@ -284,7 +374,8 @@ public:
 
 private:
     static constexpr int kLanes = FxSeqParams::kLanes;
-    static constexpr float kLaneY = 240.0f, kLaneH = 88.0f;
+    static constexpr float kLaneY = 240.0f, kLaneH = 66.0f;
+    static constexpr int kPatterns = FxSeqParams::kPatterns;
     static constexpr float kRowY = 38.0f, kRowH = 20.0f, kGridX = 156.0f, kGridW = 824.0f;
 
     float scale() const { return (float) getWidth() / 1000.0f; }
@@ -316,11 +407,12 @@ private:
         repaint();
     }
 
-    int curveStepAt (const juce::MouseEvent& e) const
+    int curvePointAt (const juce::MouseEvent& e) const
     {
         const float s = scale();
-        const int i = (int) std::floor ((e.position.x - kGridX * s) / (kGridW * s / (float) numColumns()));
-        return juce::jlimit (0, sequencer.getLength (selected) - 1, i);
+        const float pointW = kGridW * s / (float) (numColumns() * FxSeqParams::kRes);
+        const int i = (int) std::floor ((e.position.x - kGridX * s) / pointW);
+        return juce::jlimit (0, sequencer.getLength (selected) * FxSeqParams::kRes - 1, i);
     }
 
     float curveValueAt (const juce::MouseEvent& e) const
@@ -328,11 +420,59 @@ private:
         return juce::jlimit (0.0f, 1.0f, 1.0f - (e.position.y / scale() - kLaneY) / kLaneH);
     }
 
-    void drawCurve (int a, int b, float v)
+    // Libre: traza punto a punto. Por pasos: cada paso queda plano
+    void drawCurve (int point, float value)
     {
-        for (int i = juce::jmin (a, b); i <= juce::jmax (a, b); ++i)
-            sequencer.setCurve (selected, editLane, i, v);
+        const int a = juce::jmin (lastPoint, point), b = juce::jmax (lastPoint, point);
+
+        if (freeBtn.getToggleState() && editLane != FxSeqParams::kProbLane)
+        {
+            for (int i = a; i <= b; ++i)
+            {
+                const float t = point == lastPoint ? 1.0f : (float) (i - lastPoint) / (float) (point - lastPoint);
+                sequencer.setPoint (selected, editLane, i, lastValue + (value - lastValue) * t);
+            }
+        }
+        else
+        {
+            for (int step = a / FxSeqParams::kRes; step <= b / FxSeqParams::kRes; ++step)
+                sequencer.setStepValue (selected, editLane, step, value);
+        }
+
+        lastPoint = point;
+        lastValue = value;
         repaint();
+    }
+
+    static juce::Colour laneColour (int lane)
+    {
+        return juce::Colour (lane == 0 ? 0xff29d3ff : lane == 1 ? 0xffff7a1a : 0xff9dff57);   // A cian, B naranja
+    }
+
+    void chooseFile (bool saving)
+    {
+        const auto folder = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("MiSinte/Secuencias");
+        folder.createDirectory();
+
+        chooser = std::make_unique<juce::FileChooser> (saving ? "Guardar secuencia" : "Cargar secuencia", folder, "*.fxseq");
+        const int flags = juce::FileBrowserComponent::canSelectFiles
+                        | (saving ? juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting
+                                  : juce::FileBrowserComponent::openMode);
+
+        chooser->launchAsync (flags, [this, saving] (const juce::FileChooser& fc)
+        {
+            const auto file = fc.getResult();
+            if (file == juce::File())
+                return;
+
+            if (saving)
+                sequencer.saveToFile (file.withFileExtension ("fxseq"));
+            else if (sequencer.loadFromFile (file))
+            {
+                selectTrack (selected);
+                updatePatternButtons();
+            }
+        });
     }
 
     // Rellena los desplegables con los parametros del efecto de la pista
@@ -372,7 +512,16 @@ private:
     void updateLaneButtons()
     {
         for (int lane = 0; lane < kLanes; ++lane)
+        {
             laneBtn[lane].setToggleState (lane == editLane, juce::dontSendNotification);
+            targetBox[lane].setVisible (lane == editLane && lane != FxSeqParams::kProbLane);
+        }
+    }
+
+    void updatePatternButtons()
+    {
+        for (int p = 0; p < kPatterns; ++p)
+            patternBtn[p].setToggleState (p == sequencer.getPattern(), juce::dontSendNotification);
     }
 
     bool isEffectOn (int t) const
@@ -412,6 +561,7 @@ private:
 
     void timerCallback() override
     {
+        updatePatternButtons();   // el patron puede cambiar por automatizacion o MIDI
         resized();   // el orden de la cadena puede haber cambiado
         repaint();
     }
@@ -426,8 +576,15 @@ private:
     juce::ComboBox targetBox[FxSeqParams::kLanes];
     juce::TextButton laneBtn[FxSeqParams::kLanes], smoothBtn, eraseBtn;
     juce::StringArray targetIds;
+    juce::Slider swingSlider;
+    juce::TextButton randomBtn, patternBtn[FxSeqParams::kPatterns];
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> swingA;
     int selected = 6, editLane = 0;
     bool drawingCurve = false;
+    int lastPoint = 0;
+    float lastValue = 0.0f;
+    juce::TextButton freeBtn, saveBtn, loadBtn;
+    std::unique_ptr<juce::FileChooser> chooser;
     juce::Slider lengthSlider, trackLength[FxSeqParams::kTracks];
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> onA, tailsA;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> syncA, stepA;

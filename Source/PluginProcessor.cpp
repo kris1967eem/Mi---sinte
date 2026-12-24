@@ -585,9 +585,9 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             }
         }
 
-        sequencer.processEffect ((int) fxId, send, [&]
+        sequencer.processEffect ((int) fxId, send, [&] (juce::AudioBuffer<float>& part)
         {
-            effectChain.processSingleEffect (send, (EffectId) fxId, static_cast<double> (currentBpm));
+            effectChain.processSingleEffect (part, (EffectId) fxId, static_cast<double> (currentBpm));
         });
 
         // Nadie envia aqui: se deja sonar la cola del efecto
