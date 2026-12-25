@@ -21,6 +21,8 @@
 class MiSinteProcessor : public juce::AudioProcessor
 {
 public:
+    MsegEngine& getMsegEngine() noexcept { return *msegEngine; }
+
     MiSinteProcessor();
     ~MiSinteProcessor() override = default;
 
@@ -207,6 +209,7 @@ private:
     UserChord userChord;
     ChordCapture chordCapture;
     GlobalLfoBank globalLfo;
+    std::unique_ptr<MsegEngine> msegEngine;
     std::atomic<int> noteCounter { 0 };
 
     juce::MidiKeyboardState keyboardState;

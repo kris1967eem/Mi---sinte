@@ -170,6 +170,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
       ampAdsrDisplay (p.apvts),
       filterAdsrDisplay (p.apvts),
       effectsPage (p.apvts, p.getEffectChain()),
+      msegPage (p.apvts, p.getMsegEngine()),
       keyboardBar (p.getKeyboardState())
 {
     setLookAndFeel (&lookAndFeel);
@@ -823,6 +824,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
         setupLfo (lfoUI[i], i);
 
     addToPage (2, effectsPage);
+    addChildComponent (msegPage);
 
     placeholderLabel.setJustificationType (juce::Justification::centred);
     placeholderLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.68f));
@@ -2203,10 +2205,10 @@ void MiSinteEditor::showPage (int page)
     pageArpBtn.setToggleState    (page == 5, juce::dontSendNotification);
     settingsBtn.setToggleState   (page == 6, juce::dontSendNotification);
 
-    const bool isPlaceholder = (page >= 3);
+    msegPage.setVisible (page == 3);
+    const bool isPlaceholder = (page > 3);
     placeholderLabel.setVisible (isPlaceholder);
-    if (page == 3)      placeholderLabel.setText ("MSEGs (4 Envolventes Multisegmento) - Fase 3", juce::dontSendNotification);
-    else if (page == 4) placeholderLabel.setText ("MODULATION MATRIX - Fase 3", juce::dontSendNotification);
+    if (page == 4) placeholderLabel.setText ("MODULATION MATRIX - Fase 3", juce::dontSendNotification);
     else if (page == 5) placeholderLabel.setText ("ARPs (4 Arpegiadores) - Fase 4", juce::dontSendNotification);
     else if (page == 6) placeholderLabel.setText ("SETTINGS (Asignacion Global) - Fase 4", juce::dontSendNotification);
 
@@ -3025,6 +3027,7 @@ void MiSinteEditor::resized()
         layoutLfo (lfoUI[i], i, s);
 
     effectsPage.setBounds (0, S (kSubTop), S (1000), S (EffectsPage::kDesignH));
+    msegPage.setBounds (0, S (kSubTop), S (1000), S (EffectsPage::kDesignH));
     placeholderLabel.setBounds (0, S (kSubTop), getWidth(), S (EffectsPage::kDesignH));
     keyboardBar.setBounds (0, S (556), getWidth(), getHeight() - S (556));
 

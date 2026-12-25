@@ -17,6 +17,7 @@
 #include "FrakmentsCore.h"
 #include "KloudsParams.h"
 #include "KloudsCore.h"
+#include "MsegEngine.h"
 
 constexpr int kLfoTableSize = 2048;
 constexpr int kNumLfos = 4;
@@ -143,6 +144,7 @@ struct VoiceParams
     std::atomic<float>* bpm = nullptr;
     std::atomic<float>* pbRange = nullptr;
     const GlobalLfoBank* globalLfo = nullptr;
+    const MsegEngine* msegEngine = nullptr;
     std::atomic<float>* lastNote = nullptr;
     std::atomic<int>*   noteCounter = nullptr;
 
@@ -617,6 +619,12 @@ public:
         else
             samplerEngine.reset();
 
+        msegVelocity = velocity;
+        msegNote = midiNote;
+        if (params.msegEngine != nullptr)
+            for (int m = 0; m < mseg::kNumMsegs; ++m)
+                msegPlayers[m].noteOn (params.msegEngine->getConfig (m).mode);
+
         for (int l = 0; l < kNumLfos; ++l)
         {
             lfoPhase[l] = (params.lfoRetrig[l]->load() > 0.5f)
@@ -641,6 +649,10 @@ public:
         noteHeld = false;
         if (allowTailOff)
         {
+            if (params.msegEngine != nullptr)
+                for (int m = 0; m < mseg::kNumMsegs; ++m)
+                    msegPlayers[m].noteOff (params.msegEngine->getConfig (m).mode);
+
             for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
                 for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
                 {
@@ -934,6 +946,50 @@ private:
         bool hasFrkPos = false, hasKldPos = false;
         double rateNew[kNumLfos] = {};
 
+        // Suma una fuente (LFO o MSEG) a su destino
+        auto apply = [&] (int dest, double v, double amt)
+        {
+            switch (dest)
+            {
+                case kDestPitch:    pitch     += v * amt * std::abs (amt) * 12.0; break;
+                case kDestCutoff:   cut       += v * amt * 5.0; break;
+                case kDestReso:     reso      += v * amt; break;
+                case kDestVolume:   vol       += v * amt; break;
+                case kDestDetune:   det       += v * amt * 300.0; break;
+                case kDestPW:       pwMod     += v * amt * 0.45; break;
+                case kDestSyncFreq: syncSt    += v * amt * 36.0; break;
+                case kDestWtPos:    wtPosMod  += v * amt; break;
+                case kDestWtWarp:   wtWarpMod += v * amt; break;
+                case kDestGraPos:   graPosMod += v * amt; break;
+                case kDestSpMorph:  spMorphMod += v * amt; break;
+                case kDestSpForm:   spFormMod  += v * amt; break;
+                case kDestSpShift:  spShiftMod += v * amt; break;
+                case kDestSpScan:   spScanMod  += v * amt; break;
+                case kDestFrkPos:
+                    frkPosMod += v * amt;
+                    if (std::abs (amt) > 1.0e-4)
+                        hasFrkPos = true;
+                    break;
+                case kDestFrkDetail: frkDetMod += v * amt; break;
+                case kDestFrkNoise:  frkNoiMod += v * amt; break;
+                case kDestFrkOrg:    frkOrgMod += v * amt; break;
+                case kDestFrkSpread: frkSprMod += v * amt; break;
+                case kDestFrkFmAmt:  frkFmMod  += v * amt; break;
+                case kDestKldPos:
+                    kldPosMod += v * amt;
+                    if (std::abs (amt) > 1.0e-4)
+                        hasKldPos = true;
+                    break;
+                case kDestFiltMorph:
+                    filtMorphMod += v * amt;
+                    break;
+                default:
+                    if (dest >= kDestLfoRate && dest < kDestLfoRate + kNumLfos)
+                        rateNew[dest - kLfoDestFirstRate] += v * amt * 3.0;
+                    break;
+            }
+        };
+
         for (int l = 0; l < kNumLfos; ++l)
         {
             const auto& c = lfo[l];
@@ -965,44 +1021,36 @@ private:
             if (c.fade > 0.0005)
                 v *= juce::jmin (1.0, lfoAge / c.fade);
 
-            switch (c.dest)
+            apply (c.dest, v, c.amt);
+        }
+
+        if (params.msegEngine != nullptr)
+        {
+            const auto& engine = *params.msegEngine;
+            const bool newest = noteId == params.noteCounter->load (std::memory_order_relaxed);
+
+            for (int n = 0; n < mseg::kNumMsegs; ++n)
             {
-                case kDestPitch:    pitch     += v * c.amt * std::abs (c.amt) * 12.0; break;
-                case kDestCutoff:   cut       += v * c.amt * 5.0; break;
-                case kDestReso:     reso      += v * c.amt; break;
-                case kDestVolume:   vol       += v * c.amt; break;
-                case kDestDetune:   det       += v * c.amt * 300.0; break;
-                case kDestPW:       pwMod     += v * c.amt * 0.45; break;
-                case kDestSyncFreq: syncSt    += v * c.amt * 36.0; break;
-                case kDestWtPos:    wtPosMod  += v * c.amt; break;
-                case kDestWtWarp:   wtWarpMod += v * c.amt; break;
-                case kDestGraPos:   graPosMod += v * c.amt; break;
-                case kDestSpMorph:  spMorphMod += v * c.amt; break;
-                case kDestSpForm:   spFormMod  += v * c.amt; break;
-                case kDestSpShift:  spShiftMod += v * c.amt; break;
-                case kDestSpScan:   spScanMod  += v * c.amt; break;
-                case kDestFrkPos:
-                    frkPosMod += v * c.amt;
-                    if (std::abs (c.amt) > 1.0e-4)
-                        hasFrkPos = true;
-                    break;
-                case kDestFrkDetail: frkDetMod += v * c.amt; break;
-                case kDestFrkNoise:  frkNoiMod += v * c.amt; break;
-                case kDestFrkOrg:    frkOrgMod += v * c.amt; break;
-                case kDestFrkSpread: frkSprMod += v * c.amt; break;
-                case kDestFrkFmAmt:  frkFmMod  += v * c.amt; break;
-                case kDestKldPos:
-                    kldPosMod += v * c.amt;
-                    if (std::abs (c.amt) > 1.0e-4)
-                        hasKldPos = true;
-                    break;
-                case kDestFiltMorph:
-                    filtMorphMod += v * c.amt;
-                    break;
-                default:
-                    if (c.dest >= kDestLfoRate && c.dest < kDestLfoRate + kNumLfos)
-                        rateNew[c.dest - kLfoDestFirstRate] += v * c.amt * 3.0;
-                    break;
+                const auto& c = engine.getConfig (n);
+                float v = 0.0f;
+
+                if (c.poly)
+                {
+                    auto& player = msegPlayers[n];
+                    // NOTE OFF espera en el valor inicial hasta soltar la tecla
+                    v = engine.output (n, (float) player.pos, msegVelocity);
+                    if (newest)
+                        engine.setPolyPosition (n, player.active ? (float) player.pos : -1.0f);
+                    player.advance ((double) spanSamples / sr * c.stepsPerSecond * engine.keyFactor (n, msegNote),
+                                    c.mode, c.length, engine.getAudioShape (n));
+                }
+                else
+                {
+                    v = engine.getMonoValue (n, samplePos);
+                }
+
+                if (c.dest != 0)
+                    apply (c.dest, (double) v, (double) c.amt);
             }
         }
 
@@ -1660,6 +1708,10 @@ private:
     bool lfoHasKldPos = false;
     double lfoFiltMorph = 0.0;
     float lfoVol = 1.0f;
+
+    mseg::Player msegPlayers[mseg::kNumMsegs];
+    float msegVelocity = 1.0f;
+    int msegNote = 60;
     double bpm = 120.0;
 
     double targetNote = 60.0;

@@ -12,6 +12,7 @@
 #include "DraggableValueControl.h"
 #include "FM/FMDisplayComponents.h"
 #include "EffectsPage.h"
+#include "MsegPage.h"
 #include "SpectralDisplay.h"
 #include "SpectralBigView.h"
 #include "FrakmentsDisplay.h"
@@ -330,6 +331,7 @@ private:
 
     LfoUI lfoUI[kNumLfos];
     EffectsPage effectsPage;
+    MsegPage msegPage;
     juce::Label placeholderLabel;
 
     KeyboardBar keyboardBar;

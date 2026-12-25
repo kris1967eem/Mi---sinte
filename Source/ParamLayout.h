@@ -12,6 +12,7 @@
 #include "CompressorParameters.h"
 #include "StutterParameters.h"
 #include "FxSequencer.h"
+#include "MsegEngine.h"
 #include "FM/FMAlgorithm.h"
 #include "GranularParams.h"
 #include "SpectralParams.h"
@@ -215,6 +216,8 @@ namespace diffrakt_layout
             "FRK Pos", "FRK Detail", "FRK Noise", "FRK Organic", "FRK Spread", "FRK FM Amt",
             "KLD Pos", "Filter Morph"
         };
+
+        MsegParams::addParameters (layout, lfoDestChoices);   // 6 MSEG, mismos destinos que los LFO
 
         for (int i = 1; i <= kNumLfos; ++i) {
             String n (i);

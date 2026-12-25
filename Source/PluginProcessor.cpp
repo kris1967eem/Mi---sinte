@@ -238,6 +238,8 @@ MiSinteProcessor::MiSinteProcessor()
     vp.chordIntervals = userChord.intervalsData();
     vp.chordCount     = userChord.countPtr();
     vp.globalLfo      = &globalLfo;
+    msegEngine = std::make_unique<MsegEngine> (apvts);
+    vp.msegEngine     = msegEngine.get();
 
     globalLfo.setParams (vp);
     effectChain.setLastNotePtr (&lastNote);
@@ -326,6 +328,7 @@ void MiSinteProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     fxReturn.fill (1.0f);
 
     globalLfo.prepare (sampleRate);
+    msegEngine->prepare (sampleRate, samplesPerBlock);
     lastGain = apvts.getRawParameterValue ("volume")->load();
     effectChain.prepare (sampleRate, samplesPerBlock);
 }
@@ -427,6 +430,8 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     chordCapture.process (midi, buffer.getNumSamples(), getSampleRate(), userChord);
     globalLfo.renderBlock (buffer.getNumSamples(), retrigSample);
+    msegEngine->processBlock (midi, buffer.getNumSamples(), currentBpm);
+    const MsegEngine::ScopedModulation msegModulation (*msegEngine);   // dura hasta el final del bloque
 
     const int numSamples = buffer.getNumSamples();
     for (auto& b : unitBusBuffers)
@@ -740,6 +745,7 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
 
         apvts.replaceState (restored);
         effectChain.getSequencer().load();
+        msegEngine->load();
 
         // Espectros del oscilador espectral
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
