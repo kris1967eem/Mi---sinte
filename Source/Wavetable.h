@@ -37,8 +37,8 @@ public:
 
     static const char* frameName (int frame)
     {
-        static const char* names[kFrames] = { "Seno", "Triangulo", "Sierra", "Cuadrada",
-                                              "Organo", "Formante", "Hueca", "Sierra brillante" };
+        static const char* names[kFrames] = { "Sine", "Triangle", "Saw", "Square",
+                                              "Organ", "Formant", "Hollow", "Bright Saw" };
         return names[frame];
     }
 

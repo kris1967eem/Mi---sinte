@@ -199,7 +199,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     {
         juce::AlertWindow::showMessageBoxAsync (
             juce::MessageBoxIconType::InfoIcon, "DIFFRAKT Presets",
-            "El navegador y guardado de presets por categorias llega en la Fase 4.");
+            "The preset browser with categories arrives in Phase 4.");
     };
     initBtn.onClick = [this]
     {
@@ -1616,7 +1616,7 @@ void MiSinteEditor::updateSamplerWarpInfo()
     if (data == nullptr || data->numSamples < 8)
     {
         smpWarpInfoLabel.setText (
-            "Arrastra .WAV o .MP3 al visor.\nActiva WARP para mantener la duracion al cambiar de nota.",
+            "Drop a .WAV or .MP3 on the display.\nEnable WARP to keep the length across notes.",
             juce::dontSendNotification);
         return;
     }
@@ -2208,9 +2208,9 @@ void MiSinteEditor::showPage (int page)
     msegPage.setVisible (page == 3);
     const bool isPlaceholder = (page > 3);
     placeholderLabel.setVisible (isPlaceholder);
-    if (page == 4) placeholderLabel.setText ("MODULATION MATRIX - Fase 3", juce::dontSendNotification);
-    else if (page == 5) placeholderLabel.setText ("ARPs (4 Arpegiadores) - Fase 4", juce::dontSendNotification);
-    else if (page == 6) placeholderLabel.setText ("SETTINGS (Asignacion Global) - Fase 4", juce::dontSendNotification);
+    if (page == 4) placeholderLabel.setText ("MODULATION MATRIX - Phase 3", juce::dontSendNotification);
+    else if (page == 5) placeholderLabel.setText ("ARPs (4 Arpeggiators) - Phase 4", juce::dontSendNotification);
+    else if (page == 6) placeholderLabel.setText ("SETTINGS (Global Assignment) - Phase 4", juce::dontSendNotification);
 
     updateOscVisibility();
     updateChordControls();
@@ -2774,9 +2774,9 @@ void MiSinteEditor::resized()
     settingsBtn.setBounds   (S (944), S (8),  S (44), S (22));
 
     pageOscBtn.setBounds    (S (200), S (44), S (68), S (24));
-    pageLfoBtn.setBounds    (S (274), S (44), S (68), S (24));
-    pageFxBtn.setBounds     (S (348), S (44), S (82), S (24));
-    pageMsegBtn.setBounds   (S (436), S (44), S (76), S (24));
+    pageMsegBtn.setBounds   (S (274), S (44), S (76), S (24));
+    pageLfoBtn.setBounds    (S (356), S (44), S (68), S (24));
+    pageFxBtn.setBounds     (S (430), S (44), S (82), S (24));
     pageMatrixBtn.setBounds (S (518), S (44), S (78), S (24));
     pageArpBtn.setBounds    (S (602), S (44), S (68), S (24));
     outputVolSlider.setBounds (S (816), S (42), S (168), S (18));

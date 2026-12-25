@@ -88,7 +88,7 @@ public:
 
         for (int lane = 0; lane < kLanes; ++lane)
         {
-            targetBox[lane].setTextWhenNothingSelected (lane == 0 ? "A: elegir..." : "B: elegir...");
+            targetBox[lane].setTextWhenNothingSelected (lane == 0 ? "A: choose..." : "B: choose...");
             targetBox[lane].onChange = [this, lane]
             {
                 const int i = targetBox[lane].getSelectedItemIndex();
@@ -119,20 +119,20 @@ public:
             targetBox[lane].setColour (juce::ComboBox::textColourId, laneColour (lane));
         }
 
-        freeBtn.setButtonText ("DIBUJO LIBRE");
+        freeBtn.setButtonText ("FREE DRAW");
         freeBtn.setClickingTogglesState (true);
         freeBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xfff28c38));
         addAndMakeVisible (freeBtn);
 
-        saveBtn.setButtonText ("GUARDAR");
+        saveBtn.setButtonText ("SAVE");
         saveBtn.onClick = [this] { chooseFile (true); };
         addAndMakeVisible (saveBtn);
 
-        loadBtn.setButtonText ("CARGAR");
+        loadBtn.setButtonText ("LOAD");
         loadBtn.onClick = [this] { chooseFile (false); };
         addAndMakeVisible (loadBtn);
 
-        eraseBtn.setButtonText ("BORRAR CURVA");
+        eraseBtn.setButtonText ("ERASE CURVE");
         eraseBtn.onClick = [this] { sequencer.clearCurve (selected, editLane); repaint(); };
         addAndMakeVisible (eraseBtn);
 
@@ -205,7 +205,7 @@ public:
         label ("STEP", 220.0f, 44.0f);
         label ("STEPS", 360.0f, 54.0f);
         label ("SWING", 596.0f, 50.0f);
-        g.drawText ("PATRON", juce::Rectangle<float> (156.0f * s, 311.0f * s, 70.0f * s, 18.0f * s), juce::Justification::centredLeft);
+        g.drawText ("PATTERN", juce::Rectangle<float> (156.0f * s, 311.0f * s, 70.0f * s, 18.0f * s), juce::Justification::centredLeft);
 
         const auto order = chain.getOrder();
         const int columns = numColumns();
@@ -454,7 +454,7 @@ private:
         const auto folder = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("MiSinte/Secuencias");
         folder.createDirectory();
 
-        chooser = std::make_unique<juce::FileChooser> (saving ? "Guardar secuencia" : "Cargar secuencia", folder, "*.fxseq");
+        chooser = std::make_unique<juce::FileChooser> (saving ? "Save sequence" : "Load sequence", folder, "*.fxseq");
         const int flags = juce::FileBrowserComponent::canSelectFiles
                         | (saving ? juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting
                                   : juce::FileBrowserComponent::openMode);

@@ -115,7 +115,7 @@ public:
         {
             g.setColour (juce::Colours::white.withAlpha (0.35f));
             g.setFont (juce::Font (juce::FontOptions (11.0f)));
-            g.drawText ("Arrastra un archivo .WAV o .MP3 aqui", waveArea.toNearestInt(), juce::Justification::centred);
+            g.drawText ("Drop a .WAV or .MP3 file here", waveArea.toNearestInt(), juce::Justification::centred);
         }
         else
         {

@@ -6,13 +6,14 @@
 #include <bitset>
 #include <vector>
 
+#include "DiffraktParams.h"
 #include "MsegCore.h"
 
 namespace MsegParams
 {
     inline juce::String id (int m, const char* suffix) { return "mseg" + juce::String (m + 1) + suffix; }
 
-    inline juce::StringArray getModeNames()   { return { "KEY ON", "NOTE OFF", "LOOP", "SUSTAIN LOOP" }; }
+    inline juce::StringArray getModeNames()   { return { "KEY ON", "NOTE OFF", "LOOP", "SUSTAIN LOOP", "SUSTAIN LOOP RELEASE" }; }
     inline juce::StringArray getTimingNames() { return { "NORMAL", "DOTTED", "TRIPLET" }; }
     inline juce::StringArray getRateNames()   { return { "16/1", "8/1", "4/1", "2/1", "1/1", "1/2", "1/4", "1/8", "1/16", "1/32", "1/64" }; }
 
@@ -28,7 +29,7 @@ namespace MsegParams
             layout.add (std::make_unique<juce::AudioParameterBool>   (ParameterID { id (m, "_bipolar"), 1 }, n + "Bipolar", false));
             layout.add (std::make_unique<juce::AudioParameterChoice> (ParameterID { id (m, "_mode"), 1 },    n + "Mode", getModeNames(), 0));
             layout.add (std::make_unique<juce::AudioParameterInt>    (ParameterID { id (m, "_length"), 1 },  n + "Length", 1, mseg::kMaxLength, 16));
-            layout.add (std::make_unique<juce::AudioParameterFloat>  (ParameterID { id (m, "_rate"), 1 },    n + "Rate", bipolar, 2.0f / 3.0f));
+            layout.add (std::make_unique<juce::AudioParameterFloat>  (ParameterID { id (m, "_rate"), 1 },    n + "Rate", bipolar, 0.0f));
             layout.add (std::make_unique<juce::AudioParameterChoice> (ParameterID { id (m, "_timing"), 1 },  n + "Timing", getTimingNames(), 0));
             layout.add (std::make_unique<juce::AudioParameterBool>   (ParameterID { id (m, "_sync"), 1 },    n + "Sync", true));
             layout.add (std::make_unique<juce::AudioParameterFloat>  (ParameterID { id (m, "_vel"), 1 },     n + "Velocity", unit, 0.0f));
@@ -101,7 +102,7 @@ public:
 
     static juce::String toString (const mseg::Shape& s)
     {
-        juce::String text = juce::String (s.loopStart, 4) + "," + juce::String (s.loopEnd, 4);
+        juce::String text = juce::String (s.loopStart, 4) + "," + juce::String (s.loopEnd, 4) + "," + (s.pingPong ? "1" : "0");
         for (int i = 0; i < s.count; ++i)
         {
             const auto& n = s.nodes[(size_t) i];
@@ -119,6 +120,7 @@ public:
         const auto loop = juce::StringArray::fromTokens (parts[0], ",", "");
         s.loopStart = loop[0].getFloatValue();
         s.loopEnd = loop[1].getFloatValue();
+        s.pingPong = loop[2].getIntValue() != 0;
         s.count = juce::jmin (parts.size() - 1, mseg::kMaxNodes);
         for (int i = 0; i < s.count; ++i)
         {
@@ -150,6 +152,44 @@ public:
         explicit ScopedModulation (MsegEngine& e) noexcept : engine (e) { engine.applyGlobal(); }
         ~ScopedModulation() { engine.restoreGlobal(); }
         MsegEngine& engine;
+    };
+
+    // Destinos extra que lee la voz: se aplican nota a nota (polifonicos)
+    struct VoiceModulation
+    {
+        VoiceModulation (const MsegEngine* e, const float* values) noexcept
+        {
+            if (e == nullptr)
+                return;
+
+            for (size_t i = 0; i < kSlots; ++i)
+            {
+                auto* target = e->targetRaw[i].load();
+                auto* param = e->targetParam[i].load();
+                const float amount = e->amounts[i].load();
+                const float value = values[i / (size_t) kExtra];
+                if (e->global[i].load() || target == nullptr || param == nullptr || amount == 0.0f || value == 0.0f)
+                    continue;
+
+                original[i] = target->load();
+                written[i] = param->convertFrom0to1 (juce::jlimit (0.0f, 1.0f, param->convertTo0to1 (original[i]) + value * amount));
+                target->store (written[i]);
+                modified[i] = target;
+            }
+        }
+
+        ~VoiceModulation()
+        {
+            for (size_t i = kSlots; i-- > 0;)
+                if (auto* target = modified[i])
+                {
+                    auto expected = written[i];
+                    target->compare_exchange_strong (expected, original[i]);
+                }
+        }
+
+        std::array<std::atomic<float>*, (size_t) (mseg::kNumMsegs * kExtra)> modified {};
+        std::array<float, (size_t) (mseg::kNumMsegs * kExtra)> original {}, written {};
     };
 
     float getPlayPosition (int m) const noexcept { return position[(size_t) m].load(); }
@@ -188,12 +228,12 @@ public:
             auto& c = config[(size_t) m];
             c.poly    = value (0) > 0.5f;
             c.bipolar = value (1) > 0.5f;
-            c.mode    = (mseg::Mode) juce::jlimit (0, 3, (int) value (2));
+            c.mode    = (mseg::Mode) juce::jlimit (0, 4, (int) value (2));
             c.length  = value (3);
             const bool sync = value (6) > 0.5f;
-            const double beats = mseg::stepBeats (value (4), (int) value (5), sync);
+            const double beats = mseg::cycleBeats (value (4), (int) value (5), sync);
             const double tempo = sync ? juce::jlimit (20.0, 999.0, (double) bpm) : 120.0;   // libre: referencia fija
-            c.stepsPerSecond = (tempo / 60.0) / beats;
+            c.stepsPerSecond = (double) c.length * (tempo / 60.0) / beats;
             c.vel     = value (7);
             c.ktrk    = sync ? 0.0f : value (8);                                              // como en Dune: solo sin SYNC
             c.dest    = (int) value (9);
@@ -267,6 +307,21 @@ private:
         auto* param = id.isEmpty() ? nullptr : apvts.getParameter (id);
         targetRaw[slot (m, k)].store (param == nullptr ? nullptr : apvts.getRawParameterValue (id));
         targetParam[slot (m, k)].store (param);
+        global[slot (m, k)].store (! isVoiceParameter (id));
+    }
+
+    // Parametros que cada voz lee por si misma (el resto es comun a todo el sinte)
+    static bool isVoiceParameter (const juce::String& id)
+    {
+        if (id.endsWith ("pan") || id.contains ("fxmix"))
+            return false;
+        if (id.startsWith ("smp_"))
+            return true;
+        for (int l = 0; l < diffrakt::kNumLayers; ++l)
+            for (int o = 0; o < diffrakt::kNumOscKinds; ++o)
+                if (id.startsWith (diffrakt::unitPrefix (l, o)))
+                    return true;
+        return false;
     }
 
     void applyGlobal() noexcept
@@ -278,7 +333,7 @@ private:
             auto* target = targetRaw[i].load();
             auto* param = targetParam[i].load();
             const float amount = amounts[i].load();
-            if (target == nullptr || param == nullptr || amount == 0.0f)
+            if (! global[i].load() || target == nullptr || param == nullptr || amount == 0.0f)
                 continue;
 
             const float value = getMonoValue (m, 0);
@@ -307,6 +362,7 @@ private:
     std::array<std::atomic<std::atomic<float>*>, kSlots> targetRaw {};
     std::array<std::atomic<juce::RangedAudioParameter*>, kSlots> targetParam {};
     std::array<std::atomic<float>, kSlots> amounts {};
+    std::array<std::atomic<bool>, kSlots> global {};
     std::array<std::atomic<float>*, kSlots> modified {};
     std::array<float, kSlots> original {}, written {};
 

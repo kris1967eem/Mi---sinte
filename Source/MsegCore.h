@@ -11,10 +11,10 @@
 namespace mseg
 {
     inline constexpr int kNumMsegs = 6;
-    inline constexpr int kMaxNodes = 64;
+    inline constexpr int kMaxNodes = 256;
     inline constexpr int kMaxLength = 32;
 
-    enum class Mode { KeyOn = 0, NoteOff, Loop, SustainLoop };
+    enum class Mode { KeyOn = 0, NoteOff, Loop, SustainLoop, SustainLoopRelease };
 
     struct Node { float x = 0.0f, y = 0.0f, curve = 0.0f; };
 
@@ -23,15 +23,15 @@ namespace mseg
         std::array<Node, kMaxNodes> nodes {};
         int count = 2;
         float loopStart = 4.0f, loopEnd = 8.0f;   // pasos (SUSTAIN LOOP)
+        bool pingPong = false;                    // loop ida y vuelta
 
         static Shape makeDefault() noexcept
         {
             Shape s;
-            s.nodes[0] = { 0.0f, 0.0f, -0.3f };
-            s.nodes[1] = { 1.0f, 1.0f, -0.4f };
-            s.nodes[2] = { 8.0f, 0.5f, -0.3f };
-            s.nodes[3] = { 16.0f, 0.0f, 0.0f };
-            s.count = 4;
+            // rampa que se queda en su valor final
+            s.nodes[0] = { 0.0f, 0.0f, 0.0f };
+            s.nodes[1] = { 16.0f, 1.0f, 0.0f };
+            s.count = 2;
             return s;
         }
     };
@@ -66,8 +66,9 @@ namespace mseg
     {
         double pos = 0.0;
         bool active = false, released = false;
+        int direction = 1;
 
-        void reset() noexcept { pos = 0.0; active = false; released = false; }
+        void reset() noexcept { pos = 0.0; active = false; released = false; direction = 1; }
 
         void noteOn (Mode mode) noexcept
         {
@@ -90,24 +91,36 @@ namespace mseg
             if (! active)
                 return;
 
-            pos += steps;
+            const double end = (double) length;
+            const bool looping = mode == Mode::Loop || mode == Mode::SustainLoopRelease
+                                 || (mode == Mode::SustainLoop && ! released);
+            const double a = mode == Mode::Loop ? 0.0 : std::min ((double) s.loopStart, end);
+            const double b = mode == Mode::Loop ? end : std::min ((double) s.loopEnd, end);
 
-            if (mode == Mode::Loop)
+            if (! looping || b - a <= 0.01)
             {
-                if (pos >= (double) length)
-                    pos = std::fmod (pos, (double) length);
+                pos = std::min (pos + steps, end);   // se queda en la posicion final
+                direction = 1;
                 return;
             }
 
-            if (mode == Mode::SustainLoop && ! released)
+            if (s.pingPong)
             {
-                const double a = std::min ((double) s.loopStart, (double) length);
-                const double b = std::min ((double) s.loopEnd, (double) length);
-                if (b - a > 0.01 && pos >= b)
-                    pos = a + std::fmod (pos - a, b - a);
+                pos += direction * steps;
+                for (int i = 0; i < 8; ++i)
+                {
+                    if (direction > 0 && pos > b)      { pos = 2.0 * b - pos; direction = -1; }
+                    else if (direction < 0 && pos < a) { pos = 2.0 * a - pos; direction = 1; }
+                    else break;
+                }
+                pos = std::clamp (pos, 0.0, end);
+                return;
             }
 
-            pos = std::min (pos, (double) length);
+            direction = 1;
+            pos += steps;
+            if (pos >= b)
+                pos = a + std::fmod (pos - a, b - a);
         }
     };
 
@@ -118,8 +131,8 @@ namespace mseg
         return knob <= 0.0f ? 4.0f * (1.0f + knob) : 4.0f + 6.0f * knob;
     }
 
-    // Duracion de un paso en negras (con SYNC se ajusta a la figura mas cercana)
-    inline double stepBeats (float knob, int timing, bool sync) noexcept
+    // Duracion del CICLO completo en negras, igual que en los LFO (1/1 = 4 negras)
+    inline double cycleBeats (float knob, int timing, bool sync) noexcept
     {
         float p = rateIndex (knob);
         if (sync)

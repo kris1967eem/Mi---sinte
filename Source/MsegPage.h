@@ -1,5 +1,6 @@
 #pragma once
 
+#include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <functional>
 #include <vector>
@@ -121,7 +122,7 @@ class MsegGraph final : public juce::Component, private juce::Timer
 public:
     std::function<void()> onTimeChanged;
     juce::String timeText;
-    bool snap = true;
+    bool snap = true, bars = false;
 
     MsegGraph (juce::AudioProcessorValueTreeState& state, MsegEngine& engineToUse) : apvts (state), engine (engineToUse)
     {
@@ -191,6 +192,38 @@ public:
         edit ([this, which] (mseg::Shape& s) { MsegUI::splice (s, from(), to(), MsegUI::factoryShape (which)); });
     }
 
+    // Carga un WAV de un ciclo como curva. loopZone: solo entre los marcadores
+    bool importWave (const juce::File& file, bool loopZone)
+    {
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+        if (reader == nullptr || reader->lengthInSamples < 2)
+            return false;
+
+        const int samples = (int) juce::jmin ((juce::int64) (1 << 20), reader->lengthInSamples);
+        juce::AudioBuffer<float> audio (1, samples);
+        reader->read (&audio, 0, samples, 0, true, false);
+        const float peak = juce::jmax (1.0e-6f, audio.getMagnitude (0, 0, samples));
+
+        constexpr int points = 128;
+        MsegUI::Nodes part;
+        for (int i = 0; i < points; ++i)
+        {
+            const float at = (float) i / (float) (points - 1);
+            const float sample = audio.getSample (0, juce::roundToInt (at * (float) (samples - 1)));
+            part.push_back ({ at, juce::jlimit (0.0f, 1.0f, 0.5f + 0.5f * sample / peak), 0.0f });
+        }
+
+        edit ([this, loopZone, &part] (mseg::Shape& s)
+        {
+            const float a = loopZone ? juce::jmin (s.loopStart, length()) : from();
+            const float b = loopZone ? juce::jmin (s.loopEnd, length()) : to();
+            MsegUI::splice (s, a, b, part);
+        });
+        return true;
+    }
+
     void undo()
     {
         auto& stack = history[(size_t) index];
@@ -221,7 +254,7 @@ public:
         g.fillAll (juce::Colour (0xff0d0e12));
 
         const auto mode = currentMode();
-        if (mode == mseg::Mode::SustainLoop || mode == mseg::Mode::Loop)
+        if (mode == mseg::Mode::Loop || isSustainMode (mode))
         {
             const float a = mode == mseg::Mode::Loop ? 0.0f : juce::jmin (shape.loopStart, len);
             const float b = mode == mseg::Mode::Loop ? len : juce::jmin (shape.loopEnd, len);
@@ -230,7 +263,11 @@ public:
 
             g.setColour (col.withAlpha (0.8f));
             g.fillRect (toX (a), 2.0f, toX (b) - toX (a), top() - 6.0f);
-            if (mode == mseg::Mode::SustainLoop)
+            g.setColour (juce::Colours::black);
+            g.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)));
+            g.drawText (shape.pingPong ? "PING-PONG  < >" : "FORWARD  >>",
+                        juce::Rectangle<float> (toX (a), 1.0f, toX (b) - toX (a), top() - 5.0f), juce::Justification::centred);
+            if (isSustainMode (mode))
             {
                 g.setColour (juce::Colours::white);
                 g.fillRect (toX (a) - 2.0f, 0.0f, 4.0f, top() - 2.0f);
@@ -318,7 +355,7 @@ public:
 
         if (e.position.y < top())
         {
-            if (currentMode() == mseg::Mode::SustainLoop)
+            if (isSustainMode (currentMode()))
                 drag = std::abs (e.position.x - toX (shape.loopStart)) < std::abs (e.position.x - toX (shape.loopEnd))
                            ? Drag::loopStart : Drag::loopEnd;
             return;
@@ -326,6 +363,15 @@ public:
 
         if (e.mods.isRightButtonDown())
             return;
+
+        if (bars)
+        {
+            pushUndo();
+            drag = Drag::bar;
+            lastBar = barAt (e);
+            paintBars (lastBar, lastBar, toValue (e.position.y));
+            return;
+        }
 
         selected = nodeAt (shape, e.position);
         if (selected >= 0)
@@ -352,6 +398,14 @@ public:
         if (drag == Drag::none)
             return;
 
+        if (drag == Drag::bar)
+        {
+            const int bar = barAt (e);
+            paintBars (juce::jmin (lastBar, bar), juce::jmax (lastBar, bar), toValue (e.position.y));
+            lastBar = bar;
+            return;
+        }
+
         if (drag == Drag::select)
         {
             const float x = snapX (toSteps (e.position.x));
@@ -376,7 +430,10 @@ public:
             {
                 const float low = s.nodes[(size_t) selected - 1].x;
                 const float high = selected + 1 < s.count ? s.nodes[(size_t) selected + 1].x : length();
-                n.x = juce::jlimit (low, juce::jmax (low, high), snapX (toSteps (e.position.x)));
+                // el nodo final se queda al final: su altura es el valor que se mantiene
+                const bool endNode = selected == s.count - 1 && n.x >= length() - 0.001f;
+                if (! endNode)
+                    n.x = juce::jlimit (low, juce::jmax (low, high), snapX (toSteps (e.position.x)));
             }
             n.y = toValue (e.position.y);
             showNode (n);
@@ -388,7 +445,7 @@ public:
             // arrastrar hacia arriba abomba el tramo hacia arriba
             const float delta = (float) e.getDistanceFromDragStartY() / 120.0f;
             n.curve = juce::jlimit (-1.0f, 1.0f, startCurve + (rising ? delta : -delta));
-            setTime ("CURVA " + juce::String (juce::roundToInt (n.curve * 100.0f)) + " %");
+            setTime ("CURVE " + juce::String (juce::roundToInt (n.curve * 100.0f)) + " %");
         }
         else if (drag == Drag::loopStart)
             s.loopStart = juce::jlimit (0.0f, juce::jmax (0.0f, s.loopEnd - 0.25f), snapX (toSteps (e.position.x)));
@@ -404,10 +461,25 @@ public:
     // Doble clic izquierdo crea un nodo; doble clic derecho lo borra
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
+        auto s = engine.getShape (index);
+
         if (e.position.y < top())
+        {
+            // doble clic en la zona de loop: forward <-> ping-pong
+            if (currentMode() == mseg::Mode::Loop || isSustainMode (currentMode()))
+            {
+                pushUndo();
+                s.pingPong = ! s.pingPong;
+                engine.setShape (index, s);
+                repaint();
+            }
+            drag = Drag::none;
+            return;
+        }
+
+        if (bars)
             return;
 
-        auto s = engine.getShape (index);
         const int hit = nodeAt (s, e.position);
 
         if (e.mods.isRightButtonDown())
@@ -442,7 +514,26 @@ public:
     }
 
 private:
-    enum class Drag { none, node, curve, select, loopStart, loopEnd };
+    enum class Drag { none, node, curve, select, loopStart, loopEnd, bar };
+
+    static bool isSustainMode (mseg::Mode m) { return m == mseg::Mode::SustainLoop || m == mseg::Mode::SustainLoopRelease; }
+
+    int barAt (const juce::MouseEvent& e) const
+    {
+        return juce::jlimit (0, (int) length() - 1, (int) toSteps (e.position.x));
+    }
+
+    // Modo barras: cada paso es un bloque plano
+    void paintBars (int first, int last, float value)
+    {
+        auto s = engine.getShape (index);
+        for (int step = first; step <= last; ++step)
+            MsegUI::splice (s, (float) step, (float) step + 1.0f, { { 0.0f, value, 0.0f }, { 1.0f, value, 0.0f } });
+        engine.setShape (index, s);
+        setTime ("STEP " + juce::String (last + 1) + "  |  "
+                 + juce::String (juce::roundToInt ((bipolar() ? value * 2.0f - 1.0f : value) * 100.0f)) + " %");
+        repaint();
+    }
 
     static MsegUI::Nodes& clipboard()
     {
@@ -463,7 +554,7 @@ private:
     float param (const char* suffix) const { return apvts.getRawParameterValue (MsegParams::id (index, suffix))->load(); }
     float length() const { return juce::jmax (1.0f, param ("_length")); }
     bool bipolar() const { return param ("_bipolar") > 0.5f; }
-    mseg::Mode currentMode() const { return (mseg::Mode) juce::jlimit (0, 3, (int) param ("_mode")); }
+    mseg::Mode currentMode() const { return (mseg::Mode) juce::jlimit (0, 4, (int) param ("_mode")); }
 
     float from() const { return selB - selA > 0.01f ? juce::jmin (selA, length()) : 0.0f; }
     float to() const { return selB - selA > 0.01f ? juce::jmin (selB, length()) : length(); }
@@ -509,11 +600,11 @@ private:
     void showNode (const mseg::Node& n)
     {
         const bool sync = param ("_sync") > 0.5f;
-        const double beats = mseg::stepBeats (param ("_rate"), (int) param ("_timing"), sync);
-        const double seconds = n.x * beats * 60.0 / (sync ? (double) engine.getBpm() : 120.0);
+        const double beats = mseg::cycleBeats (param ("_rate"), (int) param ("_timing"), sync);
+        const double seconds = (double) (n.x / length()) * beats * 60.0 / (sync ? (double) engine.getBpm() : 120.0);
         const float percent = (bipolar() ? n.y * 2.0f - 1.0f : n.y) * 100.0f;
 
-        setTime ("TIME  paso " + juce::String (n.x, 2) + "  |  "
+        setTime ("TIME  step " + juce::String (n.x, 2) + "  |  "
                  + (seconds < 1.0 ? juce::String (juce::roundToInt (seconds * 1000.0)) + " ms" : juce::String (seconds, 2) + " s")
                  + "  |  " + juce::String (juce::roundToInt (percent)) + " %");
     }
@@ -537,6 +628,7 @@ private:
     int index = 0, selected = -1, segment = -1;
     float selA = 0.0f, selB = 0.0f, anchor = 0.0f, startCurve = 0.0f;
     bool undoPushed = false;
+    int lastBar = 0;
     Drag drag = Drag::none;
 };
 
@@ -549,8 +641,11 @@ struct MsegTargetList
 
         for (auto* base : apvts.processor.getParameters())
         {
-            auto* p = dynamic_cast<juce::AudioParameterFloat*> (base);
-            if (p == nullptr)
+            auto* p = dynamic_cast<juce::RangedAudioParameter*> (base);
+            const bool isFloat = dynamic_cast<juce::AudioParameterFloat*> (base) != nullptr;
+            const bool isTuning = p != nullptr && dynamic_cast<juce::AudioParameterInt*> (base) != nullptr
+                                  && (p->paramID.endsWith ("oct") || p->paramID.endsWith ("semi") || p->paramID.endsWith ("coarse"));
+            if (p == nullptr || ! (isFloat || isTuning))
                 continue;
 
             const auto id = p->paramID;
@@ -564,9 +659,9 @@ struct MsegTargetList
             for (int l = 0; l < diffrakt::kNumLayers; ++l)
                 for (int o = 0; o < diffrakt::kNumOscKinds; ++o)
                     if (id.startsWith (diffrakt::unitPrefix (l, o)))
-                        group = "Capa " + juce::String (l + 1) + " - " + oscNames[juce::jmin (o, 6)];
+                        group = "Layer " + juce::String (l + 1) + " - " + oscNames[juce::jmin (o, 6)];
             if (id.startsWith ("noise_"))
-                group = "Ruido";
+                group = "Noise";
             if (id.startsWith ("smp_"))
                 group = "Sampler";
             if (id.startsWith ("lfo"))
@@ -591,7 +686,7 @@ struct MsegTargetList
                     sub.addItem (i + 1, names[i]);
             box.getRootMenu()->addSubMenu (group, sub);
         }
-        box.getRootMenu()->addItem (kNone, "(ninguno)");
+        box.getRootMenu()->addItem (kNone, "(none)");
     }
 
     static constexpr int kNone = 100000;
@@ -610,7 +705,7 @@ public:
         {
             auto& box = extraBox[k];
             list.fill (box);
-            box.setTextWhenNothingSelected ("+ destino " + juce::String (k + 2));
+            box.setTextWhenNothingSelected ("+ DEST " + juce::String (k + 2));
             const int current = list.ids.indexOf (engine.getTarget (m, k));
             if (current >= 0)
                 box.setSelectedId (current + 1, juce::dontSendNotification);
@@ -651,21 +746,26 @@ public:
         setupBox (apvts, mode, modeA, MsegParams::id (m, "_mode"));
         setupBox (apvts, timing, timingA, MsegParams::id (m, "_timing"));
         setupBox (apvts, dest, destA, MsegParams::id (m, "_dest"));
-        destLabel.setText ("DEST", juce::dontSendNotification);
+        destLabel.setText ("DEST 1", juce::dontSendNotification);
         addAndMakeVisible (destLabel);
 
         length.setup (*this, apvts, "LENGTH", MsegParams::id (m, "_length").toRawUTF8(), accent, FxUI::Display::Integer);
         rate.setup   (*this, apvts, "RATE",   MsegParams::id (m, "_rate").toRawUTF8(),   accent, FxUI::Display::Bipolar);
         vel.setup    (*this, apvts, "VEL",    MsegParams::id (m, "_vel").toRawUTF8(),    accent, FxUI::Display::Unipolar);
         ktrk.setup   (*this, apvts, "KTRK",   MsegParams::id (m, "_ktrk").toRawUTF8(),   accent, FxUI::Display::Unipolar);
-        amt.setup    (*this, apvts, "AMT",    MsegParams::id (m, "_amt").toRawUTF8(),    accent, FxUI::Display::Bipolar);
+        amtBar.setSliderStyle (juce::Slider::LinearBar);
+        amtBar.setColour (juce::Slider::trackColourId, accent.withAlpha (0.55f));
+        addAndMakeVisible (amtBar);
+        amtA = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, MsegParams::id (m, "_amt"), amtBar);
+        amtBar.textFromValueFunction = [] (double v) { return "AMOUNT " + juce::String (juce::roundToInt (v * 100.0)) + " %"; };
+        amtBar.updateText();
 
         // RATE muestra la figura (con SYNC) o la duracion de un paso (libre)
         rate.slider.textFromValueFunction = [this] (double v)
         {
             if (sync.getToggleState())
                 return MsegParams::getRateNames()[juce::roundToInt (mseg::rateIndex ((float) v))];
-            const double ms = mseg::stepBeats ((float) v, 0, false) * 500.0;
+            const double ms = mseg::cycleBeats ((float) v, 0, false) * 500.0;
             return ms < 1000.0 ? juce::String (juce::roundToInt (ms)) + " ms" : juce::String (ms / 1000.0, 2) + " s";
         };
         rate.slider.valueFromTextFunction = [this] (const juce::String&) { return rate.slider.getValue(); };
@@ -689,14 +789,14 @@ public:
         mode.setBounds     (S (192), S (42), S (140), S (26));
         sync.setBounds     (S (338), S (42), S (60), S (26));
         timing.setBounds   (S (404), S (42), S (100), S (26));
-        destLabel.setBounds (S (640), S (42), S (40), S (26));
-        dest.setBounds     (S (682), S (42), S (140), S (26));
+        destLabel.setBounds (S (510), S (42), S (48), S (26));
+        dest.setBounds     (S (560), S (42), S (140), S (26));
+        amtBar.setBounds   (S (708), S (42), S (170), S (26));
 
         length.place (20,  386, 90, 66, s);
         rate.place   (125, 386, 90, 66, s);
         vel.place    (230, 386, 90, 66, s);
         ktrk.place   (335, 386, 90, 66, s);
-        amt.place    (440, 386, 90, 66, s);
 
         for (int k = 0; k < MsegEngine::kExtra; ++k)
         {
@@ -730,7 +830,9 @@ private:
     juce::TextButton poly, polarity, sync;
     juce::ComboBox mode, timing, dest;
     juce::Label destLabel;
-    FxUI::Knob length, rate, vel, ktrk, amt;
+    FxUI::Knob length, rate, vel, ktrk;
+    juce::Slider amtBar;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> amtA;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> polyA, polarityA, syncA;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> modeA, timingA, destA;
 };
@@ -768,6 +870,8 @@ public:
         button (clearBtn, "CLEAR", [this] { graph.clear(); });
         button (undoBtn, "UNDO", [this] { graph.undo(); });
         button (snapBtn, "SNAP", [this] { graph.snap = snapBtn.getToggleState(); });
+        button (barsBtn, "BARS", [this] { graph.bars = barsBtn.getToggleState(); });
+        barsBtn.setClickingTogglesState (true);
         snapBtn.setClickingTogglesState (true);
         snapBtn.setToggleState (true, juce::dontSendNotification);
 
@@ -791,11 +895,11 @@ public:
         presetBtn.setBounds (S (890), S (42), S (90), S (26));
         graph.setBounds (S (20), S (76), S (960), S (274));
 
-        juce::TextButton* tools[] = { &copyBtn, &pasteBtn, &invertBtn, &reverseBtn, &clearBtn, &undoBtn, &snapBtn };
-        for (int i = 0; i < 7; ++i)
+        juce::TextButton* tools[] = { &copyBtn, &pasteBtn, &invertBtn, &reverseBtn, &clearBtn, &undoBtn, &snapBtn, &barsBtn };
+        for (int i = 0; i < 8; ++i)
             tools[i]->setBounds (S (20 + i * 76), S (356), S (70), S (24));
         timeLabel.setFont (juce::Font (juce::FontOptions (13.0f * s, juce::Font::bold)));
-        timeLabel.setBounds (S (560), S (356), S (420), S (24));
+        timeLabel.setBounds (S (630), S (356), S (350), S (24));
     }
 
 private:
@@ -813,6 +917,11 @@ private:
         {
             controls[i]->setVisible (i == m);
             tabs[i].setToggleState (i == m, juce::dontSendNotification);
+        }
+        for (auto* b : { &snapBtn, &barsBtn })
+        {
+            b->setColour (juce::TextButton::buttonOnColourId, MsegUI::colour (m));
+            b->setColour (juce::TextButton::textColourOnId, juce::Colours::black);
         }
         graph.setIndex (m);
     }
@@ -839,17 +948,21 @@ private:
         menu.addSeparator();
         juce::PopupMenu shapes;
         shapes.addItem (10, "ADSR");
-        shapes.addItem (11, "Rampa");
-        shapes.addItem (12, "Triangulo");
+        shapes.addItem (11, "Ramp");
+        shapes.addItem (12, "Triangle");
         shapes.addItem (13, "Trance gate");
-        menu.addSubMenu ("Formas", shapes);
+        menu.addSubMenu ("Shapes", shapes);
+        menu.addItem (3, "Import WAV (whole curve / selection)...");
+        menu.addItem (4, "Import WAV (loop zone)...");
 
         juce::Component::SafePointer<MsegPage> safe (this);
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (presetBtn), [safe, files] (int result)
         {
             if (safe == nullptr || result == 0)
                 return;
-            if (result == 1 || result == 2)
+            if (result == 3 || result == 4)
+                safe->chooseWave (result == 4);
+            else if (result == 1 || result == 2)
                 safe->chooseFile (result == 1);
             else if (result >= 100 && result - 100 < files.size())
                 safe->loadPreset (files[result - 100]);
@@ -860,7 +973,7 @@ private:
 
     void chooseFile (bool saving)
     {
-        chooser = std::make_unique<juce::FileChooser> (saving ? "Guardar MSEG" : "Cargar MSEG", folder(), "*.mseg");
+        chooser = std::make_unique<juce::FileChooser> (saving ? "Save MSEG" : "Load MSEG", folder(), "*.mseg");
         const int flags = juce::FileBrowserComponent::canSelectFiles
                         | (saving ? juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting
                                   : juce::FileBrowserComponent::openMode);
@@ -874,6 +987,18 @@ private:
                 savePreset (file.withFileExtension ("mseg"));
             else
                 loadPreset (file);
+        });
+    }
+
+    void chooseWave (bool loopZone)
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Import single-cycle WAV", folder(), "*.wav");
+        chooser->launchAsync (juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::openMode,
+                              [this, loopZone] (const juce::FileChooser& fc)
+        {
+            const auto file = fc.getResult();
+            if (file != juce::File())
+                graph.importWave (file, loopZone);
         });
     }
 
@@ -917,7 +1042,7 @@ private:
     MsegEngine& engine;
     MsegGraph graph;
     MsegTargetList targets;
-    juce::TextButton tabs[mseg::kNumMsegs], presetBtn, copyBtn, pasteBtn, invertBtn, reverseBtn, clearBtn, undoBtn, snapBtn;
+    juce::TextButton tabs[mseg::kNumMsegs], presetBtn, copyBtn, pasteBtn, invertBtn, reverseBtn, clearBtn, undoBtn, snapBtn, barsBtn;
     std::unique_ptr<MsegControls> controls[mseg::kNumMsegs];
     juce::Label timeLabel;
     std::unique_ptr<juce::FileChooser> chooser;

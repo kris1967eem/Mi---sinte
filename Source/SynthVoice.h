@@ -731,6 +731,8 @@ public:
         {
             const int chunk = juce::jmin (kLfoControlRate, numSamples - blockOff);
             updateLfos (sr, startSample + blockOff, chunk);
+            // destinos MSEG de esta voz: activos solo mientras se calcula este trozo
+            const MsegEngine::VoiceModulation msegVoiceMod (params.msegEngine, msegOut);
 
             for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
             {
@@ -1048,6 +1050,8 @@ private:
                 {
                     v = engine.getMonoValue (n, samplePos);
                 }
+
+                msegOut[n] = v;
 
                 if (c.dest != 0)
                     apply (c.dest, (double) v, (double) c.amt);
@@ -1712,6 +1716,7 @@ private:
     mseg::Player msegPlayers[mseg::kNumMsegs];
     float msegVelocity = 1.0f;
     int msegNote = 60;
+    float msegOut[mseg::kNumMsegs] {};
     double bpm = 120.0;
 
     double targetNote = 60.0;
