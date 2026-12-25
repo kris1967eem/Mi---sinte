@@ -21,9 +21,10 @@ enum class ReverbAlgo : int
     Cathedral,
     Gate,
     Shimmer,
-    Clouds
+    Clouds,
+    Reverse
 };
-inline constexpr int kNumReverbAlgos = 10;
+inline constexpr int kNumReverbAlgos = 11;
 
 namespace ReverbParams
 {
@@ -65,7 +66,7 @@ namespace ReverbParams
 
     inline juce::StringArray getAlgoNames()
     {
-        return { "Room", "Hall", "Chamber", "Plate", "Spring", "Ambience", "Cathedral", "Gate", "Shimmer", "Clouds" };
+        return { "Room", "Hall", "Chamber", "Plate", "Spring", "Ambience", "Cathedral", "Gate", "Shimmer", "Clouds", "Reverse" };
     }
 
     inline juce::StringArray getGrainFilterNames()
@@ -91,6 +92,7 @@ namespace ReverbParams
             case ReverbAlgo::Gate:      return { 0.3f, 4.0f };
             case ReverbAlgo::Shimmer:   return { 0.5f, 120.0f };
             case ReverbAlgo::Clouds:    return { 1.0f, 300.0f };
+            case ReverbAlgo::Reverse:   return { 0.2f, 3.0f };
         }
         return { 0.2f, 10.0f };
     }

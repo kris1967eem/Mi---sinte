@@ -12,6 +12,7 @@
 #include "ReverbDsp.h"
 #include "ReverbParameters.h"
 #include "SpringReverb.h"
+#include "ReverseReverb.h"
 
 // ============================================================================
 //  ReverbEngine
@@ -64,6 +65,7 @@ public:
         engines[kFdnB]   = std::make_unique<FdnReverb>();
         engines[kPlate]  = std::make_unique<PlateReverb>();
         engines[kSpring] = std::make_unique<SpringReverb>();
+        engines[kReverse] = std::make_unique<ReverseReverb>();
     }
 
     // Reserva toda la memoria. Llamar desde prepareToPlay().
@@ -149,7 +151,7 @@ public:
     }
 
 private:
-    static constexpr int kFdnA = 0, kFdnB = 1, kPlate = 2, kSpring = 3;
+    static constexpr int kFdnA = 0, kFdnB = 1, kPlate = 2, kSpring = 3, kReverse = 4;
     static constexpr float kSilence = 3.0e-5f;   // -90 dBFS
 
     static float dbToGain (float db) noexcept { return std::pow (10.0f, db * 0.05f); }
@@ -164,6 +166,7 @@ private:
     {
         if (a == ReverbAlgo::Plate)  return kPlate;
         if (a == ReverbAlgo::Spring) return kSpring;
+        if (a == ReverbAlgo::Reverse) return kReverse;
         return currentSlot == kFdnA ? kFdnB : kFdnA;
     }
 
@@ -444,7 +447,7 @@ private:
     std::atomic<float> *pGrainStretch = nullptr, *pGrainScatter = nullptr, *pGrainTail = nullptr, *pGrainFreeze = nullptr;
     std::atomic<float> *pGFiltType = nullptr, *pGFiltCutoff = nullptr, *pGFiltReso = nullptr, *pGFiltSat = nullptr;
 
-    std::array<std::unique_ptr<IReverbAlgorithm>, 4> engines;
+    std::array<std::unique_ptr<IReverbAlgorithm>, 5> engines;
     ReverbDsp::Delay preDelay[2];
     std::vector<float> dryL, dryR, preL, preR, wetCurL, wetCurR, wetPrevL, wetPrevR;
 

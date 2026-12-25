@@ -16,6 +16,7 @@ public:
     void process (juce::AudioBuffer<float>& buffer, double bpm) noexcept override { engine.process (buffer, bpm); }
 
     DelayEngine& getEngine() noexcept { return engine; }
+    void setLastNotePtr (const std::atomic<float>* notePtr) noexcept { engine.setLastNotePtr (notePtr); }
 
 private:
     DelayEngine engine;

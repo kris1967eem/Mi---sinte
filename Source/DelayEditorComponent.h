@@ -15,7 +15,7 @@ namespace DelayUI
     inline const juce::Colour kGreen  { 0xff8be04e };
     inline const juce::Colour kPink   { 0xffe0679f };
 
-    enum class Fmt { Ms, SignedMs, Hz, Percent, BipolarPercent, Semitones, PerSecond };
+    enum class Fmt { Ms, SignedMs, Hz, Percent, BipolarPercent, Semitones, PerSecond, Note };
 
     inline juce::String formatValue (Fmt f, double v)
     {
@@ -33,6 +33,11 @@ namespace DelayUI
             {
                 const int pct = juce::roundToInt ((v * 2.0 - 1.0) * 100.0);
                 return juce::String (pct > 0 ? "+" : "") + juce::String (pct == 0 ? 0 : pct);
+            }
+            case Fmt::Note:
+            {
+                const int note = juce::roundToInt (v);
+                return note < 24 ? juce::String ("KEY") : juce::MidiMessage::getMidiNoteName (note, true, true, 3);
             }
             case Fmt::Semitones:
             {
@@ -286,6 +291,31 @@ namespace DelayUI
         DelayKnob smooth, mix, pitch;
     };
 
+    // ---- 7. Tonal: nota (o KEY), resonancia, brillo y cantidad ----
+    class TonalDelayPanel final : public DelayPanel
+    {
+    public:
+        explicit TonalDelayPanel (juce::AudioProcessorValueTreeState& apvts)
+        {
+            note  .setup (*this, apvts, "NOTE",       DelayParams::kTonalNote,   kAmber, Fmt::Note);
+            reso  .setup (*this, apvts, "RESONANCE",  DelayParams::kTonalReso,   kAmber, Fmt::Percent);
+            bright.setup (*this, apvts, "BRIGHTNESS", DelayParams::kTonalBright, kAmber, Fmt::Percent);
+            amount.setup (*this, apvts, "AMOUNT",     DelayParams::kTonalAmount, kAmber, Fmt::Percent);
+        }
+
+        void resized() override
+        {
+            const float s = scale();
+            note  .place (10,  0, kKnobW, kDialH, s);
+            reso  .place (95,  0, 100, kDialH, s);
+            bright.place (200, 0, 100, kDialH, s);
+            amount.place (305, 0, kKnobW, kDialH, s);
+        }
+
+    private:
+        DelayKnob note, reso, bright, amount;
+    };
+
     // ---- 6. Granular ----
     class GranularDelayPanel final : public DelayPanel
     {
@@ -320,7 +350,7 @@ public:
 
     explicit DelayEditorComponent (juce::AudioProcessorValueTreeState& apvts)
         : simplePanel (apvts), pingPongPanel (apvts), tapePanel (apvts),
-          filterPanel (apvts), reversePanel (apvts), granularPanel (apvts)
+          filterPanel (apvts), reversePanel (apvts), granularPanel (apvts), tonalPanel (apvts)
     {
         using namespace DelayUI;
 
@@ -363,7 +393,7 @@ public:
         feedback.setup (*this, apvts, "FEEDBACK", DelayParams::kFeedback, kAmber, Fmt::Percent);
         mix     .setup (*this, apvts, "MIX",      DelayParams::kMix,      kGreen, Fmt::Percent);
 
-        panels = { &simplePanel, &pingPongPanel, &tapePanel, &filterPanel, &reversePanel, &granularPanel };
+        panels = { &simplePanel, &pingPongPanel, &tapePanel, &filterPanel, &reversePanel, &granularPanel, &tonalPanel };
         for (auto* p : panels)
             addChildComponent (*p);
     }
@@ -481,7 +511,8 @@ private:
     DelayUI::FilterDelayPanel   filterPanel;
     DelayUI::ReverseDelayPanel  reversePanel;
     DelayUI::GranularDelayPanel granularPanel;
-    std::array<juce::Component*, 6> panels {};
+    DelayUI::TonalDelayPanel    tonalPanel;
+    std::array<juce::Component*, 7> panels {};
 
     std::atomic<float>* rawMode = nullptr;
     std::atomic<float>* rawLink = nullptr;

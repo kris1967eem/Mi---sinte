@@ -54,6 +54,8 @@ public:
 
     void setLastNotePtr (const std::atomic<float>* notePtr) noexcept
     {
+        if (auto* delay = dynamic_cast<DelayModule*> (modules[(size_t) EffectId::Delay].get()))
+            delay->setLastNotePtr (notePtr);
         if (auto* rm = dynamic_cast<RingModModule*> (modules[(size_t) EffectId::RingMod].get()))
             rm->setLastNotePtr (notePtr);
     }

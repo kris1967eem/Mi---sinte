@@ -43,6 +43,7 @@ namespace ReverbUI
             case ReverbAlgo::Cathedral: return "Huge space: widely spaced reflections and a very long, dark tail.";
             case ReverbAlgo::Gate:      return "Dense room tail cut by a gate (Threshold, Hold, Release).";
             case ReverbAlgo::Shimmer:   return "Pitch shifter inside the reverb feedback loop, with a resonant filter.";
+            case ReverbAlgo::Reverse:   return "Reverse swell that rises and cuts off. DECAY sets its length (0.2 to 3 s).";
             case ReverbAlgo::Clouds:    return "Granular reverb: a cloud of grains from a live buffer, filtered, feeding a huge tail.";
         }
         return "";

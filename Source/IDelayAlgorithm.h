@@ -42,6 +42,11 @@ struct DelayAlgorithmParams
     float grainDensity         = 20.0f;
     float grainPitchSemitones  = 0.0f;
     float grainSpray           = 0.2f;
+
+    float tonalNote   = 23.0f;
+    float tonalReso   = 0.8f;
+    float tonalBright = 0.6f;
+    float tonalAmount = 0.8f;
 };
 
 class IDelayAlgorithm

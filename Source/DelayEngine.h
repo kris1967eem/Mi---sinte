@@ -15,6 +15,7 @@
 #include "FilterDelay.h"
 #include "ReverseDelay.h"
 #include "GranularDelay.h"
+#include "TonalDelay.h"
 
 class DelayEngine
 {
@@ -49,9 +50,16 @@ public:
         algorithms[(size_t) DelayMode::Filter]   = std::make_unique<FilterDelay>();
         algorithms[(size_t) DelayMode::Reverse]  = std::make_unique<ReverseDelay>();
         algorithms[(size_t) DelayMode::Granular] = std::make_unique<GranularDelay>();
+        algorithms[(size_t) DelayMode::Tonal]    = std::make_unique<TonalDelay>();
     }
 
     DelayModOffsets modOffsets;
+
+    void setLastNotePtr (const std::atomic<float>* notePtr) noexcept
+    {
+        if (auto* tonal = dynamic_cast<TonalDelay*> (algorithms[(size_t) DelayMode::Tonal].get()))
+            tonal->setLastNotePtr (notePtr);
+    }
 
     void prepare (double newSampleRate, int maxBlockSize)
     {
@@ -168,6 +176,11 @@ private:
         p.grainDensity         = value (DelayModTarget::GranularDensity);
         p.grainPitchSemitones  = value (DelayModTarget::GranularPitchShift);
         p.grainSpray           = value (DelayModTarget::GranularSpray);
+
+        p.tonalNote            = value (DelayModTarget::TonalNote);
+        p.tonalReso            = value (DelayModTarget::TonalResonance);
+        p.tonalBright          = value (DelayModTarget::TonalBright);
+        p.tonalAmount          = value (DelayModTarget::TonalAmount);
 
         return p;
     }

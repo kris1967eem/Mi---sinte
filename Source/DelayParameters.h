@@ -14,9 +14,10 @@ enum class DelayMode : int
     Tape,
     Filter,
     Reverse,
-    Granular
+    Granular,
+    Tonal
 };
-inline constexpr int kNumDelayModes = 6;
+inline constexpr int kNumDelayModes = 7;
 
 enum class DelayFilterMode : int
 {
@@ -58,6 +59,11 @@ enum class DelayModTarget : int
     GranularDensity,
     GranularPitchShift,
     GranularSpray,
+    // Tonal
+    TonalNote,
+    TonalResonance,
+    TonalBright,
+    TonalAmount,
 
     Count
 };
@@ -105,6 +111,11 @@ namespace DelayParams
     inline constexpr const char* kGranDensity = "delay_gran_density";
     inline constexpr const char* kGranPitch   = "delay_gran_pitch";
     inline constexpr const char* kGranSpray   = "delay_gran_spray";
+
+    inline constexpr const char* kTonalNote   = "delay_tonal_note";   // 23 = seguir la tecla
+    inline constexpr const char* kTonalReso   = "delay_tonal_reso";
+    inline constexpr const char* kTonalBright = "delay_tonal_bright";
+    inline constexpr const char* kTonalAmount = "delay_tonal_amount";
 
     struct FloatParamInfo
     {
@@ -154,7 +165,13 @@ namespace DelayParams
         { kGranSize,    "Grain Size",     10.0f, 500.0f, 100.0f,  80.0f, " ms" },
         { kGranDensity, "Grain Density",   1.0f,  80.0f,  20.0f,  15.0f, " /s" },
         { kGranPitch,   "Grain Pitch",   -12.0f,  12.0f,   0.0f,   0.0f, " st" },
-        { kGranSpray,   "Grain Spray",     0.0f,   1.0f,   0.2f,   0.0f, "" }
+        { kGranSpray,   "Grain Spray",     0.0f,   1.0f,   0.2f,   0.0f, "" },
+
+        // Tonal
+        { kTonalNote,   "Tonal Note",      23.0f, 96.0f, 23.0f, 0.0f, "" },
+        { kTonalReso,   "Tonal Resonance",  0.0f,  1.0f,  0.8f, 0.0f, "" },
+        { kTonalBright, "Tonal Brightness", 0.0f,  1.0f,  0.6f, 0.0f, "" },
+        { kTonalAmount, "Tonal Amount",     0.0f,  1.0f,  0.8f, 0.0f, "" }
     };
 
     static_assert (kDelayFloatParams[kNumDelayModTargets - 1].id != nullptr,
@@ -173,14 +190,14 @@ namespace DelayParams
     inline juce::NormalisableRange<float> makeRange (const FloatParamInfo& info)
     {
         // Reverse Pitch por pasos exactos de 1 semitono
-        const float step = (std::strcmp (info.id, kReversePitch) == 0) ? 1.0f : 0.0f;
+        const float step = (std::strcmp (info.id, kReversePitch) == 0 || std::strcmp (info.id, kTonalNote) == 0) ? 1.0f : 0.0f;
         juce::NormalisableRange<float> range (info.min, info.max, step);
         if (info.centre > info.min && info.centre < info.max)
             range.setSkewForCentre (info.centre);
         return range;
     }
 
-    inline juce::StringArray getModeNames()       { return { "Simple", "Ping-Pong", "Tape", "Filter", "Reverse", "Granular" }; }
+    inline juce::StringArray getModeNames()       { return { "Simple", "Ping-Pong", "Tape", "Filter", "Reverse", "Granular", "Tonal" }; }
     inline juce::StringArray getDivisionNames()   { return { "1/1", "1/2", "3/8", "1/4", "3/16", "1/8", "1/16", "1/32" }; }
     inline juce::StringArray getModifierNames()   { return { "Normal", "Dotted", "Triplet" }; }
     inline juce::StringArray getFilterModeNames() { return { "LP", "BP", "HP" }; }
