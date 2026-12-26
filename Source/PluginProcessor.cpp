@@ -3,6 +3,12 @@
 #include "ParamLayout.h"
 #include "SynthVoice.h"
 #include "Wavetable/WTLoader.h"
+#include "Wavetable/WTOscillator.h"
+
+// Si esto falla, los archivos nuevos no estan en Source/Wavetable/
+static_assert (wavetable::WavetableData::kMips == 10, "Falta el WTData.h nuevo en Source/Wavetable/");
+static_assert (wavetable::WavetableLoader::kRevision == 2, "Falta el WTLoader.h nuevo en Source/Wavetable/");
+static_assert (wavetable::WTOscillator::kRevision == 2, "Falta el WTOscillator.h nuevo en Source/Wavetable/");
 #include "ReverbModule.h"
 #include "DistortionModule.h"
 #include "EqModule.h"
