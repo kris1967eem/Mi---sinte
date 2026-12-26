@@ -563,7 +563,7 @@ public:
 
                 for (int u = 0; u < kMaxUnison; ++u)
                 {
-                    rt.phase[u] = (n > 1 && ! resetPhase) ? (double) random.nextFloat() : 0.0;
+                    rt.phase[u] = (! resetPhase && (n > 1 || osc == diffrakt::OscWT)) ? (double) random.nextFloat() : 0.0;
                     rt.masterPhase[u] = rt.phase[u];
                     rt.syncDelta[u] = 0.0;
                     rt.driftVal[u] = rt.driftTarget[u] = random.nextFloat() * 2.0f - 1.0f;

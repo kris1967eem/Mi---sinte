@@ -2086,7 +2086,7 @@ void MiSinteEditor::updateOscVisibility()
     if (isWt)
     {
         resetBtn.setOnColour (kCyan, juce::Colour (0xff0b181c));
-        resetBtn.setBounds (S (622), S (314), S (74), S (20));
+        resetBtn.setBounds (S (652), S (314), S (44), S (20));   // al lado de HQ
     }
     else if (isFm)
     {
@@ -3001,7 +3001,7 @@ void MiSinteEditor::resized()
     wtWarpModeBtn.setBounds (S (622), S (236), S (74), S (20));
     wtMorphBtn.setBounds    (S (622), S (262), S (74), S (20));
     wtOneShotBtn.setBounds  (S (622), S (288), S (74), S (20));
-    wtHqBtn.setBounds       (S (622), S (314), S (74), S (20));
+    wtHqBtn.setBounds       (S (622), S (314), S (28), S (20));
     // Columna derecha: FILTER
     filterDisplay.setBounds  (S (726), S (108), S (252), S (114));
     filterSlotABtn.setBounds (S (726), S (227), S (24),  S (20));

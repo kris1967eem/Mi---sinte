@@ -183,6 +183,15 @@ void WavetableLoader::normalize(WavetableData& wt)
     for (int f = 0; f < WavetableData::kFrames; ++f)
     {
         float* dst = wt.frameWrite(f, 0);
+
+        // quita la componente continua: resta pegada y margen
+        float mean = 0.0f;
+        for (int i = 0; i < N; ++i)
+            mean += dst[i];
+        mean /= static_cast<float>(N);
+        for (int i = 0; i < N; ++i)
+            dst[i] -= mean;
+
         float peak = 0.0f;
         for (int i = 0; i < N; ++i)
             peak = juce::jmax(peak, std::abs(dst[i]));
@@ -199,101 +208,52 @@ void WavetableLoader::normalize(WavetableData& wt)
 void WavetableLoader::generateSpectralTable(WavetableData& wt)
 {
     constexpr int N = WavetableData::kSamples;
-    constexpr int halfN = N / 2;
-    const int srcFrames = juce::jlimit(1, WavetableData::kFrames, wt.sourceNumFrames);
-
-    // 1) Analizar SOLO los keyframes reales (evita las cancelaciones de fase del relleno temporal)
-    std::vector<float> keyMags(static_cast<size_t>(srcFrames * halfN), 0.0f);
-    std::vector<float> keyRms(static_cast<size_t>(srcFrames), 0.0f);
     std::vector<float> fftBuffer(static_cast<size_t>(N * 2), 0.0f);
 
-    for (int m = 0; m < srcFrames; ++m)
+    for (int f = 0; f < WavetableData::kFrames; ++f)
     {
-        const int kf = (srcFrames == 1)
-            ? 0
-            : juce::jlimit(0, WavetableData::kFrames - 1,
-                           static_cast<int>(std::lround(static_cast<double>(m) * (WavetableData::kFrames - 1) / static_cast<double>(srcFrames - 1))));
-        const float* src = wt.frame(kf, 0);
-
-        double sumSq = 0.0;
-        for (int i = 0; i < N; ++i)
-            sumSq += static_cast<double>(src[i]) * static_cast<double>(src[i]);
-        keyRms[static_cast<size_t>(m)] = static_cast<float>(std::sqrt(sumSq / static_cast<double>(N)));
-
+        const float* src = wt.frame(f, 0);
         std::fill(fftBuffer.begin(), fftBuffer.end(), 0.0f);
         std::copy(src, src + N, fftBuffer.begin());
+
+        // FFT compleja completa (Re, Im intercalados)
         fft.performRealOnlyForwardTransform(fftBuffer.data(), false);
 
-        float* magDst = keyMags.data() + static_cast<size_t>(m * halfN);
-        magDst[0] = 0.0f;
-        for (int k = 1; k < halfN; ++k)
+        // Reconstruir con fase senoidal coherente para morphing espectral limpio
+        fftBuffer[0] = 0.0f;
+        fftBuffer[1] = 0.0f;
+        fftBuffer[static_cast<size_t>(N)] = 0.0f;
+        fftBuffer[static_cast<size_t>(N + 1)] = 0.0f;
+
+        for (int k = 1; k < N / 2; ++k)
         {
             const float re = fftBuffer[static_cast<size_t>(2 * k)];
             const float im = fftBuffer[static_cast<size_t>(2 * k + 1)];
-            magDst[k] = std::sqrt(re * re + im * im);
-        }
-    }
+            const float mag = std::sqrt(re * re + im * im);
 
-    // 2) Fase coherente fija con dispersion cuadratica suave: igual en todos los frames
-    //    (cero cancelacion de fase al interpolar y sin picos extremos de fase cero)
-    std::vector<float> cosP(static_cast<size_t>(halfN), 0.0f);
-    std::vector<float> sinP(static_cast<size_t>(halfN), -1.0f);
-    for (int k = 1; k < halfN; ++k)
-    {
-        const double phi = -1.5707963267948966 + 0.018 * static_cast<double>(k) * static_cast<double>(k - 1);
-        cosP[static_cast<size_t>(k)] = static_cast<float>(std::cos(phi));
-        sinP[static_cast<size_t>(k)] = static_cast<float>(std::sin(phi));
-    }
-
-    // 3) Reconstruir los 256 frames interpolando magnitudes directamente en frecuencia
-    for (int f = 0; f < WavetableData::kFrames; ++f)
-    {
-        const float pos = (srcFrames <= 1)
-            ? 0.0f
-            : (static_cast<float>(f) / static_cast<float>(WavetableData::kFrames - 1)) * static_cast<float>(srcFrames - 1);
-        const int m0 = juce::jlimit(0, srcFrames - 1, static_cast<int>(std::floor(pos)));
-        const int m1 = juce::jlimit(0, srcFrames - 1, m0 + 1);
-        const float frac = pos - static_cast<float>(m0);
-
-        const float* mag0 = keyMags.data() + static_cast<size_t>(m0 * halfN);
-        const float* mag1 = keyMags.data() + static_cast<size_t>(m1 * halfN);
-
-        std::fill(fftBuffer.begin(), fftBuffer.end(), 0.0f);
-        for (int k = 1; k < halfN; ++k)
-        {
-            const float mag = mag0[k] + (mag1[k] - mag0[k]) * frac;
-            const float re = mag * cosP[static_cast<size_t>(k)];
-            const float im = mag * sinP[static_cast<size_t>(k)];
-
-            fftBuffer[static_cast<size_t>(2 * k)]     = re;
-            fftBuffer[static_cast<size_t>(2 * k + 1)] = im;
+            fftBuffer[static_cast<size_t>(2 * k)] = 0.0f;
+            fftBuffer[static_cast<size_t>(2 * k + 1)] = -mag;
 
             const int conj = N - k;
-            fftBuffer[static_cast<size_t>(2 * conj)]     = re;
-            fftBuffer[static_cast<size_t>(2 * conj + 1)] = -im;
+            fftBuffer[static_cast<size_t>(2 * conj)] = 0.0f;
+            fftBuffer[static_cast<size_t>(2 * conj + 1)] = mag;
         }
 
         fft.performRealOnlyInverseTransform(fftBuffer.data());
 
-        // Igualar energia RMS al frame original (evita la caida de volumen frente al modo Time)
-        double outSq = 0.0;
-        float outPeak = 0.0f;
+        float* dst = wt.spectralFrameWrite(f, 0);
+        float peak = 0.0f;
         for (int i = 0; i < N; ++i)
         {
-            const float s = fftBuffer[static_cast<size_t>(i)];
-            outSq += static_cast<double>(s) * static_cast<double>(s);
-            outPeak = juce::jmax(outPeak, std::abs(s));
+            dst[i] = fftBuffer[static_cast<size_t>(i)];
+            peak = juce::jmax(peak, std::abs(dst[i]));
         }
-
-        const float outRms = static_cast<float>(std::sqrt(outSq / static_cast<double>(N)));
-        const float targetRms = keyRms[static_cast<size_t>(m0)] + (keyRms[static_cast<size_t>(m1)] - keyRms[static_cast<size_t>(m0)]) * frac;
-        float gain = (outRms > 1.0e-6f) ? (targetRms / outRms) : 0.0f;
-        if (outPeak * gain > 1.2f)
-            gain = 1.2f / outPeak;
-
-        float* dst = wt.spectralFrameWrite(f, 0);
-        for (int i = 0; i < N; ++i)
-            dst[i] = fftBuffer[static_cast<size_t>(i)] * gain;
+        if (peak > 1.0e-6f)
+        {
+            const float g = 1.0f / peak;
+            for (int i = 0; i < N; ++i)
+                dst[i] *= g;
+        }
     }
 }
 
