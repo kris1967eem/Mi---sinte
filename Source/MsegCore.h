@@ -22,7 +22,8 @@ namespace mseg
     {
         std::array<Node, kMaxNodes> nodes {};
         int count = 2;
-        float loopStart = 4.0f, loopEnd = 8.0f;   // pasos (SUSTAIN LOOP)
+        float loopStart = 0.25f, loopEnd = 0.5f;  // compases (SUSTAIN LOOP)
+        float span = 1.0f;                        // LENGTH con la que esta dibujada
         bool pingPong = false;                    // loop ida y vuelta
 
         static Shape makeDefault() noexcept
@@ -30,11 +31,26 @@ namespace mseg
             Shape s;
             // rampa que se queda en su valor final
             s.nodes[0] = { 0.0f, 0.0f, 0.0f };
-            s.nodes[1] = { 16.0f, 1.0f, 0.0f };
+            s.nodes[1] = { 1.0f, 1.0f, 0.0f };
             s.count = 2;
             return s;
         }
     };
+
+    // Al cambiar LENGTH el dibujo se estira para ocupar la nueva duracion
+    inline Shape scaled (Shape s, float length) noexcept
+    {
+        if (s.span <= 0.0f || std::fabs (s.span - length) < 0.001f)
+            return s;
+
+        const float k = length / s.span;
+        for (int i = 0; i < s.count; ++i)
+            s.nodes[(size_t) i].x *= k;
+        s.loopStart *= k;
+        s.loopEnd *= k;
+        s.span = length;
+        return s;
+    }
 
     inline float bend (float t, float curve) noexcept
     {

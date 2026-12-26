@@ -28,7 +28,7 @@ namespace MsegParams
             layout.add (std::make_unique<juce::AudioParameterBool>   (ParameterID { id (m, "_poly"), 1 },    n + "Poly", true));
             layout.add (std::make_unique<juce::AudioParameterBool>   (ParameterID { id (m, "_bipolar"), 1 }, n + "Bipolar", false));
             layout.add (std::make_unique<juce::AudioParameterChoice> (ParameterID { id (m, "_mode"), 1 },    n + "Mode", getModeNames(), 0));
-            layout.add (std::make_unique<juce::AudioParameterInt>    (ParameterID { id (m, "_length"), 1 },  n + "Length", 1, mseg::kMaxLength, 16));
+            layout.add (std::make_unique<juce::AudioParameterInt>    (ParameterID { id (m, "_length"), 1 },  n + "Length", 1, mseg::kMaxLength, 1));
             layout.add (std::make_unique<juce::AudioParameterFloat>  (ParameterID { id (m, "_rate"), 1 },    n + "Rate", bipolar, 0.0f));
             layout.add (std::make_unique<juce::AudioParameterChoice> (ParameterID { id (m, "_timing"), 1 },  n + "Timing", getTimingNames(), 0));
             layout.add (std::make_unique<juce::AudioParameterBool>   (ParameterID { id (m, "_sync"), 1 },    n + "Sync", true));
@@ -71,16 +71,16 @@ public:
     }
 
     // ---- Interfaz (hilo de mensajes) -----------------------------------------------------------
-    mseg::Shape getShape (int m) const { return ui[(size_t) m]; }
+    mseg::Shape getShape (int m) const { return mseg::scaled (ui[(size_t) m], currentLength (m)); }
 
     void setShape (int m, const mseg::Shape& s)
     {
         {
             const juce::SpinLock::ScopedLockType lock (shapeLock);
-            ui[(size_t) m] = s;
+            ui[(size_t) m] = mseg::scaled (s, currentLength (m));
         }
         dirty.store (true);
-        apvts.state.setProperty (property (m), toString (s), nullptr);
+        apvts.state.setProperty (property (m), toString (ui[(size_t) m]), nullptr);
     }
 
     void load()
@@ -102,7 +102,7 @@ public:
 
     static juce::String toString (const mseg::Shape& s)
     {
-        juce::String text = juce::String (s.loopStart, 4) + "," + juce::String (s.loopEnd, 4) + "," + (s.pingPong ? "1" : "0");
+        juce::String text = juce::String (s.loopStart, 4) + "," + juce::String (s.loopEnd, 4) + "," + (s.pingPong ? "1" : "0") + "," + juce::String (s.span, 4);
         for (int i = 0; i < s.count; ++i)
         {
             const auto& n = s.nodes[(size_t) i];
@@ -127,6 +127,8 @@ public:
             const auto v = juce::StringArray::fromTokens (parts[i + 1], ",", "");
             s.nodes[(size_t) i] = { v[0].getFloatValue(), v[1].getFloatValue(), v[2].getFloatValue() };
         }
+        // formas antiguas sin "span": ocupan hasta su ultimo nodo
+        s.span = loop.size() > 3 ? loop[3].getFloatValue() : juce::jmax (1.0f, s.nodes[(size_t) s.count - 1].x);
         return true;
     }
 
@@ -212,12 +214,17 @@ public:
     {
         uiBpm.store (bpm);
 
-        if (dirty.load())
+        bool stale = dirty.load();
+        for (int m = 0; m < mseg::kNumMsegs; ++m)
+            stale = stale || std::fabs (shapes[(size_t) m].span - currentLength (m)) > 0.001f;
+
+        if (stale)
         {
             const juce::SpinLock::ScopedTryLockType lock (shapeLock);
             if (lock.isLocked())
             {
-                shapes = ui;
+                for (int m = 0; m < mseg::kNumMsegs; ++m)
+                    shapes[(size_t) m] = mseg::scaled (ui[(size_t) m], currentLength (m));
                 dirty.store (false);
             }
         }
@@ -233,7 +240,7 @@ public:
             const bool sync = value (6) > 0.5f;
             const double beats = mseg::cycleBeats (value (4), (int) value (5), sync);
             const double tempo = sync ? juce::jlimit (20.0, 999.0, (double) bpm) : 120.0;   // libre: referencia fija
-            c.stepsPerSecond = (double) c.length * (tempo / 60.0) / beats;
+            c.stepsPerSecond = (tempo / 60.0) / beats;   // 1/1: una unidad de LENGTH = 1 compas
             c.vel     = value (7);
             c.ktrk    = sync ? 0.0f : value (8);                                              // como en Dune: solo sin SYNC
             c.dest    = (int) value (9);
@@ -247,8 +254,17 @@ public:
         for (int step = 0; step < steps; ++step)
         {
             const int limit = (step == steps - 1) ? numSamples : (step + 1) * kControlRate;
-            for (; it != end && (*it).samplePosition < limit; ++it)
-                handle ((*it).getMessage());
+            while (it != end && (*it).samplePosition < limit)
+            {
+                const int at = (*it).samplePosition;
+                auto last = it;
+                for (; last != end && (*last).samplePosition == at; ++last)
+                    if (! (*last).getMessage().isNoteOn())
+                        handle ((*last).getMessage());
+                for (; it != last; ++it)
+                    if ((*it).getMessage().isNoteOn())
+                        handle ((*it).getMessage());
+            }
 
             const double seconds = (double) juce::jmin (kControlRate, numSamples - step * kControlRate) / sampleRate;
 
@@ -296,6 +312,7 @@ public:
 
 private:
     static constexpr int kNumRaw = 11;
+    float currentLength (int m) const noexcept { return juce::jmax (1.0f, raw[(size_t) m][3]->load()); }
     static juce::Identifier property (int m) { return juce::Identifier ("msegShape" + juce::String (m + 1)); }
     static juce::Identifier targetProperty (int m, int k) { return juce::Identifier ("msegTarget" + juce::String (m + 1) + "_" + juce::String (k + 1)); }
     static juce::Identifier amountProperty (int m, int k) { return juce::Identifier ("msegAmount" + juce::String (m + 1) + "_" + juce::String (k + 1)); }

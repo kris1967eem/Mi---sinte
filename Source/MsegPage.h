@@ -281,10 +281,12 @@ public:
             g.fillRect (toX (selA), top(), toX (selB) - toX (selA), plotH());
         }
 
-        for (int i = 0; i <= (int) len; ++i)
+        const int div = divisions();
+        for (int i = 0; i <= (int) len * div; ++i)
         {
-            g.setColour (juce::Colours::white.withAlpha (i % 4 == 0 ? 0.20f : 0.07f));
-            g.drawVerticalLine (juce::roundToInt (juce::jmin (toX ((float) i), w - 1.0f)), top(), top() + plotH());
+            const bool barLine = i % div == 0;
+            g.setColour (juce::Colours::white.withAlpha (barLine ? 0.28f : i % juce::jmax (1, div / 4) == 0 ? 0.11f : 0.05f));
+            g.drawVerticalLine (juce::roundToInt (juce::jmin (toX ((float) i / (float) div), w - 1.0f)), top(), top() + plotH());
         }
         for (int i = 0; i <= 4; ++i)
         {
@@ -448,9 +450,9 @@ public:
             setTime ("CURVE " + juce::String (juce::roundToInt (n.curve * 100.0f)) + " %");
         }
         else if (drag == Drag::loopStart)
-            s.loopStart = juce::jlimit (0.0f, juce::jmax (0.0f, s.loopEnd - 0.25f), snapX (toSteps (e.position.x)));
+            s.loopStart = juce::jlimit (0.0f, juce::jmax (0.0f, s.loopEnd - 0.0625f), snapX (toSteps (e.position.x)));
         else if (drag == Drag::loopEnd)
-            s.loopEnd = juce::jlimit (s.loopStart + 0.25f, juce::jmax (s.loopStart + 0.25f, length()), snapX (toSteps (e.position.x)));
+            s.loopEnd = juce::jlimit (s.loopStart + 0.0625f, juce::jmax (s.loopStart + 0.0625f, length()), snapX (toSteps (e.position.x)));
 
         engine.setShape (index, s);
         repaint();
@@ -520,7 +522,7 @@ private:
 
     int barAt (const juce::MouseEvent& e) const
     {
-        return juce::jlimit (0, (int) length() - 1, (int) toSteps (e.position.x));
+        return juce::jlimit (0, (int) length() * divisions() - 1, (int) (toSteps (e.position.x) * (float) divisions()));
     }
 
     // Modo barras: cada paso es un bloque plano
@@ -528,7 +530,7 @@ private:
     {
         auto s = engine.getShape (index);
         for (int step = first; step <= last; ++step)
-            MsegUI::splice (s, (float) step, (float) step + 1.0f, { { 0.0f, value, 0.0f }, { 1.0f, value, 0.0f } });
+            MsegUI::splice (s, (float) step / (float) divisions(), (float) (step + 1) / (float) divisions(), { { 0.0f, value, 0.0f }, { 1.0f, value, 0.0f } });
         engine.setShape (index, s);
         setTime ("STEP " + juce::String (last + 1) + "  |  "
                  + juce::String (juce::roundToInt ((bipolar() ? value * 2.0f - 1.0f : value) * 100.0f)) + " %");
@@ -565,7 +567,13 @@ private:
     float toY (float v) const { return top() + (1.0f - v) * plotH(); }
     float toSteps (float x) const { return juce::jlimit (0.0f, length(), x / (float) getWidth() * length()); }
     float toValue (float y) const { return juce::jlimit (0.0f, 1.0f, 1.0f - (y - top()) / plotH()); }
-    float snapX (float steps) const { return snap ? std::round (steps * 2.0f) * 0.5f : steps; }   // medios pasos
+    // Divisiones de rejilla por compas: mas finas cuanto mas corta es la curva
+    int divisions() const
+    {
+        const float len = length();
+        return len <= 2.0f ? 16 : len <= 4.0f ? 8 : len <= 8.0f ? 4 : len <= 16.0f ? 2 : 1;
+    }
+    float snapX (float x) const { return snap ? std::round (x * (float) divisions()) / (float) divisions() : x; }
 
     bool hasHandle (const mseg::Shape& s, int i) const
     {
@@ -601,10 +609,10 @@ private:
     {
         const bool sync = param ("_sync") > 0.5f;
         const double beats = mseg::cycleBeats (param ("_rate"), (int) param ("_timing"), sync);
-        const double seconds = (double) (n.x / length()) * beats * 60.0 / (sync ? (double) engine.getBpm() : 120.0);
+        const double seconds = (double) n.x * beats * 60.0 / (sync ? (double) engine.getBpm() : 120.0);
         const float percent = (bipolar() ? n.y * 2.0f - 1.0f : n.y) * 100.0f;
 
-        setTime ("TIME  step " + juce::String (n.x, 2) + "  |  "
+        setTime ("TIME  bar " + juce::String (n.x, 2) + "  |  "
                  + (seconds < 1.0 ? juce::String (juce::roundToInt (seconds * 1000.0)) + " ms" : juce::String (seconds, 2) + " s")
                  + "  |  " + juce::String (juce::roundToInt (percent)) + " %");
     }
@@ -1025,7 +1033,6 @@ private:
             return;
 
         graph.pushUndo();
-        engine.setShape (current, shape);
 
         for (const auto& suffix : presetSettings())
             if (xml->hasAttribute (suffix))
@@ -1035,6 +1042,7 @@ private:
                     p->setValueNotifyingHost ((float) xml->getDoubleAttribute (suffix));
                     p->endChangeGesture();
                 }
+        engine.setShape (current, shape);
         graph.repaint();
     }
 
