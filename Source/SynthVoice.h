@@ -560,6 +560,7 @@ public:
                 const int n = juce::jlimit (1, kMaxUnison, (up.unison != nullptr) ? (int) up.unison->load() : 1);
                 const bool resetPhase = (up.reset != nullptr) && (up.reset->load() > 0.5f);
                 const bool oneShot = (osc == diffrakt::OscWT) && (up.wtOneShot != nullptr) && (up.wtOneShot->load() > 0.5f);
+                rt.instantAttack = oneShot;
 
                 for (int u = 0; u < kMaxUnison; ++u)
                 {
@@ -900,6 +901,7 @@ private:
 
     struct OscUnitRuntime
     {
+        bool instantAttack = false;   // ONE SHOT: el ataque no se suaviza
         Envelope adsr;
         Envelope filterAdsr;
         CreativeFilter filter;
@@ -932,7 +934,7 @@ private:
 
     static void updateUnitEnvelopes (const OscUnitParams& up, OscUnitRuntime& rt)
     {
-        rt.adsr.setParameters (up.attack->load(), up.decay->load(), up.sustain->load(), up.release->load());
+        rt.adsr.setParameters (rt.instantAttack ? 0.0f : up.attack->load(), up.decay->load(), up.sustain->load(), up.release->load());
         rt.filterAdsr.setParameters (up.fAttack->load(), up.fDecay->load(), up.fSustain->load(), up.fRelease->load());
     }
 

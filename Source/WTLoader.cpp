@@ -179,29 +179,36 @@ void WavetableLoader::fillMissingFrames(WavetableData& wt, int numSourceFrames)
 void WavetableLoader::normalize(WavetableData& wt)
 {
     constexpr int N = WavetableData::kSamples;
+    float peak = 0.0f;
 
     for (int f = 0; f < WavetableData::kFrames; ++f)
     {
         float* dst = wt.frameWrite(f, 0);
 
-        // quita la componente continua: resta pegada y margen
+        // quita la componente continua de cada frame
         float mean = 0.0f;
         for (int i = 0; i < N; ++i)
             mean += dst[i];
         mean /= static_cast<float>(N);
-        for (int i = 0; i < N; ++i)
-            dst[i] -= mean;
 
-        float peak = 0.0f;
         for (int i = 0; i < N; ++i)
-            peak = juce::jmax(peak, std::abs(dst[i]));
-
-        if (peak > 1.0e-6f)
         {
-            const float gain = 1.0f / peak;
-            for (int i = 0; i < N; ++i)
-                dst[i] *= gain;
+            dst[i] -= mean;
+            peak = juce::jmax(peak, std::abs(dst[i]));
         }
+    }
+
+    // Una sola ganancia para toda la tabla: normalizar frame a frame igualaba
+    // los niveles y borraba el golpe de ataque de la forma de onda original.
+    if (peak <= 1.0e-6f)
+        return;
+
+    const float gain = 1.0f / peak;
+    for (int f = 0; f < WavetableData::kFrames; ++f)
+    {
+        float* dst = wt.frameWrite(f, 0);
+        for (int i = 0; i < N; ++i)
+            dst[i] *= gain;
     }
 }
 
@@ -241,6 +248,11 @@ void WavetableLoader::generateSpectralTable(WavetableData& wt)
 
         fft.performRealOnlyInverseTransform(fftBuffer.data());
 
+        // la version espectral conserva el nivel del frame original
+        float sourcePeak = 0.0f;
+        for (int i = 0; i < N; ++i)
+            sourcePeak = juce::jmax(sourcePeak, std::abs(src[i]));
+
         float* dst = wt.spectralFrameWrite(f, 0);
         float peak = 0.0f;
         for (int i = 0; i < N; ++i)
@@ -250,7 +262,7 @@ void WavetableLoader::generateSpectralTable(WavetableData& wt)
         }
         if (peak > 1.0e-6f)
         {
-            const float g = 1.0f / peak;
+            const float g = sourcePeak / peak;
             for (int i = 0; i < N; ++i)
                 dst[i] *= g;
         }
