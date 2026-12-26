@@ -649,10 +649,12 @@ void WTOscillator::resetPhase(float phase01)
 {
     phase = phase01 - std::floor(phase01);
     oneShotFinished = false;
+    oneShotCycles = 0;
     pmPrev0 = 0.0f;
     pmPrev1 = 0.0f;
     smoothedPosition = targetPosition;
     noiseLp = 0.0f;
+    snapPosition = true;
     syncModalPhasesFromMaster();
     updateControl();
 }
@@ -946,7 +948,9 @@ void WTOscillator::updateCombStats() noexcept
 
 void WTOscillator::updateControl()
 {
-    if (interpAmount <= 0.001f)
+    if (oneShot)   // transitorio: avanza solo desde POS hasta el final de la tabla
+        smoothedPosition = std::min (1.0f, targetPosition + (static_cast<float>(oneShotCycles) + std::min (phase, 1.0f)) / oneShotSpan());
+    else if (interpAmount <= 0.001f || snapPosition)
         smoothedPosition = targetPosition;
     else
         smoothedPosition += (targetPosition - smoothedPosition) * posSmoothCoef;
@@ -1130,6 +1134,8 @@ float WTOscillator::processNoiseWarpSample() noexcept
 
 float WTOscillator::processSample()
 {
+    snapPosition = false;
+
     if (ptr0 == nullptr || (oneShot && oneShotFinished))
         return 0.0f;
 
@@ -1185,18 +1191,21 @@ float WTOscillator::processSample()
         pmPrev0 = s;
     }
 
-    phase += inc;
     if (oneShot)
     {
-        if (phase >= 1.0f)
-        {
-            phase = 1.0f;
-            oneShotFinished = true;
-        }
+        // duracion: del POS al final, mas un ciclo de fundido para no hacer clic
+        const float total = (1.0f - targetPosition) * oneShotSpan() + 1.0f;
+        const float left = total - (static_cast<float>(oneShotCycles) + phase);
+        s *= std::clamp (left, 0.0f, 1.0f);
+        oneShotFinished = left <= 0.0f;
     }
-    else if (phase >= 1.0f)
+
+    phase += inc;
+    if (phase >= 1.0f)
     {
         phase -= std::floor(phase);
+        if (oneShot)
+            ++oneShotCycles;
     }
 
     return s;

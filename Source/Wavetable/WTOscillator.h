@@ -14,6 +14,7 @@ namespace wavetable
 class WTOscillator
 {
 public:
+    static constexpr int kRevision = 2;   // si falta, la compilacion avisa
     enum WarpMode
     {
         WarpOff               = 0,
@@ -201,9 +202,18 @@ private:
     bool spectralMode = false;
     bool oneShot = false;
     bool oneShotFinished = false;
+    int oneShotCycles = 0;   // ciclos ya reproducidos en ONE SHOT
+
+    // Un frame del WAV original por ciclo (minimo 16 para que una tabla de un ciclo se oiga)
+    float oneShotSpan() const noexcept
+    {
+        const int frames = wavetable != nullptr ? wavetable->sourceNumFrames : 0;
+        return static_cast<float>((frames > 16 ? frames : 16) - 1);
+    }
     int warpMode = 0;
     float warpAmount = 0.0f;
     bool highQuality = true;
+    bool snapPosition = true;   // hasta la primera muestra de cada nota
     int currentMip = 0;
 
     // Estado cacheado a tasa de control para maxima velocidad en processSample()

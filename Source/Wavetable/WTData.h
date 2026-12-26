@@ -17,7 +17,7 @@ struct WavetableData
 {
     static constexpr int kFrames = 256;
     static constexpr int kSamples = 2048;
-    static constexpr int kMips = 6;
+    static constexpr int kMips = 10;   // hasta 2 armonicos: sin aliasing en agudos
     static constexpr int kSizePerFrame = kMips * kSamples;
     static constexpr int kTotalFloats = kFrames * kSizePerFrame;
 
@@ -63,18 +63,16 @@ struct WavetableData
 
     static int mipForFrequency(float freqHz, float sampleRate) noexcept
     {
-        const float maxHarm = 0.45f * sampleRate / juce::jmax(freqHz, 1.0f);
+        // Se admiten armonicos que, si se reflejan, caen por encima de 18 kHz (inaudible).
+        // Antes se cortaba en 0.45*sr y algunas notas perdian hasta una octava de agudos.
+        const float limit = juce::jmax(0.45f * sampleRate, sampleRate - 18000.0f);
+        const float maxHarm = limit / juce::jmax(freqHz, 1.0f);
         int m = 0;
         while (m < kMips - 1 && static_cast<float>(1024 >> m) > maxHarm)
             ++m;
         return m;
     }
 
-    static const char* mipName(int mip)
-    {
-        static const char* names[kMips] = { "0", "1", "2", "3", "4", "5" };
-        return (mip >= 0 && mip < kMips) ? names[mip] : "?";
-    }
 };
 
 using WavetablePtr = std::shared_ptr<const WavetableData>;

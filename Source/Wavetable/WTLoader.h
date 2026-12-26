@@ -12,6 +12,7 @@ namespace wavetable
 class WavetableLoader
 {
 public:
+    static constexpr int kRevision = 2;   // si falta, la compilacion avisa
     WavetableLoader();
     ~WavetableLoader() = default;
 
