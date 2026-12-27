@@ -171,6 +171,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
       filterAdsrDisplay (p.apvts),
       effectsPage (p.apvts, p.getEffectChain()),
       msegPage (p.apvts, p.getMsegEngine()),
+      arpsPage (p.apvts, p.getArpSystem()),
       keyboardBar (p.getKeyboardState())
 {
     setLookAndFeel (&lookAndFeel);
@@ -282,7 +283,11 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
 
     for (int i = 0; i < 4; ++i)
     {
-        routeArpBtn[i].setClickingTogglesState (true);
+        const auto arpCol = arp_core::arpColour (i);
+        const auto arpTxt = arpCol.getPerceivedBrightness() > 0.55f ? juce::Colour (0xff0c0e14) : juce::Colours::white;
+        routeArpBtn[i].setOnColour (arpCol, arpTxt);
+        routeArpBtn[i].setClickingTogglesState (false);   // seleccion exclusiva en clickRouteArp
+        routeArpBtn[i].onClick = [this, i] { clickRouteArp (i); };
         addToPage (0, routeArpBtn[i]);
     }
 
@@ -825,6 +830,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
 
     addToPage (2, effectsPage);
     addChildComponent (msegPage);
+    addChildComponent (arpsPage);
 
     placeholderLabel.setJustificationType (juce::Justification::centred);
     placeholderLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.68f));
@@ -1366,9 +1372,17 @@ void MiSinteEditor::rebindActiveUnit()
     for (int arp = 0; arp < 4; ++arp)
     {
         routeArpAttach[arp].reset();
-        routeArpBtn[arp].setOnColour (unitAccent, darkTxt);
-        routeArpAttach[arp] = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
-            proc.apvts, p + "arp" + juce::String (arp + 1), routeArpBtn[arp]);
+        const auto arpCol = arp_core::arpColour (arp);
+        const auto arpTxt = arpCol.getPerceivedBrightness() > 0.55f ? juce::Colour (0xff0c0e14) : juce::Colours::white;
+        routeArpBtn[arp].setOnColour (arpCol, arpTxt);
+        routeArpAttach[arp] = std::make_unique<juce::ParameterAttachment> (
+            *proc.apvts.getParameter (p + "arp" + juce::String (arp + 1)),
+            [this, arp] (float v)
+            {
+                routeArpBtn[arp].setToggleState (v > 0.5f, juce::dontSendNotification);
+            },
+            proc.apvts.undoManager);
+        routeArpAttach[arp]->sendInitialUpdate();
     }
 
     refreshRouteMix();
@@ -1859,6 +1873,7 @@ void MiSinteEditor::timerCallback()
 
     keyboardBar.pbWheel.setVisualValue (proc.getWheelPitch01());
     keyboardBar.mwWheel.setVisualValue (proc.getWheelMod01());
+    proc.getArpSystem().reclaimRetiredClips();
 
     if (midiLedAlpha > 0.02f || outMeterLevel > 0.01f)
         repaint();
@@ -2169,6 +2184,19 @@ void MiSinteEditor::clickRouteFx (int fx)
     refreshRouteMix();
 }
 
+void MiSinteEditor::clickRouteArp (int arp)
+{
+    const bool alreadyOn = routeArpBtn[arp].getToggleState();
+    for (int i = 0; i < 4; ++i)
+    {
+        if (routeArpAttach[i] != nullptr)
+        {
+            const float target = (i == arp && ! alreadyOn) ? 1.0f : 0.0f;
+            routeArpAttach[i]->setValueAsCompleteGesture (target);
+        }
+    }
+}
+
 void MiSinteEditor::refreshRouteMix()
 {
     static const char* const names[10] = { "DST", "EQ", "CHR", "PHS", "FLG", "RNG", "DLY", "REV", "CMP", "STU" };
@@ -2206,17 +2234,16 @@ void MiSinteEditor::showPage (int page)
     settingsBtn.setToggleState   (page == 6, juce::dontSendNotification);
 
     msegPage.setVisible (page == 3);
-    const bool isPlaceholder = (page > 3);
+    arpsPage.setVisible (page == 5);
+    const bool isPlaceholder = (page == 4 || page == 6);
     placeholderLabel.setVisible (isPlaceholder);
     if (page == 4) placeholderLabel.setText ("MODULATION MATRIX - Phase 3", juce::dontSendNotification);
-    else if (page == 5) placeholderLabel.setText ("ARPs (4 Arpeggiators) - Phase 4", juce::dontSendNotification);
     else if (page == 6) placeholderLabel.setText ("SETTINGS (Global Assignment) - Phase 4", juce::dontSendNotification);
 
     updateOscVisibility();
     updateChordControls();
     repaint();
 }
-
 void MiSinteEditor::setupKnob (Knob& k, const juce::String& text, const juce::String& paramID,
                                KnobFormat format, juce::Colour accent, int page)
 {
@@ -3028,6 +3055,7 @@ void MiSinteEditor::resized()
 
     effectsPage.setBounds (0, S (kSubTop), S (1000), S (EffectsPage::kDesignH));
     msegPage.setBounds (0, S (kSubTop), S (1000), S (EffectsPage::kDesignH));
+    arpsPage.setBounds (0, S (kSubTop), S (1000), S (EffectsPage::kDesignH));
     placeholderLabel.setBounds (0, S (kSubTop), getWidth(), S (EffectsPage::kDesignH));
     keyboardBar.setBounds (0, S (556), getWidth(), getHeight() - S (556));
 
