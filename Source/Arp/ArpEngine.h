@@ -163,6 +163,10 @@ namespace arp_core
                 if (activeCount > 0)
                     releaseActiveNotes (0, outEvents, outCount);
                 stepIndex        = 0;
+                pairIndex        = 0;
+                pairBasePos      = 0.0;
+                nextStepPos      = 0.0;
+                nextEventPos     = 0.0;
                 arpCursor        = 0;
                 seqPassCount     = 0;
                 lastArpTranspose = 0;
@@ -205,6 +209,7 @@ namespace arp_core
                     physicalCount   = 0;
                     latchedCount    = 0;
                     seqKeyTriggered = false;
+                    pairIndex       = 0;
                     releaseActiveNotes (ev.sampleOffset, outEvents, outCount);
                 }
             }
@@ -221,6 +226,10 @@ namespace arp_core
             {
                 if (activeCount > 0)
                     releaseActiveNotes (0, outEvents, outCount);
+                pairIndex       = 0;
+                pairBasePos     = 0.0;
+                nextStepPos     = 0.0;
+                nextEventPos    = 0.0;
                 seqKeyTriggered = false;
                 needsGridReset  = true;
                 prevWasPlaying  = false;
@@ -246,6 +255,7 @@ namespace arp_core
                     if (activeCount > 0)
                         releaseActiveNotes (std::max (0, firstTriggerOffset - 1), outEvents, outCount);
                     stepIndex       = 0;
+                    pairIndex       = 0;
                     lastStepWasTie  = false;
                     seqKeyTriggered = true;
                     needsGridReset  = true;
@@ -255,7 +265,10 @@ namespace arp_core
                     if (playMode == PlayMode::OneShot)
                         stepIndex = 0;
                     if (latchedCount == 1 && activeCount == 0)
+                    {
+                        pairIndex      = 0;
                         needsGridReset = true;
+                    }
                 }
             }
 
@@ -275,12 +288,17 @@ namespace arp_core
                 prevWasPlaying   = false;
                 prevHostPlaying  = transport.isPlaying;
                 stepIndex        = 0;
+                pairIndex        = 0;
+                pairBasePos      = 0.0;
+                nextStepPos      = 0.0;
+                nextEventPos     = 0.0;
                 arpCursor        = 0;
                 seqPassCount     = 0;
                 lastArpTranspose = 0;
                 pingPongDir      = 1;
                 oneShotDone      = false;
                 seqKeyTriggered  = false;
+                freeCursor       = 0.0;
                 activeAtomic.store (false, std::memory_order_relaxed);
                 currentStepAtomic.store (-1, std::memory_order_relaxed);
                 stepPhaseAtomic.store (0.0f, std::memory_order_relaxed);
@@ -329,7 +347,7 @@ namespace arp_core
             }
             else
             {
-                if (! prevWasPlaying || (seqKeyClock && freshTrigger))
+                if (! prevWasPlaying || needsGridReset || (seqKeyClock && freshTrigger))
                     freeCursor = 0.0;
                 blockStart = freeCursor;
                 freeCursor += blockSpan;
@@ -344,6 +362,7 @@ namespace arp_core
                 {
                     releaseActiveNotes (0, outEvents, outCount);
                     stepIndex        = 0;
+                    pairIndex        = 0;
                     arpCursor        = 0;
                     seqPassCount     = 0;
                     lastArpTranspose = 0;
@@ -369,6 +388,7 @@ namespace arp_core
                     const double trigPos = (seqKeyClock && freshTrigger)
                                            ? (blockStart + static_cast<double> (firstTriggerOffset) * unitsPerSample)
                                            : blockStart;
+                    pairIndex        = 0; // Reinicio CRITICO: evita que el paso 1 salte 2x stepUnit
                     pairBasePos      = trigPos;
                     nextStepPos      = trigPos;
                     nextEventPos     = trigPos;
@@ -597,6 +617,7 @@ namespace arp_core
             sortedCount      = 0;
             activeCount      = 0;
             stepIndex        = 0;
+            pairIndex        = 0;
             arpCursor        = 0;
             seqPassCount     = 0;
             lastArpTranspose = 0;
@@ -609,6 +630,9 @@ namespace arp_core
             prevIsSeqMode    = false;
             seqKeyTriggered  = false;
             needsGridReset   = true;
+            pairBasePos      = 0.0;
+            nextStepPos      = 0.0;
+            nextEventPos     = 0.0;
             freeCursor       = 0.0;
             lastBlockEnd     = 0.0;
             clipCursorPpq    = 0.0;
