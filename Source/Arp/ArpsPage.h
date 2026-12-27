@@ -92,8 +92,7 @@ namespace arp_ui
     }
 
     // =========================================================================
-    //  Grid interactivo: todos los pasos (1..64) en pantalla, piano roll ARP/SEQ
-    //  con rueda del raton en la barra lateral y notas estirables IZQ/DER en SEQ
+    //  Grid interactivo: bancos independientes para ARP y SEQ
     // =========================================================================
     class ArpGridCanvas final : public juce::Component,
                                 public juce::FileDragAndDropTarget
@@ -300,7 +299,7 @@ namespace arp_ui
             if (stepIdx < 0 || stepIdx >= numSteps)
                 return;
 
-            auto& pattern = engine->getEditableBank().slots[(size_t) slotIdx];
+            auto& pattern = engine->getEditableBankFor (isSeq).slots[(size_t) slotIdx];
 
             if (! isSeq)
             {
@@ -324,8 +323,6 @@ namespace arp_ui
                 {
                     step.active       = true;
                     step.arpTranspose = static_cast<std::int8_t> (std::clamp (tr, kArpMinTr, kArpMaxTr));
-                    if (step.noteCount == 0)
-                        step.addNote (48, 100, 1);
                     commit();
                 }
                 return;
@@ -422,13 +419,11 @@ namespace arp_ui
                 const int tr = getTransposeAtY (e.position.y, gridArea);
                 if (stepIdx >= 0 && stepIdx < numSteps)
                 {
-                    auto& step = engine->getEditableBank().slots[(size_t) slotIdx].steps[(size_t) stepIdx];
+                    auto& step = engine->getEditableBankFor (false).slots[(size_t) slotIdx].steps[(size_t) stepIdx];
                     if (stepIdx != arpLastStep || ! step.active || step.arpTranspose != tr)
                     {
                         step.active       = true;
                         step.arpTranspose = static_cast<std::int8_t> (std::clamp (tr, kArpMinTr, kArpMaxTr));
-                        if (step.noteCount == 0)
-                            step.addNote (48, 100, 1);
                         arpLastStep  = stepIdx;
                         arpDragMoved = true;
                         commit();
@@ -439,7 +434,7 @@ namespace arp_ui
 
             if (isSeq && seqDragMode != SeqDragMode::None && seqDragNote >= 0)
             {
-                auto& pattern = engine->getEditableBank().slots[(size_t) slotIdx];
+                auto& pattern = engine->getEditableBankFor (true).slots[(size_t) slotIdx];
 
                 if (seqDragMode == SeqDragMode::ResizeRight)
                 {
@@ -500,14 +495,14 @@ namespace arp_ui
             {
                 if (! isSeq && arpDragging && arpWasExisting && ! arpDragMoved && arpLastStep >= 0 && arpLastStep < numSteps)
                 {
-                    auto& step = engine->getEditableBank().slots[(size_t) slotIdx].steps[(size_t) arpLastStep];
+                    auto& step = engine->getEditableBankFor (false).slots[(size_t) slotIdx].steps[(size_t) arpLastStep];
                     step.active = false;
                     commit();
                 }
                 else if (isSeq && seqDragMode == SeqDragMode::MoveOrDelete && ! seqDragMoved
                          && seqAnchorStart >= 0 && seqAnchorStart < numSteps && seqDragNote >= 0)
                 {
-                    auto& step = engine->getEditableBank().slots[(size_t) slotIdx].steps[(size_t) seqAnchorStart];
+                    auto& step = engine->getEditableBankFor (true).slots[(size_t) slotIdx].steps[(size_t) seqAnchorStart];
                     step.removeNote (seqDragNote);
                     if (step.noteCount == 0)
                         step.active = false;
@@ -538,7 +533,7 @@ namespace arp_ui
             if (! gridArea.contains (e.position))
                 return;
 
-            auto& pattern = engine->getEditableBank().slots[(size_t) slotIdx];
+            auto& pattern = engine->getEditableBankFor (isSeq).slots[(size_t) slotIdx];
 
             if (! isSeq)
             {
@@ -577,7 +572,7 @@ namespace arp_ui
             if (engine == nullptr)
                 return false;
 
-            const auto& pattern = engine->getEditableBank().slots[(size_t) slotIdx];
+            const auto& pattern = engine->getEditableBankFor (true).slots[(size_t) slotIdx];
             const float colW = gridArea.getWidth() / (float) numSteps;
             const float rowH = gridArea.getHeight() / (float) kSeqRows;
             const float padX = (numSteps > 32) ? 0.5f : 1.5f;
@@ -650,7 +645,7 @@ namespace arp_ui
 
         void commit()
         {
-            engine->commitBank();
+            engine->commitBankFor (isSeq);
             repaint();
             if (onPatternEdited)
                 onPatternEdited();
@@ -750,7 +745,7 @@ namespace arp_ui
                        juce::Rectangle<float> gutterArea,
                        float s)
         {
-            const auto& pattern = engine->getEditableBank().slots[(size_t) slotIdx];
+            const auto& pattern = engine->getEditableBankFor (false).slots[(size_t) slotIdx];
             const float colW = gridArea.getWidth() / (float) numSteps;
             const float rowH = gridArea.getHeight() / (float) kSeqRows;
 
@@ -840,7 +835,7 @@ namespace arp_ui
                        juce::Rectangle<float> gutterArea,
                        float s)
         {
-            const auto& pattern = engine->getEditableBank().slots[(size_t) slotIdx];
+            const auto& pattern = engine->getEditableBankFor (true).slots[(size_t) slotIdx];
             const float colW = gridArea.getWidth() / (float) numSteps;
             const float rowH = gridArea.getHeight() / (float) kSeqRows;
 
@@ -1031,7 +1026,7 @@ namespace arp_ui
     };
 
     // =========================================================================
-    //  Carril de barras VELO 1 / VELO 2 (todos los pasos alineados con el grid)
+    //  Carril de barras VELO 1 / VELO 2 (independiente para ARP y SEQ)
     // =========================================================================
     class ArpVeloLane final : public juce::Component
     {
@@ -1041,11 +1036,12 @@ namespace arp_ui
 
         std::function<void()> onPatternEdited;
 
-        void setContext (arp_core::ArpEngine* eng, int slotIndex, int totalSteps, juce::Colour col)
+        void setContext (arp_core::ArpEngine* eng, int slotIndex, int totalSteps, bool seqMode, juce::Colour col)
         {
             engine   = eng;
             slotIdx  = std::clamp (slotIndex, 0, arp_core::kNumPatternSlots - 1);
             numSteps = std::clamp (totalSteps, 1, arp_core::kMaxSteps);
+            isSeq    = seqMode;
             accent   = col;
             repaint();
         }
@@ -1077,7 +1073,7 @@ namespace arp_ui
             if (engine == nullptr)
                 return;
 
-            const auto& pattern = engine->getEditableBank().slots[(size_t) slotIdx];
+            const auto& pattern = engine->getEditableBankFor (isSeq).slots[(size_t) slotIdx];
             const float colW = laneArea.getWidth() / (float) numSteps;
             const float padX = (numSteps > 32) ? 0.5f : 1.5f;
 
@@ -1124,10 +1120,10 @@ namespace arp_ui
             const int stepIdx = getStepAtX (e.position.x, laneArea);
             if (stepIdx < 0 || stepIdx >= numSteps)
                 return;
-            auto& st = engine->getEditableBank().slots[(size_t) slotIdx].steps[(size_t) stepIdx];
+            auto& st = engine->getEditableBankFor (isSeq).slots[(size_t) slotIdx].steps[(size_t) stepIdx];
             if (lane == 0) st.velo1 = 0.85f;
             else           st.velo2 = 0.50f;
-            engine->commitBank();
+            engine->commitBankFor (isSeq);
             repaint();
             if (onPatternEdited) onPatternEdited();
         }
@@ -1162,11 +1158,11 @@ namespace arp_ui
                 return;
 
             const float val = std::clamp (1.0f - (pos.y - area.getY()) / std::max (1.0f, area.getHeight()), 0.0f, 1.0f);
-            auto& st = engine->getEditableBank().slots[(size_t) slotIdx].steps[(size_t) stepIdx];
+            auto& st = engine->getEditableBankFor (isSeq).slots[(size_t) slotIdx].steps[(size_t) stepIdx];
             if (lane == 0) st.velo1 = val;
             else           st.velo2 = val;
 
-            engine->commitBank();
+            engine->commitBankFor (isSeq);
             repaint();
             if (onPatternEdited)
                 onPatternEdited();
@@ -1177,24 +1173,26 @@ namespace arp_ui
         arp_core::ArpEngine* engine = nullptr;
         int  slotIdx = 0;
         int  numSteps = 16;
+        bool isSeq = false;
         int  playheadStep = -1;
         bool isPlaying = false;
         juce::Colour accent { 0xff36d8e6 };
     };
 
     // =========================================================================
-    //  Tira TIE (barra continua estirable) + SLIDE (glide por paso)
+    //  Tira TIE (barra continua estirable) + SLIDE (independiente ARP y SEQ)
     // =========================================================================
     class ArpTieSlideStrip final : public juce::Component
     {
     public:
         std::function<void()> onPatternEdited;
 
-        void setContext (arp_core::ArpEngine* eng, int slotIndex, int totalSteps, juce::Colour col)
+        void setContext (arp_core::ArpEngine* eng, int slotIndex, int totalSteps, bool seqMode, juce::Colour col)
         {
             engine   = eng;
             slotIdx  = std::clamp (slotIndex, 0, arp_core::kNumPatternSlots - 1);
             numSteps = std::clamp (totalSteps, 1, arp_core::kMaxSteps);
+            isSeq    = seqMode;
             accent   = col;
             repaint();
         }
@@ -1218,7 +1216,7 @@ namespace arp_ui
             if (engine == nullptr)
                 return;
 
-            const auto& pattern = engine->getEditableBank().slots[(size_t) slotIdx];
+            const auto& pattern = engine->getEditableBankFor (isSeq).slots[(size_t) slotIdx];
             const float colW = area.getWidth() / (float) numSteps;
             const float padX = (numSteps > 32) ? 0.5f : 1.5f;
 
@@ -1313,7 +1311,7 @@ namespace arp_ui
                 tieDragMoved = false;
                 tieClickStep = stepIdx;
 
-                auto& pattern = engine->getEditableBank().slots[(size_t) slotIdx];
+                auto& pattern = engine->getEditableBankFor (isSeq).slots[(size_t) slotIdx];
 
                 if (e.mods.isRightButtonDown())
                 {
@@ -1353,7 +1351,7 @@ namespace arp_ui
             }
 
             dragRow = 1;
-            auto& st = engine->getEditableBank().slots[(size_t) slotIdx].steps[(size_t) stepIdx];
+            auto& st = engine->getEditableBankFor (isSeq).slots[(size_t) slotIdx].steps[(size_t) stepIdx];
             slideDragValue = ! st.slide;
             st.slide = slideDragValue;
             lastSlideStep = stepIdx;
@@ -1371,7 +1369,7 @@ namespace arp_ui
 
             if (dragRow == 0)
             {
-                auto& pattern = engine->getEditableBank().slots[(size_t) slotIdx];
+                auto& pattern = engine->getEditableBankFor (isSeq).slots[(size_t) slotIdx];
 
                 if (tieMode == TieDragMode::CreateStretch)
                 {
@@ -1431,7 +1429,7 @@ namespace arp_ui
 
             if (dragRow == 1 && stepIdx != lastSlideStep)
             {
-                engine->getEditableBank().slots[(size_t) slotIdx].steps[(size_t) stepIdx].slide = slideDragValue;
+                engine->getEditableBankFor (isSeq).slots[(size_t) slotIdx].steps[(size_t) stepIdx].slide = slideDragValue;
                 lastSlideStep = stepIdx;
                 commit();
             }
@@ -1442,7 +1440,7 @@ namespace arp_ui
             if (engine != nullptr && dragRow == 0 && tieMode == TieDragMode::ToggleIfNoDrag && ! tieDragMoved
                 && tieClickStep >= 0 && tieClickStep < numSteps)
             {
-                engine->getEditableBank().slots[(size_t) slotIdx].steps[(size_t) tieClickStep].tie = false;
+                engine->getEditableBankFor (isSeq).slots[(size_t) slotIdx].steps[(size_t) tieClickStep].tie = false;
                 commit();
             }
 
@@ -1458,7 +1456,7 @@ namespace arp_ui
 
         void commit()
         {
-            engine->commitBank();
+            engine->commitBankFor (isSeq);
             repaint();
             if (onPatternEdited)
                 onPatternEdited();
@@ -1468,7 +1466,7 @@ namespace arp_ui
         {
             if (engine == nullptr || stepIdx < 0 || stepIdx >= numSteps)
                 return false;
-            const auto& pattern = engine->getEditableBank().slots[(size_t) slotIdx];
+            const auto& pattern = engine->getEditableBankFor (isSeq).slots[(size_t) slotIdx];
             if (! pattern.steps[(size_t) stepIdx].tie)
                 return false;
             int s = stepIdx;
@@ -1500,6 +1498,7 @@ namespace arp_ui
         arp_core::ArpEngine* engine = nullptr;
         int  slotIdx = 0;
         int  numSteps = 16;
+        bool isSeq = false;
         int  dragRow = -1;
         int  lastSlideStep = -1;
         bool slideDragValue = false;
@@ -1606,25 +1605,28 @@ public:
 
         rotLeftBtn.onClick = [this]
         {
+            const bool isSeq = (engineMode == 1);
             auto& eng = arpSystem.getEngine (activeArp);
-            eng.getEditableBank().slots[(size_t) activeSlot].rotate (numSteps, -1);
-            eng.commitBank();
+            eng.getEditableBankFor (isSeq).slots[(size_t) activeSlot].rotate (numSteps, -1);
+            eng.commitBankFor (isSeq);
             refreshContext();
         };
         rotRightBtn.onClick = [this]
         {
+            const bool isSeq = (engineMode == 1);
             auto& eng = arpSystem.getEngine (activeArp);
-            eng.getEditableBank().slots[(size_t) activeSlot].rotate (numSteps, 1);
-            eng.commitBank();
+            eng.getEditableBankFor (isSeq).slots[(size_t) activeSlot].rotate (numSteps, 1);
+            eng.commitBankFor (isSeq);
             refreshContext();
         };
         euclidBtn.onClick = [this] { showEuclidMenu(); };
         rndBtn.onClick    = [this] { randomiseCurrentSlot(); };
         clearBtn.onClick  = [this]
         {
+            const bool isSeq = (engineMode == 1);
             auto& eng = arpSystem.getEngine (activeArp);
-            eng.getEditableBank().slots[(size_t) activeSlot].clearAll();
-            eng.commitBank();
+            eng.getEditableBankFor (isSeq).slots[(size_t) activeSlot].clearAll();
+            eng.commitBankFor (isSeq);
             refreshContext();
         };
         octDownBtn.onClick = [this]
@@ -1954,9 +1956,9 @@ private:
         octUpBtn.setAlpha       (! isPlayback ? 1.0f : 0.35f);
 
         grid.setContext (&eng, activeSlot, numSteps, isSeq, isPlayback, seqBaseNote, arpBaseOffset, accent);
-        velo1Lane.setContext (&eng, activeSlot, numSteps, accent);
-        velo2Lane.setContext (&eng, activeSlot, numSteps, accent2);
-        tieSlideStrip.setContext (&eng, activeSlot, numSteps, accent);
+        velo1Lane.setContext (&eng, activeSlot, numSteps, isSeq, accent);
+        velo2Lane.setContext (&eng, activeSlot, numSteps, isSeq, accent2);
+        tieSlideStrip.setContext (&eng, activeSlot, numSteps, isSeq, accent);
     }
 
     void setEngineParam (int modeVal)
@@ -2044,9 +2046,10 @@ private:
         {
             if (safe == nullptr || pulses <= 0)
                 return;
+            const bool isSeq = (safe->engineMode == 1);
             auto& eng = safe->arpSystem.getEngine (safe->activeArp);
-            eng.getEditableBank().slots[(size_t) safe->activeSlot].applyEuclidean (safe->numSteps, pulses, 0);
-            eng.commitBank();
+            eng.getEditableBankFor (isSeq).slots[(size_t) safe->activeSlot].applyEuclidean (safe->numSteps, pulses, 0);
+            eng.commitBankFor (isSeq);
             safe->refreshContext();
         });
     }
@@ -2056,39 +2059,50 @@ private:
         static constexpr int kMinorScale[7] = { 0, 2, 3, 5, 7, 8, 10 };
         static constexpr int kArpOffsets[6] = { 0, 0, 0, 7, 12, -12 };
         auto& r = juce::Random::getSystemRandom();
+        const bool isSeq = (engineMode == 1);
         auto& eng = arpSystem.getEngine (activeArp);
-        auto& pattern = eng.getEditableBank().slots[(size_t) activeSlot];
+        auto& pattern = eng.getEditableBankFor (isSeq).slots[(size_t) activeSlot];
 
         for (int i = 0; i < numSteps; ++i)
         {
             auto& st = pattern.steps[(size_t) i];
-            st.active       = (r.nextFloat() < 0.72f);
-            st.tie          = st.active && (r.nextFloat() < 0.14f);
-            st.slide        = st.active && (r.nextFloat() < 0.16f);
-            st.arpTranspose = static_cast<std::int8_t> (kArpOffsets[r.nextInt (6)]);
-            st.velo1        = 0.35f + 0.65f * r.nextFloat();
-            st.velo2        = r.nextFloat();
-            st.clearNotes();
-            if (st.active)
+            st.active = (r.nextFloat() < 0.72f);
+            st.tie    = st.active && (r.nextFloat() < 0.14f);
+            st.slide  = st.active && (r.nextFloat() < 0.16f);
+            st.velo1  = 0.35f + 0.65f * r.nextFloat();
+            st.velo2  = r.nextFloat();
+            if (isSeq)
             {
-                const int deg = kMinorScale[r.nextInt (7)];
-                const int oct = r.nextInt (2) * 12;
-                const int maxLen = std::min (3, numSteps - i);
-                const int nLen = (r.nextFloat() < 0.22f && maxLen > 1) ? (2 + r.nextInt (maxLen - 1)) : 1;
-                st.addNote (std::clamp (seqBaseNote + deg + oct, 0, 127), 80 + r.nextInt (48), nLen);
+                st.clearNotes();
+                if (st.active)
+                {
+                    const int deg = kMinorScale[r.nextInt (7)];
+                    const int oct = r.nextInt (2) * 12;
+                    const int maxLen = std::min (3, numSteps - i);
+                    const int nLen = (r.nextFloat() < 0.22f && maxLen > 1) ? (2 + r.nextInt (maxLen - 1)) : 1;
+                    st.addNote (std::clamp (seqBaseNote + deg + oct, 0, 127), 80 + r.nextInt (48), nLen);
+                }
+            }
+            else
+            {
+                st.arpTranspose = static_cast<std::int8_t> (kArpOffsets[r.nextInt (6)]);
             }
         }
-        eng.commitBank();
+        eng.commitBankFor (isSeq);
         refreshContext();
     }
 
     void showPresetsMenu()
     {
+        const juce::String modeLabel = (engineMode == 1) ? "SEQ" : "ARP";
         juce::PopupMenu menu;
         menu.addItem (1, "Save ARP " + juce::String (activeArp + 1) + " Preset (.dfarp)...");
         menu.addItem (2, "Load ARP " + juce::String (activeArp + 1) + " Preset (.dfarp)...");
         menu.addSeparator();
-        menu.addItem (3, "Reset ARP " + juce::String (activeArp + 1) + " Patterns");
+        menu.addItem (3, "Clear " + modeLabel + " Grid (Empty)");
+        menu.addItem (4, "Reset ARP " + juce::String (activeArp + 1) + " (ARP + SEQ Empty)");
+        menu.addSeparator();
+        menu.addItem (5, "Load Default " + modeLabel + " Template");
 
         juce::Component::SafePointer<ArpsPage> safe (this);
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&presetsBtn),
@@ -2096,11 +2110,23 @@ private:
         {
             if (safe == nullptr)
                 return;
+            auto& eng = safe->arpSystem.getEngine (safe->activeArp);
+            const bool isSeq = (safe->engineMode == 1);
             if (result == 1)      safe->savePresetAsync();
             else if (result == 2) safe->loadPresetAsync();
             else if (result == 3)
             {
-                safe->arpSystem.getEngine (safe->activeArp).resetBank();
+                eng.clearBankFor (isSeq);
+                safe->refreshContext();
+            }
+            else if (result == 4)
+            {
+                eng.clearAllBanks();
+                safe->refreshContext();
+            }
+            else if (result == 5)
+            {
+                eng.loadDefaultTemplateFor (isSeq);
                 safe->refreshContext();
             }
         });
@@ -2128,7 +2154,7 @@ private:
                 f = f.withFileExtension (".dfarp");
 
             juce::XmlElement root ("DiffraktArpPreset");
-            root.setAttribute ("version", 1);
+            root.setAttribute ("version", 2);
 
             const auto p = arp_core::arpPrefix (idx);
             static const char* const kIds[] = {
@@ -2142,6 +2168,9 @@ private:
 
             auto* bankXml = root.createNewChildElement ("Bank");
             bankXml->addTextElement (safe->arpSystem.getEngine (idx).getEditableBank().serialise());
+
+            auto* seqXml = root.createNewChildElement ("SeqBank");
+            seqXml->addTextElement (safe->arpSystem.getEngine (idx).getEditableSeqBank().serialise());
 
             root.writeTo (f);
         });
@@ -2192,12 +2221,14 @@ private:
                 }
             }
 
+            auto& eng = safe->arpSystem.getEngine (idx);
             if (auto* bankXml = xml->getChildByName ("Bank"))
-            {
-                auto& eng = safe->arpSystem.getEngine (idx);
                 if (eng.getEditableBank().deserialise (bankXml->getAllSubText()))
                     eng.commitBank();
-            }
+
+            if (auto* seqXml = xml->getChildByName ("SeqBank"))
+                if (eng.getEditableSeqBank().deserialise (seqXml->getAllSubText()))
+                    eng.commitSeqBank();
 
             safe->refreshContext();
         });

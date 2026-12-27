@@ -16,8 +16,10 @@ namespace arp_core
     public:
         explicit ArpEngine (int idx = 0) : arpIndex (idx)
         {
-            uiBank.initDefaults();
-            tripleBank.publish (uiBank);
+            uiArpBank.initDefaults();
+            uiSeqBank.initDefaults();
+            tripleArpBank.publish (uiArpBank);
+            tripleSeqBank.publish (uiSeqBank);
             noteVelocities.fill (0.85f);
         }
 
@@ -32,19 +34,64 @@ namespace arp_core
             params.bind (apvts, arpIndex);
         }
 
-        // --- API hilo de mensajes (UI / Presets / MIDI Drag & Drop) ---
-        ArpPatternBank& getEditableBank() noexcept { return uiBank; }
-        const ArpPatternBank& getEditableBank() const noexcept { return uiBank; }
+        // --- API hilo de mensajes: bancos INDEPENDIENTES para ARP y SEQ ---
+        ArpPatternBank& getEditableBank() noexcept { return uiArpBank; }
+        const ArpPatternBank& getEditableBank() const noexcept { return uiArpBank; }
+
+        ArpPatternBank& getEditableSeqBank() noexcept { return uiSeqBank; }
+        const ArpPatternBank& getEditableSeqBank() const noexcept { return uiSeqBank; }
+
+        ArpPatternBank& getEditableBankFor (bool isSeq) noexcept
+        {
+            return isSeq ? uiSeqBank : uiArpBank;
+        }
+
+        const ArpPatternBank& getEditableBankFor (bool isSeq) const noexcept
+        {
+            return isSeq ? uiSeqBank : uiArpBank;
+        }
 
         void commitBank() noexcept
         {
-            tripleBank.publish (uiBank);
+            tripleArpBank.publish (uiArpBank);
         }
 
+        void commitSeqBank() noexcept
+        {
+            tripleSeqBank.publish (uiSeqBank);
+        }
+
+        void commitBankFor (bool isSeq) noexcept
+        {
+            if (isSeq) tripleSeqBank.publish (uiSeqBank);
+            else       tripleArpBank.publish (uiArpBank);
+        }
+
+        void clearBankFor (bool isSeq) noexcept
+        {
+            auto& bank = getEditableBankFor (isSeq);
+            for (auto& slot : bank.slots)
+                slot.clearAll();
+            commitBankFor (isSeq);
+        }
+
+        void clearAllBanks() noexcept
+        {
+            clearBankFor (false);
+            clearBankFor (true);
+        }
+
+        // Reset deja los grids COMPLETAMENTE VACIOS (sin arpegios ni lineas por defecto)
         void resetBank() noexcept
         {
-            uiBank.initDefaults();
-            tripleBank.publish (uiBank);
+            clearAllBanks();
+        }
+
+        void loadDefaultTemplateFor (bool isSeq) noexcept
+        {
+            auto& bank = getEditableBankFor (isSeq);
+            bank.initDefaults();
+            commitBankFor (isSeq);
         }
 
         bool loadMidiClip (const juce::File& file)
@@ -101,8 +148,20 @@ namespace arp_core
             const float  slideSec = std::clamp (readFloat (params.slideMs, 0.0f) * 0.001f, 0.0f, 0.50f);
             const bool latchOn    = readBool (params.latch, false);
             const int  slotIdx    = readInt (params.slot, 1, kNumPatternSlots, 1) - 1;
+            const bool isSeqMode  = (engineMode == EngineMode::Seq);
 
-            const auto& bank    = tripleBank.acquireLatest();
+            // Al alternar en vivo entre ARP y SEQ, apaga limpiamente notas anteriores
+            if (isSeqMode != prevIsSeqMode)
+            {
+                if (activeCount > 0)
+                    releaseActiveNotes (0, outEvents, outCount);
+                prevIsSeqMode    = isSeqMode;
+                lastStepWasTie   = false;
+                lastArpTranspose = 0;
+            }
+
+            const auto& bank    = isSeqMode ? tripleSeqBank.acquireLatest()
+                                            : tripleArpBank.acquireLatest();
             const auto& pattern = bank.slots[static_cast<size_t> (slotIdx)];
 
             // 1. Procesar entrada MIDI del teclado
@@ -165,7 +224,7 @@ namespace arp_core
                     needsGridReset = true;
             }
 
-            const bool hasNotes = (engineMode == EngineMode::Seq)
+            const bool hasNotes = isSeqMode
                                   ? (transport.isPlaying || latchedCount > 0)
                                   : (latchedCount > 0);
 
@@ -187,6 +246,11 @@ namespace arp_core
                 smoothModOutputs (numSamples);
                 return outCount;
             }
+
+            // Transposicion de teclado en modo SEQ: C3 (MIDI 48) = tono original dibujado (0 semitonos)
+            const int seqKeyTranspose = (isSeqMode && latchedCount > 0)
+                                        ? (static_cast<int> (latchedOrder[static_cast<size_t> (latchedCount - 1)]) - 48)
+                                        : 0;
 
             // 2. Determinar ventana de reloj [blockStart, blockEnd)
             const double bpm = (transport.bpm > 1.0) ? transport.bpm : 120.0;
@@ -259,7 +323,7 @@ namespace arp_core
 
             prevWasPlaying = true;
 
-            // 3. Modo Playback (.mid drag & drop) — disponible desde ARP o SEQ
+            // 3. Modo Playback (.mid drag & drop)
             if (playMode == PlayMode::Playback)
             {
                 const MidiClipData* clip = clipSlot.getAudioPtr();
@@ -280,8 +344,7 @@ namespace arp_core
 
             // 5. Disparar pasos cuyo inicio caiga dentro de [blockStart, blockEnd)
             const double swingOffset = std::min (swing * 0.5, 0.45) * stepUnit;
-            const float defaultSlideFallback = 0.065f; // 65 ms cuando SLIDE por paso esta ON y el slider esta en 0 ms
-            const bool isSeqMode = (engineMode == EngineMode::Seq);
+            const float defaultSlideFallback = 0.065f;
             int guard = 0;
 
             while (nextStepPos < blockEnd && guard++ < 16)
@@ -289,16 +352,13 @@ namespace arp_core
                 const double rel = (blockSpan > 1.0e-12) ? ((nextStepPos - blockStart) / blockSpan) : 0.0;
                 const int sampleOffset = std::clamp (static_cast<int> (std::llround (rel * numSamples)), 0, std::max (0, numSamples - 1));
 
-                // Termina notas no-ligadas cuyo fin ya llego
                 flushPendingNoteOffs (blockStart, nextStepPos + 1.0e-9, blockSpan, numSamples, outEvents, outCount);
 
-                // SEQ siempre es lineal; OneShot solo aplica en modo ARP
                 if (isSeqMode || ! (playMode == PlayMode::OneShot && oneShotDone))
                 {
                     const int playStepIdx = std::clamp (stepIndex, 0, numSteps - 1);
                     const auto& step = pattern.steps[static_cast<size_t> (playStepIdx)];
 
-                    // Anticipar siguiente paso lineal para sostener la nota cuando hay TIE o SLIDE
                     const int peekNextIdx = (playStepIdx + 1) % numSteps;
                     const auto& peekNextStep = pattern.steps[static_cast<size_t> (peekNextIdx)];
                     const bool nextHasSlide  = (isSeqMode || playMode != PlayMode::Random) && peekNextStep.active && peekNextStep.slide;
@@ -326,7 +386,8 @@ namespace arp_core
                         if (isSeqMode)
                         {
                             const int seqOctShift = (octaves > 1) ? ((seqPassCount % octaves) * 12) : 0;
-                            emitSeqStep (step, seqOctShift, numSteps, stepUnit, baseDuration,
+                            const int totalTranspose = seqKeyTranspose + seqOctShift;
+                            emitSeqStep (step, totalTranspose, numSteps, stepUnit, baseDuration,
                                          sampleOffset, nextStepPos, noteEnd,
                                          prevWasTied, holdForNext, thisStepSlide, effectiveSlideSec,
                                          outEvents, outCount);
@@ -343,7 +404,6 @@ namespace arp_core
                     {
                         if (isSeqMode)
                         {
-                            // En SEQ las notas estiradas (lengthSteps > 1) siguen sonando hasta su propio endPos!
                             if (prevWasTied && activeCount > 0)
                             {
                                 for (int i = 0; i < activeCount; ++i)
@@ -380,7 +440,6 @@ namespace arp_core
                         }
                     }
 
-                    // Avanzar indice lineal de paso
                     ++stepIndex;
                     if (stepIndex >= numSteps)
                     {
@@ -398,7 +457,6 @@ namespace arp_core
                     }
                 }
 
-                // Avanzar reloj del siguiente paso con swing exacto
                 const int nextIdx = (pairIndex & 1) == 0 ? 1 : 0;
                 if (nextIdx == 1)
                 {
@@ -413,7 +471,6 @@ namespace arp_core
                 }
             }
 
-            // Fase fraccional dentro del paso actual para el playhead visual
             const double prevStart = (pairIndex == 1) ? pairBasePos : (pairBasePos - stepUnit + swingOffset);
             const double span = std::max (1.0e-6, nextStepPos - prevStart);
             const float phase = static_cast<float> (std::clamp ((blockEnd - prevStart) / span, 0.0, 1.0));
@@ -470,6 +527,7 @@ namespace arp_core
             oneShotDone      = false;
             lastStepWasTie   = false;
             lastArpTranspose = 0;
+            prevIsSeqMode    = false;
             needsGridReset   = true;
             prevWasPlaying   = false;
             prevHostPlaying  = false;
@@ -494,10 +552,18 @@ namespace arp_core
             if (! foundPhys && physicalCount < kMaxHeldNotes)
                 physicalHeld[static_cast<size_t> (physicalCount++)] = note;
 
-            bool foundLatch = false;
+            // Si la tecla ya estaba en latchedOrder, la movemos al final para reflejar la ultima nota pulsada
             for (int i = 0; i < latchedCount; ++i)
-                if (latchedOrder[static_cast<size_t> (i)] == note) { foundLatch = true; break; }
-            if (! foundLatch && latchedCount < kMaxHeldNotes)
+            {
+                if (latchedOrder[static_cast<size_t> (i)] == note)
+                {
+                    for (int j = i; j + 1 < latchedCount; ++j)
+                        latchedOrder[static_cast<size_t> (j)] = latchedOrder[static_cast<size_t> (j + 1)];
+                    latchedOrder[static_cast<size_t> (latchedCount - 1)] = note;
+                    return;
+                }
+            }
+            if (latchedCount < kMaxHeldNotes)
                 latchedOrder[static_cast<size_t> (latchedCount++)] = note;
         }
 
@@ -834,7 +900,7 @@ namespace arp_core
             lastArpTranspose = stepTr;
         }
 
-        void emitSeqStep (const ArpStep& step, int octaveShiftSemitones, int numSteps,
+        void emitSeqStep (const ArpStep& step, int totalTransposeSemitones, int numSteps,
                           double stepUnit, double baseDuration,
                           int sampleOffset, double stepStartPos, double singleStepEndPos,
                           bool prevTied, bool holdForNext, bool forceSlide, float slideSec,
@@ -867,7 +933,7 @@ namespace arp_core
                 const auto& slot = step.notes[0];
                 if (slot.note >= 0)
                 {
-                    const auto nn = static_cast<std::uint8_t> (std::clamp (static_cast<int> (slot.note) + octaveShiftSemitones, 0, 127));
+                    const auto nn = static_cast<std::uint8_t> (std::clamp (static_cast<int> (slot.note) + totalTransposeSemitones, 0, 127));
                     const float v1 = std::clamp (step.velo1 * (static_cast<float> (slot.velocity) / 127.0f), 0.05f, 1.0f);
                     const double thisEnd = calcNoteEnd (slot);
                     emitNoteWithTieSlide (nn, v1, step.velo2,
@@ -876,13 +942,12 @@ namespace arp_core
                 return;
             }
 
-            // Paso polifonico en SEQ (cada nota conserva su propia duracion lengthSteps)
             for (std::uint8_t k = 0; k < step.noteCount; ++k)
             {
                 const auto& slot = step.notes[k];
                 if (slot.note < 0)
                     continue;
-                const auto nn = static_cast<std::uint8_t> (std::clamp (static_cast<int> (slot.note) + octaveShiftSemitones, 0, 127));
+                const auto nn = static_cast<std::uint8_t> (std::clamp (static_cast<int> (slot.note) + totalTransposeSemitones, 0, 127));
                 const float v1 = std::clamp (step.velo1 * (static_cast<float> (slot.velocity) / 127.0f), 0.05f, 1.0f);
                 const double thisEnd = calcNoteEnd (slot);
 
@@ -974,8 +1039,10 @@ namespace arp_core
         double sampleRate = 44100.0;
 
         ArpParamPtrs params;
-        ArpPatternBank uiBank;
-        ArpBankTripleBuffer tripleBank;
+        ArpPatternBank uiArpBank;
+        ArpPatternBank uiSeqBank;
+        ArpBankTripleBuffer tripleArpBank;
+        ArpBankTripleBuffer tripleSeqBank;
         MidiClipSlot clipSlot;
 
         std::array<std::uint8_t, kMaxHeldNotes> physicalHeld {};
@@ -997,6 +1064,7 @@ namespace arp_core
         bool   oneShotDone      = false;
         bool   lastStepWasTie   = false;
         bool   prevLatch        = false;
+        bool   prevIsSeqMode    = false;
         bool   prevWasPlaying   = false;
         bool   prevHostPlaying  = false;
         bool   needsGridReset   = true;

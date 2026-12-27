@@ -10,8 +10,6 @@
 
 namespace arp_core
 {
-    // Subclase minima de juce::Synthesiser que enruta cada nota al stream (0=NONE, 1..4=ARP 1..4)
-    // sin duplicar motores DSP ni romper prepareToPlay / loadWavetable / etc.
     class DiffraktSynth : public juce::Synthesiser
     {
     public:
@@ -27,7 +25,6 @@ namespace arp_core
             if (sound == nullptr)
                 return;
 
-            // Cuenta voces activas; si superamos maxPoly, roba una voz (primero del mismo stream)
             int activeCount = 0;
             for (auto* v : voices)
                 if (v->isVoiceActive())
@@ -91,7 +88,6 @@ namespace arp_core
                     return;
                 }
             }
-            // Fallback seguro si no habia voz activa en el stream
             noteOnStream (stream, midiChannel, newNote, vel1, vel2, slideSec);
         }
 
@@ -233,7 +229,6 @@ namespace arp_core
             return &unitRouteAtomics[static_cast<size_t> (kSamplerRouteIndex)];
         }
 
-        // API para la futura Matriz de Modulacion
         ArpModOutputs getModOutputs (int arpIdx) const noexcept
         {
             return engines[static_cast<size_t> (juce::jlimit (0, kNumArps - 1, arpIdx))].getModOutputs();
@@ -247,7 +242,6 @@ namespace arp_core
             return ((idx & 1) == 0) ? m.velo1 : m.velo2;
         }
 
-        // Llamar desde el timer de la UI para liberar clips MIDI retirados
         void reclaimRetiredClips()
         {
             for (auto& e : engines)
@@ -258,7 +252,7 @@ namespace arp_core
         {
             for (auto& e : engines)
             {
-                e.resetBank();
+                e.clearAllBanks();
                 e.clearMidiClip();
             }
         }
@@ -269,6 +263,7 @@ namespace arp_core
             {
                 const auto& eng = engines[static_cast<size_t> (a)];
                 state.setProperty ("arpBank" + juce::String (a + 1), eng.getEditableBank().serialise(), nullptr);
+                state.setProperty ("seqBank" + juce::String (a + 1), eng.getEditableSeqBank().serialise(), nullptr);
                 if (auto clip = eng.getMidiClipSlot().getMessageOwner())
                     state.setProperty ("arpClip" + juce::String (a + 1), clip->serialise(), nullptr);
                 else
@@ -285,6 +280,10 @@ namespace arp_core
                 if (bankStr.isNotEmpty() && eng.getEditableBank().deserialise (bankStr))
                     eng.commitBank();
 
+                const auto seqStr = state.getProperty ("seqBank" + juce::String (a + 1)).toString();
+                if (seqStr.isNotEmpty() && eng.getEditableSeqBank().deserialise (seqStr))
+                    eng.commitSeqBank();
+
                 const auto clipStr = state.getProperty ("arpClip" + juce::String (a + 1)).toString();
                 if (clipStr.isNotEmpty())
                     eng.getMidiClipSlot().publish (MidiClipData::deserialise (clipStr));
@@ -293,7 +292,6 @@ namespace arp_core
             }
         }
 
-        // Procesa MIDI de entrada + 4 ARPs y renderiza synth con exactitud sample-accurate
         void processBlock (DiffraktSynth& synth,
                            juce::AudioBuffer<float>& outBuffer,
                            const juce::MidiBuffer& midiIn,
@@ -304,7 +302,6 @@ namespace arp_core
             const int numSamples = outBuffer.getNumSamples();
             synth.setMaxPolyphony (maxPoly);
 
-            // 1. Leer routing actual (exclusivo: prioridad al primero activo) y detectar cambios
             for (int u = 0; u < kNumRoutingUnits; ++u)
             {
                 int route = 0;
@@ -331,7 +328,6 @@ namespace arp_core
                 }
             }
 
-            // 2. Separar eventos MIDI de entrada (nota -> ARPs + stream 0; ruedas -> global)
             std::array<ArpEvent, kMaxArpEvents> rawEvents {};
             int rawCount = 0;
 
@@ -379,14 +375,12 @@ namespace arp_core
                 }
             }
 
-            // 3. Ejecutar los 4 motores ARP
             std::array<std::array<ArpEvent, kMaxArpEvents>, kNumArps> arpOut {};
             std::array<int, kNumArps> arpOutCounts {};
             for (int a = 0; a < kNumArps; ++a)
                 arpOutCounts[static_cast<size_t> (a)] = engines[static_cast<size_t> (a)].processBlock (
                     rawEvents, rawCount, numSamples, transport, arpOut[static_cast<size_t> (a)]);
 
-            // 4. Construir cola unificada sample-accurate para los 5 streams (0=NONE, 1..4=ARP)
             std::array<ArpEvent, 256> schedule {};
             int schedCount = 0;
 
@@ -403,7 +397,6 @@ namespace arp_core
             std::sort (schedule.begin(), schedule.begin() + schedCount,
                        [] (const ArpEvent& a, const ArpEvent& b) { return a.sampleOffset < b.sampleOffset; });
 
-            // 5. Preparar MIDI de Noise segun su routing propio
             const int noiseRoute = unitRouteAtomics[static_cast<size_t> (kNoiseRouteIndex)].load (std::memory_order_relaxed);
             outNoiseMidi.clear();
             for (int i = 0; i < schedCount; ++i)
@@ -419,7 +412,6 @@ namespace arp_core
                     outNoiseMidi.addEvent (juce::MidiMessage::allNotesOff (1), ev.sampleOffset);
             }
 
-            // 6. Render por sub-bloques exactos (sample-accurate)
             int cursor = 0;
             for (int i = 0; i < schedCount; ++i)
             {
