@@ -14,7 +14,7 @@ namespace arp_ui
     inline constexpr int kDesignW  = 1000;
     inline constexpr int kDesignH  = 478;
     inline constexpr int kSeqRows  = 16;
-    inline constexpr int kGutterW  = 52;
+    inline constexpr int kGutterW  = 66;
     inline constexpr int kArpMinTr = -24;
     inline constexpr int kArpMaxTr = 24;
 
@@ -731,12 +731,12 @@ namespace arp_ui
         {
             if (hoverRuler)
             {
-                g.setColour (accent.withAlpha (0.35f));
-                g.drawRoundedRectangle (gutterArea.expanded (1.0f), 3.0f, 1.2f);
+                g.setColour (accent.withAlpha (0.45f));
+                g.drawRoundedRectangle (gutterArea.expanded (1.0f), 3.0f, 1.3f);
             }
-            g.setFont (juce::Font (juce::FontOptions (7.0f * s, juce::Font::bold)));
-            g.setColour (accent.withAlpha (hoverRuler ? 0.95f : 0.45f));
-            g.drawText ("^", juce::Rectangle<float> (gutterArea.getX(), gutterArea.getY() - 12.0f * s, gutterArea.getWidth(), 10.0f * s),
+            g.setFont (juce::Font (juce::FontOptions (9.0f * s, juce::Font::bold)));
+            g.setColour (accent.withAlpha (hoverRuler ? 1.0f : 0.65f));
+            g.drawText ("^", juce::Rectangle<float> (gutterArea.getX(), gutterArea.getY() - 13.0f * s, gutterArea.getWidth(), 11.0f * s),
                         juce::Justification::centred, false);
         }
 
@@ -762,14 +762,26 @@ namespace arp_ui
                 g.fillRect (gridArea.getX(), y, gridArea.getWidth(), rowH);
 
                 auto keyRect = juce::Rectangle<float> (gutterArea.getX(), y + 0.5f, gutterArea.getWidth() - 1.0f, rowH - 1.0f);
-                g.setColour (isRoot ? accent.withAlpha (0.34f)
-                                    : (isOct ? juce::Colour (0xff273042) : juce::Colour (0xff191d26)));
+                g.setColour (isRoot ? accent.withAlpha (0.42f)
+                                    : (isOct ? juce::Colour (0xff2c364b)
+                                             : ((r & 1) == 0 ? juce::Colour (0xff1f2431) : juce::Colour (0xff181c26))));
                 g.fillRoundedRectangle (keyRect, 2.0f);
+                if (isRoot)
+                {
+                    g.setColour (accent.withAlpha (0.75f));
+                    g.drawRoundedRectangle (keyRect, 2.0f, 0.9f);
+                }
+                else if (isOct)
+                {
+                    g.setColour (juce::Colours::white.withAlpha (0.22f));
+                    g.drawRoundedRectangle (keyRect, 2.0f, 0.7f);
+                }
 
-                g.setFont (juce::Font (juce::FontOptions (isRoot ? 7.8f * s : 8.2f * s, (isRoot || isOct) ? juce::Font::bold : juce::Font::plain)));
-                g.setColour (isRoot ? accent.brighter (0.4f)
-                                    : (isOct ? juce::Colours::white.withAlpha (0.85f) : juce::Colours::white.withAlpha (0.50f)));
-                g.drawText (transposeName (st), keyRect.reduced (2.0f, 0.0f), juce::Justification::centredRight, false);
+                g.setFont (juce::Font (juce::FontOptions (isRoot ? 9.8f * s : 10.6f * s, juce::Font::bold)));
+                g.setColour (isRoot ? accent.interpolatedWith (juce::Colours::white, 0.45f)
+                                    : (isOct ? juce::Colours::white.withAlpha (0.96f)
+                                             : juce::Colours::white.withAlpha (0.78f)));
+                g.drawText (transposeName (st), keyRect.reduced (4.0f, 0.0f), juce::Justification::centredRight, false);
 
                 g.setColour (isRoot ? accent.withAlpha (0.40f) : juce::Colour (0xff222835));
                 g.drawHorizontalLine (juce::roundToInt (y), gridArea.getX(), gridArea.getRight());
@@ -850,11 +862,25 @@ namespace arp_ui
                 g.fillRect (gridArea.getX(), y, gridArea.getWidth(), rowH);
 
                 auto keyRect = juce::Rectangle<float> (gutterArea.getX(), y + 0.5f, gutterArea.getWidth() - 1.0f, rowH - 1.0f);
-                g.setColour (blk ? juce::Colour (0xff12151c) : (isC ? accent.withAlpha (0.24f) : juce::Colour (0xff252b38)));
+                g.setColour (blk ? juce::Colour (0xff141821)
+                                 : (isC ? accent.withAlpha (0.34f) : juce::Colour (0xff2b3344)));
                 g.fillRoundedRectangle (keyRect, 2.0f);
-                g.setFont (juce::Font (juce::FontOptions (8.5f * s, isC ? juce::Font::bold : juce::Font::plain)));
-                g.setColour (isC ? accent.brighter (0.30f) : juce::Colours::white.withAlpha (blk ? 0.38f : 0.72f));
-                g.drawText (noteName (midiNote), keyRect.reduced (2.0f, 0.0f), juce::Justification::centredRight, false);
+                if (isC)
+                {
+                    g.setColour (accent.withAlpha (0.75f));
+                    g.drawRoundedRectangle (keyRect, 2.0f, 0.9f);
+                }
+                else if (blk)
+                {
+                    g.setColour (juce::Colour (0xff252c3a));
+                    g.drawRoundedRectangle (keyRect, 2.0f, 0.6f);
+                }
+
+                g.setFont (juce::Font (juce::FontOptions (blk ? 10.0f * s : 10.8f * s,
+                                                          blk ? juce::Font::plain : juce::Font::bold)));
+                g.setColour (isC ? accent.interpolatedWith (juce::Colours::white, 0.45f)
+                                 : juce::Colours::white.withAlpha (blk ? 0.72f : 0.94f));
+                g.drawText (noteName (midiNote), keyRect.reduced (4.0f, 0.0f), juce::Justification::centredRight, false);
 
                 g.setColour (isC ? accent.withAlpha (0.28f) : juce::Colour (0xff232936));
                 g.drawHorizontalLine (juce::roundToInt (y), gridArea.getX(), gridArea.getRight());
@@ -943,7 +969,7 @@ namespace arp_ui
                             float s)
         {
             g.setColour (accent.withAlpha (0.85f));
-            g.setFont (juce::Font (juce::FontOptions (9.5f * s, juce::Font::bold)));
+            g.setFont (juce::Font (juce::FontOptions (10.0f * s, juce::Font::bold)));
             g.drawText ("MIDI\nCLIP", gutterArea, juce::Justification::centred);
 
             const auto clip = engine->getMidiClipSlot().getMessageOwner();
@@ -1066,8 +1092,8 @@ namespace arp_ui
             const auto laneArea = getLaneArea();
             const auto gutterArea = bounds.withWidth (gutterW).reduced (2.0f, 2.0f);
 
-            g.setColour (accent.withAlpha (0.90f));
-            g.setFont (juce::Font (juce::FontOptions (9.0f * s, juce::Font::bold)));
+            g.setColour (accent.withAlpha (0.95f));
+            g.setFont (juce::Font (juce::FontOptions (9.8f * s, juce::Font::bold)));
             g.drawText (title, gutterArea, juce::Justification::centred);
 
             if (engine == nullptr)
@@ -1145,8 +1171,7 @@ namespace arp_ui
             const float norm = (px - area.getX()) / std::max (1.0f, area.getWidth());
             return std::clamp ((int) std::floor (norm * (float) numSteps), 0, numSteps - 1);
         }
-
-        void applyAt (juce::Point<float> pos)
+void applyAt (juce::Point<float> pos)
         {
             if (engine == nullptr)
                 return;
@@ -1207,7 +1232,7 @@ namespace arp_ui
             const auto area = getArea();
             const float halfH = area.getHeight() * 0.5f;
 
-            g.setFont (juce::Font (juce::FontOptions (8.5f * s, juce::Font::bold)));
+            g.setFont (juce::Font (juce::FontOptions (9.2f * s, juce::Font::bold)));
             g.setColour (juce::Colours::white.withAlpha (0.85f));
             g.drawText ("TIE",   juce::Rectangle<float> (2.0f, area.getY(), gutterW - 4.0f, halfH), juce::Justification::centred);
             g.setColour (juce::Colour (0xffffe066));
