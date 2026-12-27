@@ -144,7 +144,6 @@ namespace arp_ui
             }
         }
 
-        // --- FileDragAndDropTarget (.mid / .midi) ---
         bool isInterestedInFileDrag (const juce::StringArray& files) override
         {
             for (const auto& f : files)
@@ -332,7 +331,6 @@ namespace arp_ui
                 return;
             }
 
-            // Modo SEQ (piano roll polifonico con notas estirables por borde IZQ/DER)
             int hitStart = -1, hitNote = -1, hitLen = 1;
             SeqHitZone zone = SeqHitZone::None;
             const bool hitExisting = findSeqNoteHit (e.position, gridArea, hitStart, hitNote, hitLen, zone);
@@ -367,7 +365,6 @@ namespace arp_ui
                 return;
             }
 
-            // Crear nota nueva (y permitir estirarla hacia la derecha inmediatamente arrastrando)
             const int note = getMidiNoteAtY (e.position.y, gridArea);
             if (note < 0 || note > 127)
                 return;
@@ -379,7 +376,7 @@ namespace arp_ui
             seqDragNote    = note;
             seqCurrentLen  = 1;
             seqFixedEnd    = stepIdx;
-            seqDragMoved   = true; // recien creada: soltar no debe borrarla
+            seqDragMoved   = true;
             commit();
         }
 
@@ -585,7 +582,6 @@ namespace arp_ui
             const float rowH = gridArea.getHeight() / (float) kSeqRows;
             const float padX = (numSteps > 32) ? 0.5f : 1.5f;
 
-            // Recorrer de derecha a izquierda para priorizar notas que empiezan encima si se solapan
             for (int c = numSteps - 1; c >= 0; --c)
             {
                 const auto& st = pattern.steps[(size_t) c];
@@ -848,7 +844,6 @@ namespace arp_ui
             const float colW = gridArea.getWidth() / (float) numSteps;
             const float rowH = gridArea.getHeight() / (float) kSeqRows;
 
-            // Filas (piano gutter + fondo)
             for (int r = 0; r < kSeqRows; ++r)
             {
                 const int midiNote = seqBaseNote + (kSeqRows - 1 - r);
@@ -872,7 +867,6 @@ namespace arp_ui
 
             paintRulerBorderHints (g, gutterArea, s);
 
-            // Rejilla vertical + playhead
             for (int c = 0; c < numSteps; ++c)
             {
                 const float x = gridArea.getX() + (float) c * colW;
@@ -891,7 +885,6 @@ namespace arp_ui
                 g.drawVerticalLine (juce::roundToInt (x), gridArea.getY(), gridArea.getBottom());
             }
 
-            // Notas estirables (se dibujan encima de las lineas de columna para ver su longitud continua real)
             const float padX = (numSteps > 32) ? 0.5f : 1.5f;
             for (int c = 0; c < numSteps; ++c)
             {
@@ -939,7 +932,6 @@ namespace arp_ui
                         g.drawRoundedRectangle (noteRect, numSteps > 32 ? 1.5f : 3.0f, 0.8f);
                     }
 
-                    // Asas sutiles en bordes izquierdo y derecho para estirar la nota
                     if (nw >= 18.0f)
                     {
                         g.setColour (juce::Colours::white.withAlpha (0.65f));
@@ -1010,8 +1002,8 @@ namespace arp_ui
         arp_core::ArpEngine* engine = nullptr;
         int   slotIdx = 0;
         int   numSteps = 16;
-        int   seqBaseNote = 48;   // C3..D#4
-        int   arpBaseOffset = -7; // 0 ARP en el centro de la rejilla
+        int   seqBaseNote = 48;
+        int   arpBaseOffset = -7;
         int   playheadStep = -1;
         float playheadPhase = 0.0f;
         bool  isSeq = false;
@@ -1163,7 +1155,7 @@ namespace arp_ui
             if (engine == nullptr)
                 return;
             const auto area = getLaneArea();
-            if (! area.withExpanded (0.0f, 6.0f).contains (pos))
+            if (! area.expanded (0.0f, 6.0f).contains (pos))
                 return;
             const int stepIdx = getStepAtX (pos.x, area);
             if (stepIdx < 0 || stepIdx >= numSteps)
@@ -1244,7 +1236,6 @@ namespace arp_ui
                 g.fillRoundedRectangle (sldRect, numSteps > 32 ? 1.0f : 2.5f);
             }
 
-            // Barras continuas estirables para TIE
             int c = 0;
             while (c < numSteps)
             {
@@ -1544,7 +1535,6 @@ public:
             addAndMakeVisible (tabBtn[i]);
         }
 
-        // Switch segmentado: ARP | SEQ
         engineArpBtn.setButtonText ("ARP");
         engineSeqBtn.setButtonText ("SEQ");
         engineArpBtn.onClick = [this] { setEngineParam (0); };
@@ -1952,7 +1942,6 @@ private:
         const bool isSeq      = (engineMode == 1);
         const bool isPlayback = (playModeIdx == static_cast<int> (arp_core::PlayMode::Playback));
 
-        // En modo SEQ (Pattern) no se usan los modos Up/Down/etc. (solo se habilita en ARP o en Playback .mid)
         const bool modeActive = (! isSeq) || isPlayback;
         modeBox.setEnabled (modeActive);
         modeBox.setAlpha   (modeActive ? 1.0f : 0.35f);
@@ -2168,3 +2157,88 @@ private:
         juce::Component::SafePointer<ArpsPage> safe (this);
         const int idx = activeArp;
         fileChooser->launchAsync (juce::FileBrowserComponent::openMode
+                                      | juce::FileBrowserComponent::canSelectFiles,
+                                  [safe, idx] (const juce::FileChooser& fc)
+        {
+            if (safe == nullptr)
+                return;
+            const auto f = fc.getResult();
+            if (! f.existsAsFile())
+                return;
+
+            auto xml = juce::parseXML (f);
+            if (xml == nullptr || ! xml->hasTagName ("DiffraktArpPreset"))
+                return;
+
+            const auto p = arp_core::arpPrefix (idx);
+            if (auto* prmXml = xml->getChildByName ("Params"))
+            {
+                static const char* const kIds[] = {
+                    "on", "engine", "mode", "steps", "octave", "sync",
+                    "rate_div", "rate_feel", "free_hz", "length", "swing", "slide", "latch", "slot"
+                };
+                for (const char* id : kIds)
+                {
+                    if (prmXml->hasAttribute (id))
+                    {
+                        if (auto* prm = safe->apvts.getParameter (p + id))
+                        {
+                            const float val = (float) prmXml->getDoubleAttribute (id);
+                            prm->beginChangeGesture();
+                            prm->setValueNotifyingHost (prm->convertTo0to1 (val));
+                            prm->endChangeGesture();
+                        }
+                    }
+                }
+            }
+
+            if (auto* bankXml = xml->getChildByName ("Bank"))
+            {
+                auto& eng = safe->arpSystem.getEngine (idx);
+                if (eng.getEditableBank().deserialise (bankXml->getAllSubText()))
+                    eng.commitBank();
+            }
+
+            safe->refreshContext();
+        });
+    }
+
+    juce::AudioProcessorValueTreeState& apvts;
+    arp_core::ArpSystem& arpSystem;
+
+    int  activeArp     = 0;
+    int  activeSlot    = 0;
+    int  numSteps      = 16;
+    int  engineMode    = 0;
+    int  playModeIdx   = 0;
+    int  seqBaseNote   = 48;
+    int  arpBaseOffset = -7;
+    bool syncEnabled   = true;
+
+    juce::TextButton tabBtn[arp_core::kNumArps];
+    juce::TextButton engineArpBtn, engineSeqBtn;
+    juce::TextButton onBtn, latchBtn, syncBtn, presetsBtn;
+
+    juce::Label    modeCap, stepsCap, octCap, rateCap, lengthCap, swingCap, slideCap;
+    juce::ComboBox modeBox, divBox, feelBox;
+    juce::Slider   stepsSlider, octSlider, freeHzSlider, lengthSlider, swingSlider, slideSlider;
+
+    juce::TextButton slotBtn[arp_core::kNumPatternSlots];
+    juce::TextButton lenBtn[4];
+    juce::TextButton rotLeftBtn, rotRightBtn, euclidBtn, rndBtn, clearBtn;
+    juce::TextButton octDownBtn, octUpBtn, loadMidBtn, clearMidBtn;
+    juce::Label      clipNameLabel;
+
+    arp_ui::ArpGridCanvas    grid;
+    arp_ui::ArpVeloLane      velo1Lane { 0, "VELO 1" };
+    arp_ui::ArpVeloLane      velo2Lane { 1, "VELO 2" };
+    arp_ui::ArpTieSlideStrip tieSlideStrip;
+
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>   onAttach, latchAttach, syncAttach;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> modeAttach, divAttach, feelAttach;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>   stepsAttach, octAttach, freeHzAttach,
+                                                                            lengthAttach, swingAttach, slideAttach;
+    std::unique_ptr<juce::ParameterAttachment> engineParamAttach, modeParamAttach, syncWatchAttach,
+                                               stepsWatchAttach, slotParamAttach;
+    std::unique_ptr<juce::FileChooser> fileChooser;
+};
