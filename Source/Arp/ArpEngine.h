@@ -17,7 +17,8 @@ namespace arp_core
         explicit ArpEngine (int idx = 0) : arpIndex (idx)
         {
             uiArpBank.initDefaults();
-            uiSeqBank.initDefaults();
+            for (auto& slot : uiSeqBank.slots)
+                slot.clearAll();
             tripleArpBank.publish (uiArpBank);
             tripleSeqBank.publish (uiSeqBank);
             noteVelocities.fill (0.85f);
