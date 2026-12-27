@@ -650,6 +650,8 @@ void WTOscillator::resetPhase(float phase01)
     phase = phase01 - std::floor(phase01);
     oneShotFinished = false;
     oneShotCycles = 0;
+    harmCooldown = 0;
+    modalCooldown = 0;
     pmPrev0 = 0.0f;
     pmPrev1 = 0.0f;
     smoothedPosition = targetPosition;
@@ -774,11 +776,19 @@ void WTOscillator::updateModalIncrements() noexcept
     float rawEnergy = 0.0f;
     float shapedEnergy = 0.0f;
 
+    // las potencias solo cambian si cambia la cantidad de warp (no con el tono)
+    if (warpMode == WarpInharmonic && expPower != inharmonicRatioPower)
+    {
+        for (int k = 1; k <= kModalHarmonics; ++k)
+            inharmonicRatio[static_cast<size_t>(k - 1)] = std::pow(static_cast<float>(k), expPower);
+        inharmonicRatioPower = expPower;
+    }
+
     for (int k = 1; k <= kModalHarmonics; ++k)
     {
         float dtK = 0.0f;
         if (warpMode == WarpInharmonic)
-            dtK = inc * std::pow(static_cast<float>(k), expPower);
+            dtK = inc * inharmonicRatio[static_cast<size_t>(k - 1)];
         else if (warpMode == WarpFreqShift)
             dtK = inc * static_cast<float>(k) + shiftDt;
         else
@@ -989,7 +999,14 @@ void WTOscillator::updateControl()
 
     if (isModalWarp() && warpAmount > 0.001f)
     {
-        updateModalSpectrum();
+        // updateControl llega cada 16 muestras: el espectro (FFT) basta 1 de cada 8 veces
+        if (modalCooldown <= 0 || lastFftWt != wavetable.get())
+        {
+            updateModalSpectrum();
+            modalCooldown = kRebuildInterval / 16;
+        }
+        --modalCooldown;
+
         if (modalIncsDirty)
             updateModalIncrements();
     }
@@ -1069,8 +1086,13 @@ float WTOscillator::processModalSample() noexcept
 
 float WTOscillator::processHarmonicSample() noexcept
 {
-    if (harmCacheDirty)
+    if (harmCacheDirty && harmCooldown <= 0)
+    {
         updateHarmonicCycles();
+        harmCooldown = kRebuildInterval;
+    }
+    if (harmCooldown > 0)
+        --harmCooldown;
 
     const float y0 = readHarmonic(harmCycle0.data(), phase * static_cast<float>(harmH0));
     float y = y0;

@@ -202,6 +202,13 @@ private:
     bool spectralMode = false;
     bool oneShot = false;
     bool oneShotFinished = false;
+    // Las cachés de los modos caros se reconstruyen como mucho cada 128 muestras
+    static constexpr int kRebuildInterval = 128;
+    int harmCooldown = 0;
+    int modalCooldown = 0;
+    std::array<float, kModalHarmonics> inharmonicRatio {};
+    float inharmonicRatioPower = -1.0f;
+
     int oneShotCycles = 0;   // ciclos ya reproducidos en ONE SHOT
 
     // Un frame del WAV original por ciclo (minimo 16 para que una tabla de un ciclo se oiga)
