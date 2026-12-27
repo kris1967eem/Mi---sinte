@@ -20,6 +20,7 @@
 #include "KloudsParams.h"
 #include "Wavetable/WTParams.h"
 #include "SynthVoice.h"
+#include "Arp/ArpParameters.h"
 
 namespace diffrakt_layout
 {
@@ -254,9 +255,9 @@ namespace diffrakt_layout
         StutterParams::addStutterParameters (layout);
         FxSeqParams::addParameters (layout);
 
+        // 11. Arpegiadores / Secuenciadores (ARP 1..4)
+        arp_core::addParameters (layout);
+
         return layout;
     }
 }
-
-
-

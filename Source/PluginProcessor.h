@@ -17,11 +17,14 @@
 #include "FrakmentsCore.h"
 #include "KloudsCore.h"
 #include "SynthVoice.h"
+#include "Arp/ArpSystem.h"
 
 class MiSinteProcessor : public juce::AudioProcessor
 {
 public:
     MsegEngine& getMsegEngine() noexcept { return *msegEngine; }
+    arp_core::ArpSystem& getArpSystem() noexcept { return arpSystem; }
+    const arp_core::ArpSystem& getArpSystem() const noexcept { return arpSystem; }
 
     MiSinteProcessor();
     ~MiSinteProcessor() override = default;
@@ -167,7 +170,7 @@ public:
     bool loadLfoWave (int index, const juce::File& file);
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
-    juce::Synthesiser synth;
+    arp_core::DiffraktSynth synth;
     float lastGain = 0.7f;
     std::atomic<float> lastNote { -1.0f };
     std::atomic<float> hostBpm { 120.0f };
@@ -210,6 +213,8 @@ private:
     ChordCapture chordCapture;
     GlobalLfoBank globalLfo;
     std::unique_ptr<MsegEngine> msegEngine;
+    arp_core::ArpSystem arpSystem;
+    juce::MidiBuffer arpNoiseMidi;
     std::atomic<int> noteCounter { 0 };
 
     juce::MidiKeyboardState keyboardState;

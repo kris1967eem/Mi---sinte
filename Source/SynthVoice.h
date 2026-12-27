@@ -22,7 +22,6 @@
 constexpr int kLfoTableSize = 2048;
 constexpr int kNumLfos = 4;
 constexpr int kLfoControlRate = 16;
-constexpr int kMaxWtTails = 8;   // notas recientes que conservan su release en wavetable
 constexpr int kMaxGlobalSteps = 2048;
 
 inline constexpr int kNumLfoSyncDivs = 18;
@@ -123,12 +122,14 @@ struct OscUnitParams
     FilterDisplayState*       dispFilter = nullptr;
     WtDisplayState*           dispWt     = nullptr;
     juce::AudioBuffer<float>* busBuffer  = nullptr;
+    const std::atomic<int>*   arpRoute   = nullptr;   // 0=NONE, 1..4=ARP 1..4
 };
 struct VoiceParams
 {
     OscUnitParams units[diffrakt::kNumLayers][diffrakt::kNumOscKinds];
     SamplerParams sampler;
     juce::AudioBuffer<float>* samplerBusBuffer = nullptr;
+    const std::atomic<int>*   samplerArpRoute  = nullptr;   // 0=NONE, 1..4=ARP 1..4
 
     std::atomic<float>* lfoWave[kNumLfos]       {};
     std::atomic<float>* lfoRate[kNumLfos]       {};
@@ -475,6 +476,61 @@ public:
         samplerEngine.setData (data);
     }
 
+    void setOwnerStream (int stream) noexcept { ownerStream = stream; }
+    int getOwnerStream() const noexcept { return ownerStream; }
+
+    void setNextArpMeta (float velo2, float slideOverrideSec) noexcept
+    {
+        arpVelo2 = juce::jlimit (0.0f, 1.0f, velo2);
+        arpSlideOverrideSec = slideOverrideSec;
+    }
+
+    float getArpVelo2() const noexcept { return arpVelo2; }
+
+    void triggerLegato (int midiNote, float velocity, float velo2, float slideOverrideSec)
+    {
+        targetNote = (double) midiNote;
+        noteHeld = true;
+        level = velocity * 0.2f;
+        arpVelo2 = juce::jlimit (0.0f, 1.0f, velo2);
+        arpSlideOverrideSec = slideOverrideSec;
+        msegVelocity = velocity;
+        msegNote = midiNote;
+        params.lastNote->store ((float) midiNote);
+    }
+
+    void releaseUnitIfStream (int unitIdx, int oldStream)
+    {
+        if (ownerStream != oldStream)
+            return;
+
+        if (unitIdx == diffrakt::kNumLayers * diffrakt::kNumOscKinds + 1)
+        {
+            samplerEngine.noteOff (true, params.sampler);
+            return;
+        }
+
+        if (unitIdx < 0 || unitIdx >= diffrakt::kNumLayers * diffrakt::kNumOscKinds)
+            return;
+
+        const int layer = unitIdx / diffrakt::kNumOscKinds;
+        const int osc   = unitIdx % diffrakt::kNumOscKinds;
+        auto& rt = units[(size_t) layer][(size_t) osc];
+        if (! rt.activeInNote)
+            return;
+
+        if (osc == diffrakt::OscFM)
+        {
+            for (auto& fm : fmOscs[(size_t) layer])
+                fm.noteOff (true);
+        }
+        else
+        {
+            rt.adsr.noteOff();
+        }
+        rt.filterAdsr.noteOff();
+    }
+
     bool canPlaySound (juce::SynthesiserSound* s) override
     {
         return dynamic_cast<SynthSound*> (s) != nullptr;
@@ -538,7 +594,8 @@ public:
                 auto& rt = units[(size_t) layer][(size_t) osc];
 
                 const bool isImplemented = (osc == diffrakt::OscVA || osc == diffrakt::OscWT || osc == diffrakt::OscFM || osc == diffrakt::OscGRA || osc == diffrakt::OscSP || osc == diffrakt::OscFRK || osc == diffrakt::OscKLD);
-                const bool isOn = isImplemented && (up.on != nullptr) && (up.on->load (std::memory_order_relaxed) > 0.5f);
+                const bool routeMatches = matchesStream (up.arpRoute, ownerStream);
+                const bool isOn = isImplemented && routeMatches && (up.on != nullptr) && (up.on->load (std::memory_order_relaxed) > 0.5f);
 
                 rt.activeInNote = isOn;
                 rt.filter.reset();
@@ -555,7 +612,9 @@ public:
                     continue;
                 }
 
-                const double glideTime = (up.glide != nullptr) ? (double) up.glide->load() : 0.0;
+                const double glideTime = (arpSlideOverrideSec >= 0.0f)
+                                             ? (double) arpSlideOverrideSec
+                                             : ((up.glide != nullptr) ? (double) up.glide->load() : 0.0);
                 rt.glideNote = (glideTime > 0.0005 && last >= 0.0) ? last : targetNote;
 
                 const int n = juce::jlimit (1, kMaxUnison, (up.unison != nullptr) ? (int) up.unison->load() : 1);
@@ -615,7 +674,8 @@ public:
             }
         }
 
-        const bool smpOn = (params.sampler.on != nullptr) && (params.sampler.on->load (std::memory_order_relaxed) > 0.5f);
+        const bool smpRouteMatches = matchesStream (params.samplerArpRoute, ownerStream);
+        const bool smpOn = smpRouteMatches && (params.sampler.on != nullptr) && (params.sampler.on->load (std::memory_order_relaxed) > 0.5f);
         if (smpOn)
             samplerEngine.startNote (midiNote, velocity, params.sampler);
         else
@@ -692,6 +752,7 @@ public:
                         granEngines[(size_t) layer].reset();
                 }
             samplerEngine.reset();
+            arpSlideOverrideSec = -1.0f;
             clearCurrentNote();
         }
     }
@@ -743,7 +804,9 @@ public:
                     const auto& up = params.units[layer][osc];
                     auto& rt = units[(size_t) layer][(size_t) osc];
 
-                    const bool isOn = (up.on != nullptr) && (up.on->load (std::memory_order_relaxed) > 0.5f);
+                    const bool isOn = matchesStream (up.arpRoute, ownerStream)
+                                   && (up.on != nullptr)
+                                   && (up.on->load (std::memory_order_relaxed) > 0.5f);
                     if (! isOn)
                     {
                         rt.activeInNote = false;
@@ -814,12 +877,6 @@ public:
                     else
                     {
                         updateUnitEnvelopes (up, rt);
-                        // wavetable: como mucho las ultimas notas conservan su cola completa,
-                        // las mas antiguas se apagan rapido para no disparar la CPU
-                        if (osc == diffrakt::OscWT && ! noteHeld
-                            && params.noteCounter->load (std::memory_order_relaxed) - noteId >= kMaxWtTails)
-                            rt.adsr.setParameters (rt.instantAttack ? 0.0f : up.attack->load(), up.decay->load(), up.sustain->load(), 0.02f);
-
                         if (! rt.adsr.isActive())
                         {
                             rt.activeInNote = false;
@@ -834,6 +891,9 @@ public:
 
             if (samplerEngine.isActive())
             {
+                if (! matchesStream (params.samplerArpRoute, ownerStream))
+                    samplerEngine.noteOff (true, params.sampler);
+
                 auto& targetBuf = (params.samplerBusBuffer != nullptr && params.samplerBusBuffer->getNumSamples() >= out.getNumSamples())
                                       ? *params.samplerBusBuffer
                                       : out;
@@ -860,7 +920,10 @@ public:
             }
 
         if (! anyAlive)
+        {
+            arpSlideOverrideSec = -1.0f;
             clearCurrentNote();
+        }
     }
 private:
     static constexpr int kNumModes = 10;
@@ -930,6 +993,12 @@ private:
         int activeUnisonCount = 1;
         bool activeInNote = false;
     };
+
+    static bool matchesStream (const std::atomic<int>* routePtr, int stream) noexcept
+    {
+        const int r = (routePtr != nullptr) ? routePtr->load (std::memory_order_relaxed) : 0;
+        return r == stream;
+    }
 
     static double frac (double x) { return x - std::floor (x); }
 
@@ -1096,7 +1165,9 @@ private:
     }
     void controlUpdateUnit (const OscUnitParams& up, OscUnitRuntime& rt, double sr, int n, int stepSamples, bool single = false)
     {
-        const double glideTime = (double) up.glide->load();
+        const double glideTime = (arpSlideOverrideSec >= 0.0f)
+                                     ? (double) arpSlideOverrideSec
+                                     : (double) up.glide->load();
         const double driftAmt  = single ? 0.0 : (double) up.drift->load();
         const int mode = single ? 0 : juce::jlimit (0, kNumModes - 1, (int) up.unisonMode->load());
         const double detuneCents = single ? 0.0 : (double) up.detune->load();
@@ -1733,4 +1804,8 @@ private:
     float bendSemitones = 0.0f;
     float level = 0.0f;
     int noteId = 0;
+
+    int ownerStream = 0;
+    float arpVelo2 = 1.0f;
+    float arpSlideOverrideSec = -1.0f;
 };

@@ -129,6 +129,7 @@ MiSinteProcessor::MiSinteProcessor()
             const size_t rIdx = (size_t) (layer * diffrakt::kNumOscKinds + osc);
             unitBusBuffers[rIdx].setSize (2, 2048);
             u.busBuffer = &unitBusBuffers[rIdx];
+            u.arpRoute  = arpSystem.getUnitRoutePtr ((int) rIdx);
             unitOnRaws[rIdx] = u.on;
             unitPanRaws[rIdx] = apvts.getRawParameterValue (p + "pan");
             for (int fx = 0; fx < 10; ++fx)
@@ -208,6 +209,7 @@ MiSinteProcessor::MiSinteProcessor()
     vp.sampler.data           = samplerData;
     vp.sampler.dispPlayhead01 = &samplerPlayhead01;
     vp.sampler.dispFilter     = &samplerFilterDisplay;
+    vp.samplerArpRoute        = arpSystem.getUnitRoutePtr (arp_core::kSamplerRouteIndex);
 
     {
         const size_t sIdx = (size_t) (diffrakt::kNumLayers * diffrakt::kNumOscKinds + 1);
@@ -248,6 +250,7 @@ MiSinteProcessor::MiSinteProcessor()
     vp.msegEngine     = msegEngine.get();
 
     globalLfo.setParams (vp);
+    arpSystem.bindParams (apvts);
     effectChain.setLastNotePtr (&lastNote);
     effectChain.setModule (EffectId::Distortion, std::make_unique<DistortionModule> (apvts));
     effectChain.setModule (EffectId::Equalizer,  std::make_unique<EqModule> (apvts));
@@ -335,6 +338,8 @@ void MiSinteProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 
     globalLfo.prepare (sampleRate);
     msegEngine->prepare (sampleRate, samplesPerBlock);
+    arpSystem.prepare (sampleRate, samplesPerBlock);
+    arpNoiseMidi.ensureSize (4096);
     lastGain = apvts.getRawParameterValue ("volume")->load();
     effectChain.prepare (sampleRate, samplesPerBlock);
 }
@@ -394,32 +399,34 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     effectChain.setKeyTrigger (keyTrigger);
 
     float currentBpm = 120.0f;
+    arp_core::ArpTransportInfo transport;
     if (auto* hostPlayHead = getPlayHead()) {
         if (auto pos = hostPlayHead->getPosition()) {
-            effectChain.setTransport (pos->getPpqPosition().orFallback (0.0),
-                                      pos->getIsPlaying() && pos->getPpqPosition().hasValue());
+            const double ppq = pos->getPpqPosition().orFallback (0.0);
+            const bool hasPpq = pos->getPpqPosition().hasValue();
+            const bool isPlaying = pos->getIsPlaying();
+            effectChain.setTransport (ppq, isPlaying && hasPpq);
+            transport.hasPosition = hasPpq;
+            transport.isPlaying = isPlaying;
+            transport.ppqPosition = ppq;
             if (auto bpm = pos->getBpm()) {
                 currentBpm = juce::jlimit (20.0f, 300.0f, static_cast<float> (*bpm));
             }
+            if (auto ppqBar = pos->getPpqPositionOfLastBarStart())
+                transport.ppqLastBarStart = *ppqBar;
         }
     }
+    transport.bpm = (double) currentBpm;
     hostBpm.store (currentBpm, std::memory_order_relaxed);
 
     const int polyIdx = juce::jlimit (0, 3, (int) apvts.getRawParameterValue ("polyphony")->load (std::memory_order_relaxed));
     static constexpr int kPolyMap[4] = { 4, 8, 12, 16 };
     const int maxPoly = kPolyMap[polyIdx];
+    synth.setMaxPolyphony (maxPoly);
     int activeVoicesNow = 0;
     for (int v = 0; v < synth.getNumVoices(); ++v)
-    {
-        auto* voice = synth.getVoice (v);
-        if (voice->isVoiceActive())
-        {
-            if (activeVoicesNow >= maxPoly)
-                voice->stopNote (0.0f, false);
-            else
-                ++activeVoicesNow;
-        }
-    }
+        if (synth.getVoice (v)->isVoiceActive())
+            ++activeVoicesNow;
 
     int retrigSample = -1;
     if (activeVoicesNow == 0) {
@@ -431,9 +438,6 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         }
     }
 
-    const bool noiseOn = (noiseParams.on != nullptr) && (noiseParams.on->load (std::memory_order_relaxed) > 0.5f);
-    noiseEngine.processMidi (midi, noiseOn);
-
     chordCapture.process (midi, buffer.getNumSamples(), getSampleRate(), userChord);
     globalLfo.renderBlock (buffer.getNumSamples(), retrigSample);
     msegEngine->processBlock (midi, buffer.getNumSamples(), currentBpm);
@@ -444,7 +448,10 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         if (b.getNumSamples() >= numSamples)
             b.clear (0, numSamples);
 
-    synth.renderNextBlock (buffer, midi, 0, numSamples);
+    const bool noiseOn = (noiseParams.on != nullptr) && (noiseParams.on->load (std::memory_order_relaxed) > 0.5f);
+    arpNoiseMidi.clear();
+    arpSystem.processBlock (midi, buffer, arpNoiseMidi, synth, transport, numSamples);
+    noiseEngine.processMidi (arpNoiseMidi, noiseOn);
 
     {
         const size_t nIdx = (size_t) (diffrakt::kNumLayers * diffrakt::kNumOscKinds);
@@ -710,6 +717,8 @@ void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData) {
     state.setProperty ("cfNoise", noiseCustomFilter.serialiseBothSlots(), nullptr);
     state.setProperty ("cfSampler", samplerCustomFilter.serialiseBothSlots(), nullptr);
 
+    arpSystem.saveState (state);
+
     std::unique_ptr<juce::XmlElement> xml (state.createXml());
     copyXmlToBinary (*xml, destData);
 }
@@ -752,6 +761,7 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
         apvts.replaceState (restored);
         effectChain.getSequencer().load();
         msegEngine->load();
+        arpSystem.loadState (restored);
 
         // Espectros del oscilador espectral
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
