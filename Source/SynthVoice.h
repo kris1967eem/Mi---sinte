@@ -22,6 +22,7 @@
 constexpr int kLfoTableSize = 2048;
 constexpr int kNumLfos = 4;
 constexpr int kLfoControlRate = 16;
+constexpr int kMaxWtTails = 8;   // notas recientes que conservan su release en wavetable
 constexpr int kMaxGlobalSteps = 2048;
 
 inline constexpr int kNumLfoSyncDivs = 18;
@@ -813,6 +814,12 @@ public:
                     else
                     {
                         updateUnitEnvelopes (up, rt);
+                        // wavetable: como mucho las ultimas notas conservan su cola completa,
+                        // las mas antiguas se apagan rapido para no disparar la CPU
+                        if (osc == diffrakt::OscWT && ! noteHeld
+                            && params.noteCounter->load (std::memory_order_relaxed) - noteId >= kMaxWtTails)
+                            rt.adsr.setParameters (rt.instantAttack ? 0.0f : up.attack->load(), up.decay->load(), up.sustain->load(), 0.02f);
+
                         if (! rt.adsr.isActive())
                         {
                             rt.activeInNote = false;
