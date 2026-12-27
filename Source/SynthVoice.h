@@ -478,6 +478,7 @@ public:
 
     void setOwnerStream (int stream) noexcept { ownerStream = stream; }
     int getOwnerStream() const noexcept { return ownerStream; }
+    int getCurrentlyPlayingChannel() const noexcept { return ownerChannel; }
 
     void setNextArpMeta (float velo2, float slideOverrideSec) noexcept
     {
@@ -499,22 +500,14 @@ public:
         params.lastNote->store ((float) midiNote);
     }
 
-    void releaseUnitIfStream (int unitIdx, int oldStream)
+    void releaseUnitIfStream (int layer, int osc, int oldStream)
     {
         if (ownerStream != oldStream)
             return;
 
-        if (unitIdx == diffrakt::kNumLayers * diffrakt::kNumOscKinds + 1)
-        {
-            samplerEngine.noteOff (true, params.sampler);
-            return;
-        }
-
-        if (unitIdx < 0 || unitIdx >= diffrakt::kNumLayers * diffrakt::kNumOscKinds)
+        if (layer < 0 || layer >= diffrakt::kNumLayers || osc < 0 || osc >= diffrakt::kNumOscKinds)
             return;
 
-        const int layer = unitIdx / diffrakt::kNumOscKinds;
-        const int osc   = unitIdx % diffrakt::kNumOscKinds;
         auto& rt = units[(size_t) layer][(size_t) osc];
         if (! rt.activeInNote)
             return;
@@ -1806,6 +1799,7 @@ private:
     int noteId = 0;
 
     int ownerStream = 0;
+    int ownerChannel = 1;
     float arpVelo2 = 1.0f;
     float arpSlideOverrideSec = -1.0f;
 };

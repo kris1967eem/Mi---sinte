@@ -129,7 +129,7 @@ MiSinteProcessor::MiSinteProcessor()
             const size_t rIdx = (size_t) (layer * diffrakt::kNumOscKinds + osc);
             unitBusBuffers[rIdx].setSize (2, 2048);
             u.busBuffer = &unitBusBuffers[rIdx];
-            u.arpRoute  = arpSystem.getUnitRoutePtr ((int) rIdx);
+            u.arpRoute  = arpSystem.getUnitRoutePtr (layer, osc);
             unitOnRaws[rIdx] = u.on;
             unitPanRaws[rIdx] = apvts.getRawParameterValue (p + "pan");
             for (int fx = 0; fx < 10; ++fx)
@@ -209,7 +209,7 @@ MiSinteProcessor::MiSinteProcessor()
     vp.sampler.data           = samplerData;
     vp.sampler.dispPlayhead01 = &samplerPlayhead01;
     vp.sampler.dispFilter     = &samplerFilterDisplay;
-    vp.samplerArpRoute        = arpSystem.getUnitRoutePtr (arp_core::kSamplerRouteIndex);
+    vp.samplerArpRoute        = arpSystem.getSamplerRoutePtr();
 
     {
         const size_t sIdx = (size_t) (diffrakt::kNumLayers * diffrakt::kNumOscKinds + 1);
@@ -250,7 +250,7 @@ MiSinteProcessor::MiSinteProcessor()
     vp.msegEngine     = msegEngine.get();
 
     globalLfo.setParams (vp);
-    arpSystem.bindParams (apvts);
+    arpSystem.bindParameters (apvts);
     effectChain.setLastNotePtr (&lastNote);
     effectChain.setModule (EffectId::Distortion, std::make_unique<DistortionModule> (apvts));
     effectChain.setModule (EffectId::Equalizer,  std::make_unique<EqModule> (apvts));
@@ -406,14 +406,17 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             const bool hasPpq = pos->getPpqPosition().hasValue();
             const bool isPlaying = pos->getIsPlaying();
             effectChain.setTransport (ppq, isPlaying && hasPpq);
-            transport.hasPosition = hasPpq;
+            transport.hasPpq = hasPpq;
             transport.isPlaying = isPlaying;
             transport.ppqPosition = ppq;
+            transport.isLooping = pos->getIsLooping();
+            if (auto loop = pos->getLoopPoints()) {
+                transport.loopStartPpq = loop->ppqStart;
+                transport.loopEndPpq = loop->ppqEnd;
+            }
             if (auto bpm = pos->getBpm()) {
                 currentBpm = juce::jlimit (20.0f, 300.0f, static_cast<float> (*bpm));
             }
-            if (auto ppqBar = pos->getPpqPositionOfLastBarStart())
-                transport.ppqLastBarStart = *ppqBar;
         }
     }
     transport.bpm = (double) currentBpm;
@@ -450,7 +453,7 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     const bool noiseOn = (noiseParams.on != nullptr) && (noiseParams.on->load (std::memory_order_relaxed) > 0.5f);
     arpNoiseMidi.clear();
-    arpSystem.processBlock (midi, buffer, arpNoiseMidi, synth, transport, numSamples);
+    arpSystem.processBlock (synth, buffer, midi, transport, maxPoly, arpNoiseMidi);
     noiseEngine.processMidi (arpNoiseMidi, noiseOn);
 
     {
