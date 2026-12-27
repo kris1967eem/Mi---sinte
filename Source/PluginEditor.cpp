@@ -1008,7 +1008,6 @@ void MiSinteEditor::setupKldNodeKnob (Knob& k, const juce::String& text, double 
     k.label.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.74f));
     addToPage (0, k.label);
 }
-
 void MiSinteEditor::syncKldNodeKnobs()
 {
     auto& store = proc.getKloudsStore (activeLayer);
@@ -1358,6 +1357,7 @@ void MiSinteEditor::rebindActiveUnit()
             [this, fx] (float v)
             {
                 routeFxBtn[fx].setToggleState (v > 0.5f, juce::dontSendNotification);
+                routeFxBtn[fx].repaint();
                 refreshRouteMix();
             },
             proc.apvts.undoManager);
@@ -1380,6 +1380,7 @@ void MiSinteEditor::rebindActiveUnit()
             [this, arp] (float v)
             {
                 routeArpBtn[arp].setToggleState (v > 0.5f, juce::dontSendNotification);
+                routeArpBtn[arp].repaint();
             },
             proc.apvts.undoManager);
         routeArpAttach[arp]->sendInitialUpdate();
@@ -2038,7 +2039,6 @@ void MiSinteEditor::updateOscVisibility()
         setKnobVisible (*k, onOsc && spHar);
     for (auto* k : { &spRPos, &spRSpeed, &spRCoh, &spRTilt, &spRBlur, &spRShift, &spFCut, &spFWid })
         setKnobVisible (*k, onOsc && spRes);
-
     granDisplay.setVisible (onOsc && isGra);
     for (auto* k : { &granPos, &granScan, &granSize, &granDens, &granJitter, &granSpray, &granPSpray, &granReverse, &granSpread, &granGain })
         setKnobVisible (*k, onOsc && isGra);
@@ -2165,35 +2165,72 @@ void MiSinteEditor::chooseChordFile()
     });
 }
 
-// 1er clic: enciende el envio y muestra su mix. Clic en otro ya encendido: solo muestra su mix.
-// Clic en el que ya se esta mostrando: lo apaga (o lo enciende).
+// Clic en cualquier boton de efecto: siempre alterna ON/OFF sobre el parametro real APVTS
+// y selecciona su knob MIX.
 void MiSinteEditor::clickRouteFx (int fx)
 {
-    const bool on = routeFxBtn[fx].getToggleState();
-    const bool wasSelected = (fx == selectedRouteFx);
+    if (fx < 0 || fx >= 10)
+        return;
+
+    const bool isNs      = (activeOscTab == kTabNs);
+    const bool isNoise   = isNs && (nsSubTab == 0);
+    const bool isSampler = isNs && (nsSubTab == 1);
+    const int unitOsc    = (! isNs && activeOscTab < diffrakt::kNumOscKinds) ? activeOscTab : diffrakt::OscVA;
+    const juce::String p = isNoise ? "noise_" : (isSampler ? "smp_" : diffrakt::unitPrefix (activeLayer, unitOsc));
+
     selectedRouteFx = fx;
 
-    if (routeFxAttach[fx] != nullptr)
+    bool nextOn = ! routeFxBtn[fx].getToggleState();
+    if (auto* param = proc.apvts.getParameter (p + "fx" + juce::String (fx)))
     {
-        if (! on)
-            routeFxAttach[fx]->setValueAsCompleteGesture (1.0f);
-        else if (wasSelected)
-            routeFxAttach[fx]->setValueAsCompleteGesture (0.0f);
+        nextOn = ! (param->getValue() > 0.5f);
+        if (routeFxAttach[fx] != nullptr)
+        {
+            routeFxAttach[fx]->setValueAsCompleteGesture (nextOn ? 1.0f : 0.0f);
+        }
+        else
+        {
+            param->beginChangeGesture();
+            param->setValueNotifyingHost (nextOn ? 1.0f : 0.0f);
+            param->endChangeGesture();
+        }
     }
 
+    routeFxBtn[fx].setToggleState (nextOn, juce::dontSendNotification);
+    routeFxBtn[fx].repaint();
     refreshRouteMix();
 }
 
 void MiSinteEditor::clickRouteArp (int arp)
 {
-    const bool alreadyOn = routeArpBtn[arp].getToggleState();
+    if (arp < 0 || arp >= 4)
+        return;
+
+    const bool isNs      = (activeOscTab == kTabNs);
+    const bool isNoise   = isNs && (nsSubTab == 0);
+    const bool isSampler = isNs && (nsSubTab == 1);
+    const int unitOsc    = (! isNs && activeOscTab < diffrakt::kNumOscKinds) ? activeOscTab : diffrakt::OscVA;
+    const juce::String p = isNoise ? "noise_" : (isSampler ? "smp_" : diffrakt::unitPrefix (activeLayer, unitOsc));
+
+    bool alreadyOn = routeArpBtn[arp].getToggleState();
+    if (auto* param = proc.apvts.getParameter (p + "arp" + juce::String (arp + 1)))
+        alreadyOn = (param->getValue() > 0.5f);
+
     for (int i = 0; i < 4; ++i)
     {
+        const bool targetOn = (i == arp && ! alreadyOn);
         if (routeArpAttach[i] != nullptr)
         {
-            const float target = (i == arp && ! alreadyOn) ? 1.0f : 0.0f;
-            routeArpAttach[i]->setValueAsCompleteGesture (target);
+            routeArpAttach[i]->setValueAsCompleteGesture (targetOn ? 1.0f : 0.0f);
         }
+        else if (auto* param = proc.apvts.getParameter (p + "arp" + juce::String (i + 1)))
+        {
+            param->beginChangeGesture();
+            param->setValueNotifyingHost (targetOn ? 1.0f : 0.0f);
+            param->endChangeGesture();
+        }
+        routeArpBtn[i].setToggleState (targetOn, juce::dontSendNotification);
+        routeArpBtn[i].repaint();
     }
 }
 
