@@ -10,20 +10,22 @@ namespace arp_core
 {
     struct ArpNoteSlot
     {
-        std::int8_t  note     = -1;  // -1 = vacio; 0..127 MIDI en SEQ; en ARP solo marca actividad/offset
-        std::uint8_t velocity = 100; // 1..127
+        std::int8_t  note        = -1;  // -1 = vacio; 0..127 MIDI en SEQ
+        std::uint8_t velocity    = 100; // 1..127
+        std::uint8_t lengthSteps = 1;   // 1..kMaxSteps (duracion real en pasos para SEQ)
     };
 
     struct ArpStep
     {
         std::array<ArpNoteSlot, kMaxNotesPerStep> notes {};
-        std::uint8_t noteCount   = 0;
-        float        velo1       = 0.85f; // 0..1
-        float        velo2       = 0.50f; // 0..1
-        bool         active      = false;
-        bool         tie         = false;
-        bool         slide       = false;
-        float        probability = 1.0f;  // 0..1
+        std::uint8_t noteCount    = 0;
+        std::int8_t  arpTranspose = 0;    // -24..+24 semitonos relativos en modo ARP (0 = nota exacta del acorde)
+        float        velo1        = 0.85f; // 0..1
+        float        velo2        = 0.50f; // 0..1
+        bool         active       = false;
+        bool         tie          = false;
+        bool         slide        = false;
+        float        probability  = 1.0f;  // 0..1
 
         void clearNotes() noexcept
         {
@@ -32,14 +34,18 @@ namespace arp_core
                 n = ArpNoteSlot{};
         }
 
-        bool addNote (int midiNote, int vel = 100) noexcept
+        bool addNote (int midiNote, int vel = 100, int lenSteps = 1) noexcept
         {
-            const std::int8_t clamped = static_cast<std::int8_t> (std::clamp (midiNote, 0, 127));
+            const std::int8_t  clampedNote = static_cast<std::int8_t>  (std::clamp (midiNote, 0, 127));
+            const std::uint8_t clampedVel  = static_cast<std::uint8_t> (std::clamp (vel, 1, 127));
+            const std::uint8_t clampedLen  = static_cast<std::uint8_t> (std::clamp (lenSteps, 1, kMaxSteps));
+
             for (std::uint8_t i = 0; i < noteCount; ++i)
             {
-                if (notes[i].note == clamped)
+                if (notes[i].note == clampedNote)
                 {
-                    notes[i].velocity = static_cast<std::uint8_t> (std::clamp (vel, 1, 127));
+                    notes[i].velocity    = clampedVel;
+                    notes[i].lengthSteps = clampedLen;
                     active = true;
                     return true;
                 }
@@ -47,11 +53,41 @@ namespace arp_core
             if (noteCount >= kMaxNotesPerStep)
                 return false;
 
-            notes[noteCount].note     = clamped;
-            notes[noteCount].velocity = static_cast<std::uint8_t> (std::clamp (vel, 1, 127));
+            notes[noteCount].note        = clampedNote;
+            notes[noteCount].velocity    = clampedVel;
+            notes[noteCount].lengthSteps = clampedLen;
             ++noteCount;
             active = true;
             return true;
+        }
+
+        void setNoteLength (int midiNote, int lenSteps) noexcept
+        {
+            const std::uint8_t clampedLen = static_cast<std::uint8_t> (std::clamp (lenSteps, 1, kMaxSteps));
+            for (std::uint8_t i = 0; i < noteCount; ++i)
+            {
+                if (notes[i].note == midiNote)
+                {
+                    notes[i].lengthSteps = clampedLen;
+                    return;
+                }
+            }
+        }
+
+        int getNoteLength (int midiNote) const noexcept
+        {
+            for (std::uint8_t i = 0; i < noteCount; ++i)
+                if (notes[i].note == midiNote)
+                    return std::clamp (static_cast<int> (notes[i].lengthSteps), 1, kMaxSteps);
+            return 1;
+        }
+
+        int getNoteVelocity (int midiNote) const noexcept
+        {
+            for (std::uint8_t i = 0; i < noteCount; ++i)
+                if (notes[i].note == midiNote)
+                    return std::clamp (static_cast<int> (notes[i].velocity), 1, 127);
+            return 100;
         }
 
         void removeNote (int midiNote) noexcept
@@ -80,16 +116,17 @@ namespace arp_core
             {
                 auto& s = steps[static_cast<size_t> (i)];
                 s = ArpStep{};
-                s.active = (i < 16);
-                s.velo1  = (i % 4 == 0) ? 0.95f : ((i % 2 == 0) ? 0.80f : 0.65f);
-                s.velo2  = 0.25f + 0.50f * static_cast<float> (i % 8) / 7.0f;
+                s.active       = (i < 16);
+                s.arpTranspose = 0;
+                s.velo1        = (i % 4 == 0) ? 0.95f : ((i % 2 == 0) ? 0.80f : 0.65f);
+                s.velo2        = 0.25f + 0.50f * static_cast<float> (i % 8) / 7.0f;
             }
             // Notas por defecto para que el modo SEQ suene inmediatamente al cambiar
             static constexpr int kSeedNotes[8] = { 48, 51, 55, 58, 60, 58, 55, 51 };
             for (int i = 0; i < 16; ++i)
             {
                 auto& s = steps[static_cast<size_t> (i)];
-                s.addNote (kSeedNotes[i % 8], 100);
+                s.addNote (kSeedNotes[i % 8], 100, 1);
             }
         }
 
@@ -123,7 +160,7 @@ namespace arp_core
                 const bool hit = (k > 0) && (((idx * k) % len) < k);
                 steps[static_cast<size_t> (i)].active = hit;
                 if (hit && steps[static_cast<size_t> (i)].noteCount == 0)
-                    steps[static_cast<size_t> (i)].addNote (60, 100);
+                    steps[static_cast<size_t> (i)].addNote (48, 100, 1);
             }
         }
 
@@ -138,6 +175,8 @@ namespace arp_core
                 se->setAttribute ("a", s.active ? 1 : 0);
                 se->setAttribute ("t", s.tie ? 1 : 0);
                 se->setAttribute ("sl", s.slide ? 1 : 0);
+                if (s.arpTranspose != 0)
+                    se->setAttribute ("tr", static_cast<int> (s.arpTranspose));
                 se->setAttribute ("v1", static_cast<double> (s.velo1));
                 se->setAttribute ("v2", static_cast<double> (s.velo2));
                 se->setAttribute ("pr", static_cast<double> (s.probability));
@@ -149,6 +188,8 @@ namespace arp_core
                     {
                         if (k > 0) notesStr << ",";
                         notesStr << static_cast<int> (s.notes[k].note) << ":" << static_cast<int> (s.notes[k].velocity);
+                        if (s.notes[k].lengthSteps > 1)
+                            notesStr << ":" << static_cast<int> (s.notes[k].lengthSteps);
                     }
                     se->setAttribute ("n", notesStr);
                 }
@@ -168,12 +209,13 @@ namespace arp_core
                     continue;
 
                 auto& s = steps[static_cast<size_t> (i)];
-                s.active      = se->getIntAttribute ("a", 0) != 0;
-                s.tie         = se->getIntAttribute ("t", 0) != 0;
-                s.slide       = se->getIntAttribute ("sl", 0) != 0;
-                s.velo1       = std::clamp (static_cast<float> (se->getDoubleAttribute ("v1", 0.85)), 0.0f, 1.0f);
-                s.velo2       = std::clamp (static_cast<float> (se->getDoubleAttribute ("v2", 0.50)), 0.0f, 1.0f);
-                s.probability = std::clamp (static_cast<float> (se->getDoubleAttribute ("pr", 1.00)), 0.0f, 1.0f);
+                s.active       = se->getIntAttribute ("a", 0) != 0;
+                s.tie          = se->getIntAttribute ("t", 0) != 0;
+                s.slide        = se->getIntAttribute ("sl", 0) != 0;
+                s.arpTranspose = static_cast<std::int8_t> (std::clamp (se->getIntAttribute ("tr", 0), -24, 24));
+                s.velo1        = std::clamp (static_cast<float> (se->getDoubleAttribute ("v1", 0.85)), 0.0f, 1.0f);
+                s.velo2        = std::clamp (static_cast<float> (se->getDoubleAttribute ("v2", 0.50)), 0.0f, 1.0f);
+                s.probability  = std::clamp (static_cast<float> (se->getDoubleAttribute ("pr", 1.00)), 0.0f, 1.0f);
 
                 const auto nStr = se->getStringAttribute ("n");
                 if (nStr.isNotEmpty())
@@ -182,10 +224,15 @@ namespace arp_core
                     pairs.addTokens (nStr, ",", "");
                     for (const auto& pair : pairs)
                     {
-                        const int colon = pair.indexOfChar (':');
-                        if (colon > 0)
-                            s.addNote (pair.substring (0, colon).getIntValue(),
-                                       pair.substring (colon + 1).getIntValue());
+                        juce::StringArray parts;
+                        parts.addTokens (pair, ":", "");
+                        if (parts.size() >= 2)
+                        {
+                            const int nn  = parts[0].getIntValue();
+                            const int vel = parts[1].getIntValue();
+                            const int len = (parts.size() >= 3) ? parts[2].getIntValue() : 1;
+                            s.addNote (nn, vel, len);
+                        }
                     }
                 }
             }

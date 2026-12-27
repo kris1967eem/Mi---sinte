@@ -87,7 +87,7 @@ namespace arp_core
         {
             int outCount = 0;
 
-            const bool enabled = readBool (params.on, true);
+            const bool enabled    = readBool (params.on, true);
             const auto engineMode = static_cast<EngineMode> (readInt (params.engine, 0, 1, 0));
             const auto playMode   = static_cast<PlayMode>   (readInt (params.mode, 0, static_cast<int> (PlayMode::Count) - 1, 0));
             const int  numSteps   = readInt (params.steps, 1, kMaxSteps, 16);
@@ -105,7 +105,7 @@ namespace arp_core
             const auto& bank    = tripleBank.acquireLatest();
             const auto& pattern = bank.slots[static_cast<size_t> (slotIdx)];
 
-            // 1. Procesar entrada MIDI del teclado (antes de generar eventos de este bloque)
+            // 1. Procesar entrada MIDI del teclado
             bool freshTrigger = false;
             for (int i = 0; i < rawMidiCount; ++i)
             {
@@ -136,7 +136,6 @@ namespace arp_core
                 }
             }
 
-            // Liberacion limpia al desactivar Latch o desactivar ARP
             if (prevLatch && ! latchOn && physicalCount == 0)
             {
                 latchedCount = 0;
@@ -158,9 +157,10 @@ namespace arp_core
 
             if (freshTrigger)
             {
-                oneShotDone = false;
-                if (playMode == PlayMode::OneShot)
-                    stepIndex = 0;
+                oneShotDone  = false;
+                arpCursor    = 0;
+                seqPassCount = 0;
+                stepIndex    = 0;
                 if (latchedCount == 1 && activeCount == 0)
                     needsGridReset = true;
             }
@@ -173,11 +173,14 @@ namespace arp_core
             {
                 if (activeCount > 0)
                     releaseActiveNotes (0, outEvents, outCount);
-                prevWasPlaying = false;
-                prevHostPlaying = transport.isPlaying;
-                stepIndex = 0;
-                pingPongDir = 1;
-                oneShotDone = false;
+                prevWasPlaying   = false;
+                prevHostPlaying  = transport.isPlaying;
+                stepIndex        = 0;
+                arpCursor        = 0;
+                seqPassCount     = 0;
+                oneShotDone      = false;
+                lastStepWasTie   = false;
+                lastArpTranspose = 0;
                 activeAtomic.store (false, std::memory_order_relaxed);
                 currentStepAtomic.store (-1, std::memory_order_relaxed);
                 stepPhaseAtomic.store (0.0f, std::memory_order_relaxed);
@@ -185,7 +188,7 @@ namespace arp_core
                 return outCount;
             }
 
-            // 2. Determinar ventana de reloj de este bloque [blockStart, blockEnd)
+            // 2. Determinar ventana de reloj [blockStart, blockEnd)
             const double bpm = (transport.bpm > 1.0) ? transport.bpm : 120.0;
             const double stepUnit = syncOn ? stepLengthPpq (rateDiv, rateFeel) : 1.0;
             const double unitsPerSample = syncOn
@@ -223,19 +226,22 @@ namespace arp_core
                 if (jumpedBack)
                 {
                     releaseActiveNotes (0, outEvents, outCount);
-                    stepIndex = 0;
-                    oneShotDone = false;
+                    stepIndex    = 0;
+                    arpCursor    = 0;
+                    seqPassCount = 0;
+                    oneShotDone  = false;
                 }
                 if (syncOn && transport.isPlaying && transport.hasPpq)
                 {
                     const double gridIdx = std::floor (blockStart / stepUnit);
-                    pairIndex = static_cast<int> (gridIdx) & ~1;
+                    const int intGrid = std::max (0, static_cast<int> (gridIdx));
+                    pairIndex    = intGrid & 1;
                     nextEventPos = blockStart;
-                    stepIndex = (static_cast<int> (gridIdx) % numSteps + numSteps) % numSteps;
-                    if (stepIndex < 0) stepIndex = 0;
-                    nextStepPos = (gridIdx + 1.0) * stepUnit;
-                    // Ajusta pairBase para el swing del paso actual
-                    pairBasePos = ((static_cast<int> (gridIdx) & 1) != 0) ? (gridIdx - 1.0) * stepUnit : gridIdx * stepUnit;
+                    arpCursor    = intGrid;
+                    seqPassCount = (numSteps > 0) ? ((intGrid / numSteps) % std::max (1, octaves)) : 0;
+                    stepIndex    = (numSteps > 0) ? (intGrid % numSteps) : 0;
+                    nextStepPos  = (gridIdx + 1.0) * stepUnit;
+                    pairBasePos  = ((intGrid & 1) != 0) ? (gridIdx - 1.0) * stepUnit : gridIdx * stepUnit;
                 }
                 else
                 {
@@ -243,16 +249,17 @@ namespace arp_core
                     nextStepPos  = blockStart;
                     nextEventPos = blockStart;
                     stepIndex    = 0;
-                    pingPongDir  = 1;
+                    arpCursor    = 0;
+                    seqPassCount = 0;
                     oneShotDone  = false;
                 }
-                clipCursorPpq = 0.0;
+                clipCursorPpq  = 0.0;
                 needsGridReset = false;
             }
 
             prevWasPlaying = true;
 
-            // 3. Modo Playback (.mid drag & drop)
+            // 3. Modo Playback (.mid drag & drop) — disponible desde ARP o SEQ
             if (playMode == PlayMode::Playback)
             {
                 const MidiClipData* clip = clipSlot.getAudioPtr();
@@ -268,68 +275,116 @@ namespace arp_core
                 }
             }
 
-            // 4. Primero disparar NoteOff pendientes dentro de este bloque (respetando sampleOffset)
+            // 4. Disparar NoteOff pendientes dentro de este bloque
             flushPendingNoteOffs (blockStart, blockEnd, blockSpan, numSamples, outEvents, outCount);
 
             // 5. Disparar pasos cuyo inicio caiga dentro de [blockStart, blockEnd)
             const double swingOffset = std::min (swing * 0.5, 0.45) * stepUnit;
+            const float defaultSlideFallback = 0.065f; // 65 ms cuando SLIDE por paso esta ON y el slider esta en 0 ms
+            const bool isSeqMode = (engineMode == EngineMode::Seq);
             int guard = 0;
+
             while (nextStepPos < blockEnd && guard++ < 16)
             {
                 const double rel = (blockSpan > 1.0e-12) ? ((nextStepPos - blockStart) / blockSpan) : 0.0;
                 const int sampleOffset = std::clamp (static_cast<int> (std::llround (rel * numSamples)), 0, std::max (0, numSamples - 1));
 
-                // Termina notas no-ligadas que debian caer exactamente en este borde
+                // Termina notas no-ligadas cuyo fin ya llego
                 flushPendingNoteOffs (blockStart, nextStepPos + 1.0e-9, blockSpan, numSamples, outEvents, outCount);
 
-                if (playMode == PlayMode::OneShot && oneShotDone)
+                // SEQ siempre es lineal; OneShot solo aplica en modo ARP
+                if (isSeqMode || ! (playMode == PlayMode::OneShot && oneShotDone))
                 {
-                    // Ya termino la pasada; espera una nueva tecla
-                }
-                else
-                {
-                    const auto& step = pattern.steps[static_cast<size_t> (stepIndex)];
+                    const int playStepIdx = std::clamp (stepIndex, 0, numSteps - 1);
+                    const auto& step = pattern.steps[static_cast<size_t> (playStepIdx)];
+
+                    // Anticipar siguiente paso lineal para sostener la nota cuando hay TIE o SLIDE
+                    const int peekNextIdx = (playStepIdx + 1) % numSteps;
+                    const auto& peekNextStep = pattern.steps[static_cast<size_t> (peekNextIdx)];
+                    const bool nextHasSlide  = (isSeqMode || playMode != PlayMode::Random) && peekNextStep.active && peekNextStep.slide;
+
                     targetVelo1 = step.velo1;
                     targetVelo2 = step.velo2;
-                    currentStepAtomic.store (stepIndex, std::memory_order_relaxed);
+                    currentStepAtomic.store (playStepIdx, std::memory_order_relaxed);
 
-                    const double nextStart = computeNextStepStart (stepIndex, stepUnit, swingOffset);
-                    const double duration  = std::max (stepUnit * 0.02, (nextStart - nextStepPos) * gateLen);
-                    const double noteEnd   = nextStepPos + duration;
+                    const double nextStart    = computeNextStepStart (stepUnit, swingOffset);
+                    const double stepSpan     = std::max (stepUnit * 0.02, nextStart - nextStepPos);
+                    const double baseDuration = std::max (stepUnit * 0.02, stepSpan * gateLen);
+                    const double noteEnd      = nextStepPos + baseDuration;
 
-                    const bool passProb = (step.probability >= 0.999f) || (nextRandomFloat() <= step.probability);
-                    const bool prevWasTied = lastStepWasTie;
-                    const bool thisStepTie = step.active && step.tie;
+                    const bool passProb      = (step.probability >= 0.999f) || (nextRandomFloat() <= step.probability);
+                    const bool prevWasTied   = lastStepWasTie;
+                    const bool thisStepTie   = step.active && step.tie;
+                    const bool thisStepSlide = step.active && step.slide;
+                    const bool holdForNext   = thisStepTie || nextHasSlide;
+                    const float effectiveSlideSec = thisStepSlide
+                                                    ? ((slideSec > 0.001f) ? slideSec : defaultSlideFallback)
+                                                    : ((prevWasTied && slideSec > 0.001f) ? slideSec : -1.0f);
 
                     if (step.active && passProb)
                     {
-                        if (engineMode == EngineMode::Seq)
+                        if (isSeqMode)
                         {
-                            emitSeqStep (step, sampleOffset, noteEnd, prevWasTied, thisStepTie,
-                                         step.slide ? slideSec : (prevWasTied ? slideSec : -1.0f),
+                            const int seqOctShift = (octaves > 1) ? ((seqPassCount % octaves) * 12) : 0;
+                            emitSeqStep (step, seqOctShift, numSteps, stepUnit, baseDuration,
+                                         sampleOffset, nextStepPos, noteEnd,
+                                         prevWasTied, holdForNext, thisStepSlide, effectiveSlideSec,
                                          outEvents, outCount);
                         }
                         else
                         {
                             emitArpStep (step, playMode, octaves, sampleOffset, noteEnd,
-                                         prevWasTied, thisStepTie,
-                                         step.slide ? slideSec : (prevWasTied ? slideSec : -1.0f),
+                                         prevWasTied, holdForNext, thisStepSlide, effectiveSlideSec,
                                          outEvents, outCount);
                         }
-                        lastStepWasTie = thisStepTie;
+                        lastStepWasTie = holdForNext;
                     }
                     else
                     {
-                        if (! prevWasTied)
-                            releaseActiveNotes (sampleOffset, outEvents, outCount);
-                        lastStepWasTie = prevWasTied && step.tie;
+                        if (isSeqMode)
+                        {
+                            // En SEQ las notas estiradas (lengthSteps > 1) siguen sonando hasta su propio endPos!
+                            if (prevWasTied && activeCount > 0)
+                            {
+                                for (int i = 0; i < activeCount; ++i)
+                                {
+                                    if (activeNotes[static_cast<size_t> (i)].tied)
+                                    {
+                                        activeNotes[static_cast<size_t> (i)].endPos = noteEnd;
+                                        activeNotes[static_cast<size_t> (i)].tied   = step.tie;
+                                    }
+                                }
+                                lastStepWasTie = step.tie;
+                            }
+                            else
+                            {
+                                lastStepWasTie = false;
+                            }
+                        }
+                        else
+                        {
+                            if (prevWasTied && activeCount > 0)
+                            {
+                                for (int i = 0; i < activeCount; ++i)
+                                {
+                                    activeNotes[static_cast<size_t> (i)].endPos = noteEnd;
+                                    activeNotes[static_cast<size_t> (i)].tied   = step.tie;
+                                }
+                                lastStepWasTie = step.tie;
+                            }
+                            else
+                            {
+                                releaseActiveNotes (sampleOffset, outEvents, outCount);
+                                lastStepWasTie = false;
+                            }
+                        }
                     }
 
-                    // Avanza indice de paso
+                    // Avanzar indice lineal de paso
                     ++stepIndex;
                     if (stepIndex >= numSteps)
                     {
-                        if (playMode == PlayMode::OneShot)
+                        if (! isSeqMode && playMode == PlayMode::OneShot)
                         {
                             oneShotDone = true;
                             stepIndex = numSteps - 1;
@@ -337,11 +392,13 @@ namespace arp_core
                         else
                         {
                             stepIndex = 0;
+                            if (octaves > 1)
+                                seqPassCount = (seqPassCount + 1) % octaves;
                         }
                     }
                 }
 
-                // Avanza reloj del siguiente paso con swing exacto
+                // Avanzar reloj del siguiente paso con swing exacto
                 const int nextIdx = (pairIndex & 1) == 0 ? 1 : 0;
                 if (nextIdx == 1)
                 {
@@ -403,24 +460,25 @@ namespace arp_core
 
         void resetRuntime() noexcept
         {
-            physicalCount = 0;
-            latchedCount  = 0;
-            sortedCount   = 0;
-            activeCount   = 0;
-            stepIndex     = 0;
-            arpCursor     = 0;
-            pingPongDir   = 1;
-            oneShotDone   = false;
-            lastStepWasTie = false;
-            needsGridReset = true;
-            prevWasPlaying = false;
-            prevHostPlaying = false;
-            freeCursor    = 0.0;
-            lastBlockEnd  = 0.0;
-            clipCursorPpq = 0.0;
-            modOut        = ArpModOutputs{};
-            targetVelo1   = 0.85f;
-            targetVelo2   = 0.50f;
+            physicalCount    = 0;
+            latchedCount     = 0;
+            sortedCount      = 0;
+            activeCount      = 0;
+            stepIndex        = 0;
+            arpCursor        = 0;
+            seqPassCount     = 0;
+            oneShotDone      = false;
+            lastStepWasTie   = false;
+            lastArpTranspose = 0;
+            needsGridReset   = true;
+            prevWasPlaying   = false;
+            prevHostPlaying  = false;
+            freeCursor       = 0.0;
+            lastBlockEnd     = 0.0;
+            clipCursorPpq    = 0.0;
+            modOut           = ArpModOutputs{};
+            targetVelo1      = 0.85f;
+            targetVelo2      = 0.50f;
             currentStepAtomic.store (-1, std::memory_order_relaxed);
             stepPhaseAtomic.store (0.0f, std::memory_order_relaxed);
             activeAtomic.store (false, std::memory_order_relaxed);
@@ -479,7 +537,7 @@ namespace arp_core
             std::sort (sortedNotes.begin(), sortedNotes.begin() + sortedCount);
         }
 
-        double computeNextStepStart (int, double stepUnit, double swingOffset) const noexcept
+        double computeNextStepStart (double stepUnit, double swingOffset) const noexcept
         {
             if ((pairIndex & 1) == 0)
                 return pairBasePos + stepUnit + swingOffset;
@@ -507,6 +565,28 @@ namespace arp_core
                 activeNotes[static_cast<size_t> (activeCount++)] = { note, endPos, tied };
         }
 
+        void stopSingleActiveNote (std::uint8_t note, int sampleOffset,
+                                   std::array<ArpEvent, kMaxArpEvents>& out, int& count) noexcept
+        {
+            for (int i = 0; i < activeCount; ++i)
+            {
+                if (activeNotes[static_cast<size_t> (i)].note == note)
+                {
+                    ArpEvent off;
+                    off.type         = ArpEventType::NoteOff;
+                    off.sampleOffset = sampleOffset;
+                    off.noteNumber   = note;
+                    off.channel      = 0;
+                    off.arpIndex     = static_cast<std::uint8_t> (arpIndex + 1);
+                    pushEvent (out, count, off);
+                    for (int j = i; j + 1 < activeCount; ++j)
+                        activeNotes[static_cast<size_t> (j)] = activeNotes[static_cast<size_t> (j + 1)];
+                    --activeCount;
+                    return;
+                }
+            }
+        }
+
         void releaseActiveNotes (int sampleOffset,
                                  std::array<ArpEvent, kMaxArpEvents>& out,
                                  int& count) noexcept
@@ -517,6 +597,7 @@ namespace arp_core
                 off.type         = ArpEventType::NoteOff;
                 off.sampleOffset = sampleOffset;
                 off.noteNumber   = activeNotes[static_cast<size_t> (i)].note;
+                off.channel      = 0;
                 off.arpIndex     = static_cast<std::uint8_t> (arpIndex + 1);
                 pushEvent (out, count, off);
             }
@@ -538,6 +619,7 @@ namespace arp_core
                     off.type         = ArpEventType::NoteOff;
                     off.sampleOffset = std::clamp (static_cast<int> (std::llround (rel * numSamples)), 0, std::max (0, numSamples - 1));
                     off.noteNumber   = an.note;
+                    off.channel      = 0;
                     off.arpIndex     = static_cast<std::uint8_t> (arpIndex + 1);
                     pushEvent (out, count, off);
                 }
@@ -565,7 +647,7 @@ namespace arp_core
             return out;
         }
 
-        int pickNextArpNoteIndex (PlayMode mode, int total) noexcept
+        static int mapIndexForMode (PlayMode mode, int cursor, int total) noexcept
         {
             if (total <= 1)
                 return 0;
@@ -573,28 +655,25 @@ namespace arp_core
             switch (mode)
             {
                 case PlayMode::Down:
-                    return (total - 1) - (arpCursor++ % total);
+                    return (total - 1) - (cursor % total);
 
                 case PlayMode::UpDown:
                 {
                     const int period = 2 * (total - 1);
-                    const int p = arpCursor++ % period;
+                    const int p = cursor % period;
                     return (p < total) ? p : (period - p);
                 }
 
-                case PlayMode::Random:
-                    return static_cast<int> (nextRandomFloat() * static_cast<float> (total)) % total;
-
                 case PlayMode::Converge:
                 {
-                    const int p = arpCursor++ % total;
+                    const int p = cursor % total;
                     return ((p & 1) == 0) ? (p / 2) : (total - 1 - p / 2);
                 }
 
                 case PlayMode::Diverge:
                 {
                     const int center = total / 2;
-                    const int p = arpCursor++ % total;
+                    const int p = cursor % total;
                     const int offset = (p + 1) / 2;
                     const int idx = ((p & 1) == 0) ? (center - offset) : (center + offset);
                     return std::clamp (idx, 0, total - 1);
@@ -603,86 +682,111 @@ namespace arp_core
                 case PlayMode::PinkyUp:
                 {
                     const int pairs = std::max (1, total - 1);
-                    const int p = arpCursor++ % (pairs * 2);
+                    const int p = cursor % (pairs * 2);
                     return ((p & 1) == 0) ? (p / 2) : (total - 1);
                 }
 
                 case PlayMode::Up:
                 case PlayMode::AsPlayed:
                 case PlayMode::OneShot:
+                case PlayMode::Chord:
+                case PlayMode::Playback:
+                case PlayMode::Random:
                 default:
-                    return arpCursor++ % total;
+                    return cursor % total;
             }
+        }
+
+        int pickNextArpNoteIndex (PlayMode mode, int total) noexcept
+        {
+            if (total <= 1)
+                return 0;
+            if (mode == PlayMode::Random)
+                return static_cast<int> (nextRandomFloat() * static_cast<float> (total)) % total;
+            return mapIndexForMode (mode, arpCursor++, total);
         }
 
         void emitNoteWithTieSlide (std::uint8_t note, float vel1, float vel2,
                                    int sampleOffset, double endPos,
-                                   bool prevTied, bool thisTied, float slideSec,
+                                   bool prevTied, bool holdForNext, bool forceSlide, float slideSec,
                                    std::array<ArpEvent, kMaxArpEvents>& out, int& count) noexcept
         {
-            // Mismo tono ligado -> continuar sin retrigger
-            if (prevTied)
+            if (prevTied && ! forceSlide)
             {
                 for (int i = 0; i < activeCount; ++i)
                 {
                     if (activeNotes[static_cast<size_t> (i)].note == note)
                     {
                         activeNotes[static_cast<size_t> (i)].endPos = endPos;
-                        activeNotes[static_cast<size_t> (i)].tied   = thisTied;
+                        activeNotes[static_cast<size_t> (i)].tied   = holdForNext;
                         return;
                     }
                 }
             }
 
-            // Cambio de nota con TIE/SLIDE -> transicion Legato (pitch glide sin cortar envolvente)
-            if ((prevTied || slideSec > 0.0f) && activeCount > 0)
+            if ((prevTied || forceSlide || slideSec > 0.0f) && activeCount > 0)
             {
                 const std::uint8_t prevNote = activeNotes[0].note;
-                activeNotes[0] = { note, endPos, thisTied };
-                // Si habia mas notas activas ligadas, apagalas limpio
+                activeNotes[0] = { note, endPos, holdForNext };
                 for (int i = 1; i < activeCount; ++i)
                 {
                     ArpEvent off;
                     off.type         = ArpEventType::NoteOff;
                     off.sampleOffset = sampleOffset;
                     off.noteNumber   = activeNotes[static_cast<size_t> (i)].note;
+                    off.channel      = 0;
                     off.arpIndex     = static_cast<std::uint8_t> (arpIndex + 1);
                     pushEvent (out, count, off);
                 }
                 activeCount = 1;
-                if (prevNote != note || slideSec > 0.0f)
+                if (prevNote != note || forceSlide)
                 {
                     ArpEvent leg;
                     leg.type         = ArpEventType::Legato;
                     leg.sampleOffset = sampleOffset;
                     leg.noteNumber   = note;
+                    leg.channel      = 1;
                     leg.velocity1    = vel1;
                     leg.velocity2    = vel2;
-                    leg.slideTimeSec = (slideSec >= 0.0f) ? slideSec : 0.04f;
+                    leg.slideTimeSec = (slideSec > 0.001f) ? slideSec : 0.065f;
                     leg.arpIndex     = static_cast<std::uint8_t> (arpIndex + 1);
                     pushEvent (out, count, leg);
                 }
                 return;
             }
 
-            // Disparo normal
+            stopSingleActiveNote (note, sampleOffset, out, count);
+
             ArpEvent on;
             on.type         = ArpEventType::NoteOn;
             on.sampleOffset = sampleOffset;
             on.noteNumber   = note;
+            on.channel      = 1;
             on.velocity1    = vel1;
             on.velocity2    = vel2;
             on.slideTimeSec = slideSec;
             on.arpIndex     = static_cast<std::uint8_t> (arpIndex + 1);
             pushEvent (out, count, on);
-            trackActiveNote (note, endPos, thisTied);
+            trackActiveNote (note, endPos, holdForNext);
         }
 
         void emitArpStep (const ArpStep& step, PlayMode mode, int octaves,
                           int sampleOffset, double endPos,
-                          bool prevTied, bool thisTied, float slideSec,
+                          bool prevTied, bool holdForNext, bool forceSlide, float slideSec,
                           std::array<ArpEvent, kMaxArpEvents>& out, int& count) noexcept
         {
+            const int stepTr = static_cast<int> (step.arpTranspose);
+
+            if (prevTied && ! forceSlide && stepTr == lastArpTranspose && activeCount > 0)
+            {
+                for (int i = 0; i < activeCount; ++i)
+                {
+                    activeNotes[static_cast<size_t> (i)].endPos = endPos;
+                    activeNotes[static_cast<size_t> (i)].tied   = holdForNext;
+                }
+                return;
+            }
+
             std::array<std::uint8_t, 128> expanded {};
             const int total = buildExpandedNotes (expanded, octaves, mode == PlayMode::AsPlayed);
             if (total == 0)
@@ -690,82 +794,111 @@ namespace arp_core
 
             if (mode == PlayMode::Chord)
             {
-                if (prevTied && activeCount > 0)
+                if (prevTied && ! forceSlide && activeCount > 0 && stepTr == lastArpTranspose)
                 {
                     for (int i = 0; i < activeCount; ++i)
                     {
                         activeNotes[static_cast<size_t> (i)].endPos = endPos;
-                        activeNotes[static_cast<size_t> (i)].tied   = thisTied;
+                        activeNotes[static_cast<size_t> (i)].tied   = holdForNext;
                     }
                     return;
                 }
                 const int maxChord = std::min (total, 8);
                 for (int i = 0; i < maxChord; ++i)
                 {
-                    const auto nn = expanded[static_cast<size_t> (i)];
-                    const float v1 = std::clamp (step.velo1 * noteVelocities[nn % 128], 0.05f, 1.0f);
+                    const auto baseNote = expanded[static_cast<size_t> (i)];
+                    const auto nn = static_cast<std::uint8_t> (std::clamp (static_cast<int> (baseNote) + stepTr, 0, 127));
+                    const float v1 = std::clamp (step.velo1 * noteVelocities[baseNote % 128], 0.05f, 1.0f);
                     ArpEvent on;
                     on.type         = ArpEventType::NoteOn;
                     on.sampleOffset = sampleOffset;
                     on.noteNumber   = nn;
+                    on.channel      = 1;
                     on.velocity1    = v1;
                     on.velocity2    = step.velo2;
                     on.slideTimeSec = slideSec;
                     on.arpIndex     = static_cast<std::uint8_t> (arpIndex + 1);
                     pushEvent (out, count, on);
-                    trackActiveNote (nn, endPos, thisTied);
+                    trackActiveNote (nn, endPos, holdForNext);
                 }
+                lastArpTranspose = stepTr;
                 return;
             }
 
             const int pick = pickNextArpNoteIndex (mode, total);
-            const std::uint8_t nn = expanded[static_cast<size_t> (pick)];
-            const float v1 = std::clamp (step.velo1 * noteVelocities[nn % 128], 0.05f, 1.0f);
+            const auto baseNote = expanded[static_cast<size_t> (pick)];
+            const auto nn = static_cast<std::uint8_t> (std::clamp (static_cast<int> (baseNote) + stepTr, 0, 127));
+            const float v1 = std::clamp (step.velo1 * noteVelocities[baseNote % 128], 0.05f, 1.0f);
             emitNoteWithTieSlide (nn, v1, step.velo2, sampleOffset, endPos,
-                                  prevTied, thisTied, slideSec, out, count);
+                                  prevTied, holdForNext, forceSlide, slideSec, out, count);
+            lastArpTranspose = stepTr;
         }
 
-        void emitSeqStep (const ArpStep& step, int sampleOffset, double endPos,
-                          bool prevTied, bool thisTied, float slideSec,
+        void emitSeqStep (const ArpStep& step, int octaveShiftSemitones, int numSteps,
+                          double stepUnit, double baseDuration,
+                          int sampleOffset, double stepStartPos, double singleStepEndPos,
+                          bool prevTied, bool holdForNext, bool forceSlide, float slideSec,
                           std::array<ArpEvent, kMaxArpEvents>& out, int& count) noexcept
         {
             if (step.noteCount == 0)
             {
-                if (! prevTied)
-                    releaseActiveNotes (sampleOffset, out, count);
+                if (prevTied && activeCount > 0)
+                {
+                    for (int i = 0; i < activeCount; ++i)
+                    {
+                        if (activeNotes[static_cast<size_t> (i)].tied)
+                        {
+                            activeNotes[static_cast<size_t> (i)].endPos = singleStepEndPos;
+                            activeNotes[static_cast<size_t> (i)].tied   = holdForNext;
+                        }
+                    }
+                }
                 return;
             }
+
+            auto calcNoteEnd = [&] (const ArpNoteSlot& s) noexcept
+            {
+                const int lenSteps = std::clamp (static_cast<int> (s.lengthSteps), 1, numSteps);
+                return stepStartPos + static_cast<double> (lenSteps - 1) * stepUnit + baseDuration;
+            };
 
             if (step.noteCount == 1)
             {
                 const auto& slot = step.notes[0];
                 if (slot.note >= 0)
                 {
+                    const auto nn = static_cast<std::uint8_t> (std::clamp (static_cast<int> (slot.note) + octaveShiftSemitones, 0, 127));
                     const float v1 = std::clamp (step.velo1 * (static_cast<float> (slot.velocity) / 127.0f), 0.05f, 1.0f);
-                    emitNoteWithTieSlide (static_cast<std::uint8_t> (slot.note), v1, step.velo2,
-                                          sampleOffset, endPos, prevTied, thisTied, slideSec, out, count);
+                    const double thisEnd = calcNoteEnd (slot);
+                    emitNoteWithTieSlide (nn, v1, step.velo2,
+                                          sampleOffset, thisEnd, prevTied, holdForNext, forceSlide, slideSec, out, count);
                 }
                 return;
             }
 
-            // Paso polifonico en SEQ (acorde)
+            // Paso polifonico en SEQ (cada nota conserva su propia duracion lengthSteps)
             for (std::uint8_t k = 0; k < step.noteCount; ++k)
             {
                 const auto& slot = step.notes[k];
                 if (slot.note < 0)
                     continue;
-                const auto nn = static_cast<std::uint8_t> (slot.note);
+                const auto nn = static_cast<std::uint8_t> (std::clamp (static_cast<int> (slot.note) + octaveShiftSemitones, 0, 127));
                 const float v1 = std::clamp (step.velo1 * (static_cast<float> (slot.velocity) / 127.0f), 0.05f, 1.0f);
+                const double thisEnd = calcNoteEnd (slot);
+
+                stopSingleActiveNote (nn, sampleOffset, out, count);
+
                 ArpEvent on;
                 on.type         = ArpEventType::NoteOn;
                 on.sampleOffset = sampleOffset;
                 on.noteNumber   = nn;
+                on.channel      = 1;
                 on.velocity1    = v1;
                 on.velocity2    = step.velo2;
                 on.slideTimeSec = slideSec;
                 on.arpIndex     = static_cast<std::uint8_t> (arpIndex + 1);
                 pushEvent (out, count, on);
-                trackActiveNote (nn, endPos, thisTied);
+                trackActiveNote (nn, thisEnd, holdForNext);
             }
         }
 
@@ -790,6 +923,7 @@ namespace arp_core
                         on.type         = ArpEventType::NoteOn;
                         on.sampleOffset = std::clamp (static_cast<int> (std::llround (rel * numSamples)), 0, std::max (0, numSamples - 1));
                         on.noteNumber   = n.note;
+                        on.channel      = 1;
                         on.velocity1    = n.velocity;
                         on.velocity2    = targetVelo2;
                         on.arpIndex     = static_cast<std::uint8_t> (arpIndex + 1);
@@ -803,6 +937,7 @@ namespace arp_core
                         off.type         = ArpEventType::NoteOff;
                         off.sampleOffset = std::clamp (static_cast<int> (std::llround (rel * numSamples)), 0, std::max (0, numSamples - 1));
                         off.noteNumber   = n.note;
+                        off.channel      = 0;
                         off.arpIndex     = static_cast<std::uint8_t> (arpIndex + 1);
                         pushEvent (out, count, off);
                     }
@@ -854,16 +989,17 @@ namespace arp_core
         std::array<ActiveNote, kMaxHeldNotes> activeNotes {};
         int activeCount = 0;
 
-        int    stepIndex      = 0;
-        int    arpCursor      = 0;
-        int    pingPongDir    = 1;
-        int    pairIndex      = 0;
-        bool   oneShotDone    = false;
-        bool   lastStepWasTie = false;
-        bool   prevLatch      = false;
-        bool   prevWasPlaying = false;
-        bool   prevHostPlaying = false;
-        bool   needsGridReset = true;
+        int    stepIndex        = 0;
+        int    arpCursor        = 0;
+        int    seqPassCount     = 0;
+        int    pairIndex        = 0;
+        int    lastArpTranspose = 0;
+        bool   oneShotDone      = false;
+        bool   lastStepWasTie   = false;
+        bool   prevLatch        = false;
+        bool   prevWasPlaying   = false;
+        bool   prevHostPlaying  = false;
+        bool   needsGridReset   = true;
 
         double pairBasePos   = 0.0;
         double nextStepPos   = 0.0;
