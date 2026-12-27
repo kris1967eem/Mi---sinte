@@ -13,6 +13,7 @@
 #include "FM/FMDisplayComponents.h"
 #include "EffectsPage.h"
 #include "MsegPage.h"
+#include "Arp/ArpsPage.h"
 #include "SpectralDisplay.h"
 #include "SpectralBigView.h"
 #include "FrakmentsDisplay.h"
@@ -161,7 +162,8 @@ private:
     FlatPillButton routeArpBtn[4] {
         FlatPillButton ("1"), FlatPillButton ("2"), FlatPillButton ("3"), FlatPillButton ("4")
     };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> routeArpAttach[4];
+    std::unique_ptr<juce::ParameterAttachment> routeArpAttach[4];
+    void clickRouteArp (int arp);
     juce::Slider routeFxMix[10];   // un mix por efecto, todos en el mismo sitio
     juce::Label routeFxMixLabel;
     int selectedRouteFx = 0;      // efecto cuyo knob se esta mostrando
@@ -332,6 +334,7 @@ private:
     LfoUI lfoUI[kNumLfos];
     EffectsPage effectsPage;
     MsegPage msegPage;
+    ArpsPage arpsPage;
     juce::Label placeholderLabel;
 
     KeyboardBar keyboardBar;
