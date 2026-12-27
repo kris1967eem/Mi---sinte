@@ -95,9 +95,12 @@ namespace arp_ui
     //  Grid interactivo: bancos independientes para ARP y SEQ
     // =========================================================================
     class ArpGridCanvas final : public juce::Component,
-                                public juce::FileDragAndDropTarget
+                                public juce::FileDragAndDropTarget,
+                                private juce::Timer
     {
     public:
+        ~ArpGridCanvas() override { stopTimer(); }
+
         std::function<void()> onPatternEdited;
         std::function<void (const juce::File&)> onMidiFileDropped;
         std::function<void (int)> onSeqBaseNoteChanged;
@@ -201,6 +204,13 @@ namespace arp_ui
                     paintSeq (g, gridArea, gutterArea, s);
                 else
                     paintArp (g, gridArea, gutterArea, s);
+
+                if (autoScrollDir != 0)
+                {
+                    const float edgeY = (autoScrollDir > 0) ? gridArea.getY() : (gridArea.getBottom() - 3.0f);
+                    g.setColour (accent.withAlpha (0.85f));
+                    g.fillRect (gridArea.getX(), edgeY, gridArea.getWidth(), 3.0f);
+                }
             }
 
             if (dragHover)
@@ -281,6 +291,8 @@ namespace arp_ui
         {
             if (engine == nullptr || isPlayback)
                 return;
+
+            lastDragPos = e.position;
 
             const auto gutterArea = getGutterArea();
             if (gutterArea.contains (e.position))
@@ -382,8 +394,11 @@ namespace arp_ui
             if (engine == nullptr || isPlayback)
                 return;
 
+            lastDragPos = e.position;
+
             if (rulerDragging)
             {
+                stopAutoScroll();
                 const auto gutterArea = getGutterArea();
                 const float rowH = std::max (6.0f, gutterArea.getHeight() / (float) kSeqRows);
                 const int deltaRows = juce::roundToInt ((e.position.y - rulerDragStartY) / rowH);
@@ -429,6 +444,7 @@ namespace arp_ui
                         commit();
                     }
                 }
+                updateAutoScrollFromPos (e.position, gridArea, e.getDistanceFromDragStart() >= 4);
                 return;
             }
 
@@ -438,6 +454,7 @@ namespace arp_ui
 
                 if (seqDragMode == SeqDragMode::ResizeRight)
                 {
+                    stopAutoScroll();
                     const int curStep = getStepAtX (e.position.x, gridArea);
                     const int newLen  = std::clamp (curStep - seqAnchorStart + 1, 1, numSteps - seqAnchorStart);
                     if (newLen != seqCurrentLen)
@@ -452,6 +469,7 @@ namespace arp_ui
 
                 if (seqDragMode == SeqDragMode::ResizeLeft)
                 {
+                    stopAutoScroll();
                     const int curStep  = getStepAtX (e.position.x, gridArea);
                     const int newStart = std::clamp (curStep, 0, seqFixedEnd);
                     if (newStart != seqAnchorStart)
@@ -475,22 +493,16 @@ namespace arp_ui
                 if (seqDragMode == SeqDragMode::MoveOrDelete)
                 {
                     const int newNote = getMidiNoteAtY (e.position.y, gridArea);
-                    if (newNote >= 0 && newNote <= 127 && newNote != seqDragNote)
-                    {
-                        auto& st = pattern.steps[(size_t) seqAnchorStart];
-                        const int vel = st.getNoteVelocity (seqDragNote);
-                        st.removeNote (seqDragNote);
-                        st.addNote (newNote, vel, seqCurrentLen);
-                        seqDragNote  = newNote;
-                        seqDragMoved = true;
-                        commit();
-                    }
+                    moveDraggedSeqNoteTo (newNote);
+                    updateAutoScrollFromPos (e.position, gridArea, e.getDistanceFromDragStart() >= 4);
                 }
             }
         }
 
         void mouseUp (const juce::MouseEvent&) override
         {
+            stopAutoScroll();
+
             if (engine != nullptr)
             {
                 if (! isSeq && arpDragging && arpWasExisting && ! arpDragMoved && arpLastStep >= 0 && arpLastStep < numSteps)
@@ -561,6 +573,164 @@ namespace arp_ui
     private:
         enum class SeqHitZone  { None, LeftEdge, Body, RightEdge };
         enum class SeqDragMode { None, MoveOrDelete, ResizeLeft, ResizeRight };
+
+        void moveDraggedSeqNoteTo (int newNote)
+        {
+            if (engine == nullptr || seqAnchorStart < 0 || seqAnchorStart >= numSteps)
+                return;
+            newNote = std::clamp (newNote, 0, 127);
+            if (newNote == seqDragNote)
+                return;
+
+            auto& pattern = engine->getEditableBankFor (true).slots[(size_t) slotIdx];
+            auto& st = pattern.steps[(size_t) seqAnchorStart];
+            const int vel = st.getNoteVelocity (seqDragNote);
+            st.removeNote (seqDragNote);
+            st.addNote (newNote, vel, seqCurrentLen);
+            seqDragNote  = newNote;
+            seqDragMoved = true;
+            commit();
+        }
+
+        void updateAutoScrollFromPos (juce::Point<float> pos,
+                                      juce::Rectangle<float> gridArea,
+                                      bool allowEdgeScroll)
+        {
+            if (! allowEdgeScroll || isPlayback || engine == nullptr)
+            {
+                stopAutoScroll();
+                return;
+            }
+
+            const float rowH = std::max (6.0f, gridArea.getHeight() / (float) kSeqRows);
+            const float topZone    = gridArea.getY() + rowH * 0.45f;
+            const float bottomZone = gridArea.getBottom() - rowH * 0.45f;
+
+            int dir = 0;
+            float overflow = 0.0f;
+
+            if (pos.y < topZone)
+            {
+                dir = 1;
+                overflow = std::max (0.0f, gridArea.getY() - pos.y);
+            }
+            else if (pos.y > bottomZone)
+            {
+                dir = -1;
+                overflow = std::max (0.0f, pos.y - gridArea.getBottom());
+            }
+
+            if (dir == 0)
+            {
+                stopAutoScroll();
+                return;
+            }
+
+            const bool canScroll = isSeq
+                ? ((dir > 0 && seqBaseNote < 127 - kSeqRows) || (dir < 0 && seqBaseNote > 0))
+                : ((dir > 0 && arpBaseOffset < kArpMaxTr - kSeqRows + 1) || (dir < 0 && arpBaseOffset > kArpMinTr));
+
+            if (! canScroll)
+            {
+                stopAutoScroll();
+                return;
+            }
+
+            const int targetIntervalMs = (overflow > 18.0f) ? 45 : 100;
+            if (autoScrollDir != dir)
+            {
+                autoScrollDir = dir;
+                repaint();
+            }
+
+            if (! isTimerRunning() || getTimerInterval() != targetIntervalMs)
+                startTimer (targetIntervalMs);
+        }
+
+        void stopAutoScroll()
+        {
+            if (isTimerRunning())
+                stopTimer();
+            if (autoScrollDir != 0)
+            {
+                autoScrollDir = 0;
+                repaint();
+            }
+        }
+
+        void timerCallback() override
+        {
+            if (engine == nullptr || isPlayback || autoScrollDir == 0)
+            {
+                stopAutoScroll();
+                return;
+            }
+
+            if (isSeq)
+            {
+                if (seqDragMode != SeqDragMode::MoveOrDelete || seqDragNote < 0
+                    || seqAnchorStart < 0 || seqAnchorStart >= numSteps)
+                {
+                    stopAutoScroll();
+                    return;
+                }
+
+                const int nextBase = std::clamp (seqBaseNote + autoScrollDir, 0, 127 - kSeqRows);
+                if (nextBase == seqBaseNote)
+                {
+                    stopAutoScroll();
+                    return;
+                }
+
+                seqBaseNote = nextBase;
+                if (onSeqBaseNoteChanged)
+                    onSeqBaseNoteChanged (seqBaseNote);
+
+                const int targetNote = (autoScrollDir > 0) ? (seqBaseNote + kSeqRows - 1) : seqBaseNote;
+                if (targetNote != seqDragNote)
+                    moveDraggedSeqNoteTo (targetNote);
+                else
+                    repaint();
+                return;
+            }
+
+            if (! arpDragging)
+            {
+                stopAutoScroll();
+                return;
+            }
+
+            const int nextBase = std::clamp (arpBaseOffset + autoScrollDir, kArpMinTr, kArpMaxTr - kSeqRows + 1);
+            if (nextBase == arpBaseOffset)
+            {
+                stopAutoScroll();
+                return;
+            }
+
+            arpBaseOffset = nextBase;
+            if (onArpBaseOffsetChanged)
+                onArpBaseOffsetChanged (arpBaseOffset);
+
+            const auto gridArea = getGridArea();
+            const int stepIdx = getStepAtX (lastDragPos.x, gridArea);
+            const int targetTr = (autoScrollDir > 0)
+                ? std::clamp (arpBaseOffset + kSeqRows - 1, kArpMinTr, kArpMaxTr)
+                : std::clamp (arpBaseOffset, kArpMinTr, kArpMaxTr);
+
+            if (stepIdx >= 0 && stepIdx < numSteps)
+            {
+                auto& step = engine->getEditableBankFor (false).slots[(size_t) slotIdx].steps[(size_t) stepIdx];
+                step.active       = true;
+                step.arpTranspose = static_cast<std::int8_t> (targetTr);
+                arpLastStep       = stepIdx;
+                arpDragMoved      = true;
+                commit();
+            }
+            else
+            {
+                repaint();
+            }
+        }
 
         bool findSeqNoteHit (juce::Point<float> pos,
                              juce::Rectangle<float> gridArea,
@@ -766,15 +936,16 @@ namespace arp_ui
                                     : (isOct ? juce::Colour (0xff2c364b)
                                              : ((r & 1) == 0 ? juce::Colour (0xff1f2431) : juce::Colour (0xff181c26))));
                 g.fillRoundedRectangle (keyRect, 2.0f);
+
                 if (isRoot)
                 {
                     g.setColour (accent.withAlpha (0.75f));
-                    g.drawRoundedRectangle (keyRect, 2.0f, 0.9f);
+                    g.drawRoundedRectangle (keyRect, 2.0f, 1.0f);
                 }
                 else if (isOct)
                 {
                     g.setColour (juce::Colours::white.withAlpha (0.22f));
-                    g.drawRoundedRectangle (keyRect, 2.0f, 0.7f);
+                    g.drawRoundedRectangle (keyRect, 2.0f, 0.8f);
                 }
 
                 g.setFont (juce::Font (juce::FontOptions (isRoot ? 9.8f * s : 10.6f * s, juce::Font::bold)));
@@ -862,22 +1033,21 @@ namespace arp_ui
                 g.fillRect (gridArea.getX(), y, gridArea.getWidth(), rowH);
 
                 auto keyRect = juce::Rectangle<float> (gutterArea.getX(), y + 0.5f, gutterArea.getWidth() - 1.0f, rowH - 1.0f);
-                g.setColour (blk ? juce::Colour (0xff141821)
-                                 : (isC ? accent.withAlpha (0.34f) : juce::Colour (0xff2b3344)));
+                g.setColour (blk ? juce::Colour (0xff141821) : (isC ? accent.withAlpha (0.34f) : juce::Colour (0xff2b3344)));
                 g.fillRoundedRectangle (keyRect, 2.0f);
+
                 if (isC)
                 {
                     g.setColour (accent.withAlpha (0.75f));
-                    g.drawRoundedRectangle (keyRect, 2.0f, 0.9f);
+                    g.drawRoundedRectangle (keyRect, 2.0f, 1.0f);
                 }
                 else if (blk)
                 {
                     g.setColour (juce::Colour (0xff252c3a));
-                    g.drawRoundedRectangle (keyRect, 2.0f, 0.6f);
+                    g.drawRoundedRectangle (keyRect, 2.0f, 0.8f);
                 }
 
-                g.setFont (juce::Font (juce::FontOptions (blk ? 10.0f * s : 10.8f * s,
-                                                          blk ? juce::Font::plain : juce::Font::bold)));
+                g.setFont (juce::Font (juce::FontOptions (blk ? 10.0f * s : 10.8f * s, blk ? juce::Font::plain : juce::Font::bold)));
                 g.setColour (isC ? accent.interpolatedWith (juce::Colours::white, 0.45f)
                                  : juce::Colours::white.withAlpha (blk ? 0.72f : 0.94f));
                 g.drawText (noteName (midiNote), keyRect.reduced (4.0f, 0.0f), juce::Justification::centredRight, false);
@@ -1049,6 +1219,9 @@ namespace arp_ui
         int  seqCurrentLen = 1;
         int  seqFixedEnd = -1;
         bool seqDragMoved = false;
+
+        int autoScrollDir = 0;
+        juce::Point<float> lastDragPos;
     };
 
     // =========================================================================
