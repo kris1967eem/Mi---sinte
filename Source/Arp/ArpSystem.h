@@ -394,8 +394,8 @@ namespace arp_core
                     schedule[static_cast<size_t> (schedCount++)] = arpOut[static_cast<size_t> (a)][static_cast<size_t> (i)];
             }
 
-            std::sort (schedule.begin(), schedule.begin() + schedCount,
-                       [] (const ArpEvent& a, const ArpEvent& b) { return a.sampleOffset < b.sampleOffset; });
+            std::stable_sort (schedule.begin(), schedule.begin() + schedCount,
+                              [] (const ArpEvent& a, const ArpEvent& b) { return a.sampleOffset < b.sampleOffset; });
 
             const int noiseRoute = unitRouteAtomics[static_cast<size_t> (kNoiseRouteIndex)].load (std::memory_order_relaxed);
             outNoiseMidi.clear();
