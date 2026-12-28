@@ -136,15 +136,19 @@ namespace arp_core
         {
             int outCount = 0;
 
-            const bool enabled    = readBool (params.on, true);
-            const auto engineMode = static_cast<EngineMode> (readInt (params.engine, 0, 1, 0));
-            const bool isSeqMode  = (engineMode == EngineMode::Seq);
-            const auto playMode   = static_cast<PlayMode>   (readInt (params.mode, 0, static_cast<int> (PlayMode::Count) - 1, 0));
+            const bool enabled     = readBool (params.on, true);
+            const auto engineMode  = static_cast<EngineMode> (readInt (params.engine, 0, 1, 0));
+            const bool isSeqMode   = (engineMode == EngineMode::Seq);
+            const auto rawPlayMode = static_cast<PlayMode>   (readInt (params.mode, 0, static_cast<int> (PlayMode::Count) - 1, 0));
+            // Playback (.mid) solo vive en SEQ; si un preset antiguo de ARP lo tenia guardado, cae en Up (0)
+            const auto playMode    = (! isSeqMode && rawPlayMode == PlayMode::Playback) ? PlayMode::Up : rawPlayMode;
             // En modo SEQ reutilizamos arpX_mode sin romper parametros ni presets:
             //   Up (0)       -> Mono (ultima tecla pulsada transpone la secuencia)
             //   Down (1)     -> Poly (todas las teclas pulsadas tocan la secuencia en acorde)
-            //   Playback (6) -> Reproduccion .mid
-            const bool isSeqPoly  = isSeqMode && (playMode == PlayMode::Down);
+            //   Playback (6) -> Reproduccion .mid con transposicion por tecla
+            const bool isSeqPoly        = isSeqMode && (playMode == PlayMode::Down);
+            const bool isPlaybackActive = isSeqMode && (playMode == PlayMode::Playback);
+
             const int  numSteps   = readInt (params.steps, 1, kMaxSteps, 16);
             const int  octaves    = readInt (params.octave, 1, 4, 1);
             const bool syncOn     = readBool (params.sync, true);
@@ -163,24 +167,27 @@ namespace arp_core
                                   ? seqBank.slots[static_cast<size_t> (slotIdx)]
                                   : arpBank.slots[static_cast<size_t> (slotIdx)];
 
-            // Cambio limpio en vivo entre ARP y SEQ
-            if (isSeqMode != prevIsSeqMode)
+            // Cambio limpio en vivo entre ARP / SEQ o al entrar/salir de Playback (.mid)
+            if (isSeqMode != prevIsSeqMode || isPlaybackActive != prevIsPlaybackMode)
             {
                 if (activeCount > 0)
                     releaseActiveNotes (0, outEvents, outCount);
-                stepIndex        = 0;
-                pairIndex        = 0;
-                pairBasePos      = 0.0;
-                nextStepPos      = 0.0;
-                nextEventPos     = 0.0;
-                arpCursor        = 0;
-                seqPassCount     = 0;
-                lastArpTranspose = 0;
-                lastStepWasTie   = false;
-                oneShotDone      = false;
-                seqKeyTriggered  = false;
-                needsGridReset   = true;
-                prevIsSeqMode    = isSeqMode;
+                stepIndex          = 0;
+                pairIndex          = 0;
+                pairBasePos        = 0.0;
+                nextStepPos        = 0.0;
+                nextEventPos       = 0.0;
+                arpCursor          = 0;
+                seqPassCount       = 0;
+                lastArpTranspose   = 0;
+                lastStepWasTie     = false;
+                oneShotDone        = false;
+                seqKeyTriggered    = false;
+                clipCursorPpq      = 0.0;
+                prevPlaybackTr     = 0;
+                needsGridReset     = true;
+                prevIsSeqMode      = isSeqMode;
+                prevIsPlaybackMode = isPlaybackActive;
             }
 
             // 1. Procesar entrada MIDI del teclado (antes de generar eventos de este bloque)
@@ -216,6 +223,7 @@ namespace arp_core
                     latchedCount    = 0;
                     seqKeyTriggered = false;
                     pairIndex       = 0;
+                    clipCursorPpq   = 0.0;
                     releaseActiveNotes (ev.sampleOffset, outEvents, outCount);
                 }
             }
@@ -223,7 +231,8 @@ namespace arp_core
             // Liberacion limpia al desactivar Latch o desactivar ARP
             if (prevLatch && ! latchOn && physicalCount == 0)
             {
-                latchedCount = 0;
+                latchedCount  = 0;
+                clipCursorPpq = 0.0;
                 releaseActiveNotes (0, outEvents, outCount);
             }
             prevLatch = latchOn;
@@ -236,11 +245,14 @@ namespace arp_core
                 pairBasePos     = 0.0;
                 nextStepPos     = 0.0;
                 nextEventPos    = 0.0;
+                clipCursorPpq   = 0.0;
                 seqKeyTriggered = false;
                 needsGridReset  = true;
                 prevWasPlaying  = false;
+                prevPlaybackTr  = 0;
                 activeAtomic.store (false, std::memory_order_relaxed);
                 currentStepAtomic.store (-1, std::memory_order_relaxed);
+                stepPhaseAtomic.store (0.0f, std::memory_order_relaxed);
                 smoothModOutputs (numSamples);
                 return outCount;
             }
@@ -256,13 +268,14 @@ namespace arp_core
 
                 if (isSeqMode)
                 {
-                    // En SEQ, pulsar una tecla SIEMPRE reinicia e inicia el paso 1 de inmediato
-                    // en el sample exacto del NoteOn (sin esperar al siguiente limite de rejilla).
+                    // En SEQ (incluido Playback .mid), pulsar una tecla SIEMPRE reinicia e inicia
+                    // desde el principio en el sample exacto del NoteOn.
                     if (activeCount > 0)
                         releaseActiveNotes (std::max (0, firstTriggerOffset - 1), outEvents, outCount);
                     stepIndex       = 0;
                     pairIndex       = 0;
                     lastStepWasTie  = false;
+                    clipCursorPpq   = 0.0;
                     seqKeyTriggered = true;
                     needsGridReset  = true;
                 }
@@ -278,11 +291,32 @@ namespace arp_core
                 }
             }
 
-            // Transposicion en tiempo real para SEQ (referencia C3 = MIDI 48)
-            //   Mono: usa la ultima tecla pulsada
-            //   Poly: usa todas las teclas pulsadas simultaneamente (acordes)
+            // En Playback (.mid), al soltar la tecla (sin Latch), parar y volver al principio
+            if (isPlaybackActive && seqKeyTriggered && latchedCount == 0)
+            {
+                if (activeCount > 0)
+                    releaseActiveNotes (0, outEvents, outCount);
+                seqKeyTriggered  = false;
+                clipCursorPpq    = 0.0;
+                freeCursor       = 0.0;
+                prevWasPlaying   = false;
+                needsGridReset   = true;
+                prevPlaybackTr   = 0;
+                prevHostPlaying  = transport.isPlaying;
+                activeAtomic.store (false, std::memory_order_relaxed);
+                currentStepAtomic.store (-1, std::memory_order_relaxed);
+                stepPhaseAtomic.store (0.0f, std::memory_order_relaxed);
+                smoothModOutputs (numSamples);
+                return outCount;
+            }
+
+            // Transposicion en tiempo real para SEQ y Playback (.mid) (referencia C3 = MIDI 48)
             std::array<int, kMaxHeldNotes> seqTransposes {};
             int seqTransposeCount = 0;
+            const int lastKeyTranspose = (latchedCount > 0)
+                                         ? (static_cast<int> (latchedOrder[static_cast<size_t> (latchedCount - 1)]) - 48)
+                                         : 0;
+
             if (isSeqMode)
             {
                 if (isSeqPoly && sortedCount > 0)
@@ -292,9 +326,7 @@ namespace arp_core
                 }
                 else
                 {
-                    seqTransposes[0] = (latchedCount > 0)
-                                       ? (static_cast<int> (latchedOrder[static_cast<size_t> (latchedCount - 1)]) - 48)
-                                       : 0;
+                    seqTransposes[0] = lastKeyTranspose;
                     seqTransposeCount = 1;
                 }
             }
@@ -321,6 +353,8 @@ namespace arp_core
                 oneShotDone      = false;
                 seqKeyTriggered  = false;
                 freeCursor       = 0.0;
+                clipCursorPpq    = 0.0;
+                prevPlaybackTr   = 0;
                 activeAtomic.store (false, std::memory_order_relaxed);
                 currentStepAtomic.store (-1, std::memory_order_relaxed);
                 stepPhaseAtomic.store (0.0f, std::memory_order_relaxed);
@@ -346,7 +380,12 @@ namespace arp_core
             if (prevHostPlaying && ! transport.isPlaying)
             {
                 if (latchedCount == 0)
+                {
                     seqKeyTriggered = false;
+                    clipCursorPpq   = 0.0;
+                    if (isPlaybackActive && activeCount > 0)
+                        releaseActiveNotes (0, outEvents, outCount);
+                }
                 if (syncOn)
                     needsGridReset = true;
             }
@@ -389,6 +428,7 @@ namespace arp_core
                     seqPassCount     = 0;
                     lastArpTranspose = 0;
                     oneShotDone      = false;
+                    clipCursorPpq    = 0.0;
                 }
                 if (useHostPpq)
                 {
@@ -423,19 +463,29 @@ namespace arp_core
                     lastStepWasTie   = false;
                 }
                 clipCursorPpq  = 0.0;
+                prevPlaybackTr = lastKeyTranspose;
                 needsGridReset = false;
             }
 
             prevWasPlaying = true;
 
-            // 3. Modo Playback (.mid drag & drop)
-            if (playMode == PlayMode::Playback)
+            // 3. Modo Playback (.mid drag & drop, solo en SEQ)
+            if (isPlaybackActive)
             {
                 const MidiClipData* clip = clipSlot.getAudioPtr();
                 if (clip != nullptr && clip->noteCount > 0)
                 {
+                    // Si la tecla de transposicion cambia en mitad del clip, libera las notas viejas
+                    // para evitar que ninguna nota del tono anterior quede colgada.
+                    if (lastKeyTranspose != prevPlaybackTr)
+                    {
+                        if (activeCount > 0)
+                            releaseActiveNotes (0, outEvents, outCount);
+                        prevPlaybackTr = lastKeyTranspose;
+                    }
+
                     processPlaybackClip (clip, blockStart, blockEnd, blockSpan, numSamples,
-                                         useHostPpq, outEvents, outCount);
+                                         useHostPpq, lastKeyTranspose, outEvents, outCount);
                     lastBlockEnd = blockEnd;
                     activeAtomic.store (true, std::memory_order_relaxed);
                     smoothModOutputs (numSamples);
@@ -633,33 +683,35 @@ private:
 
         void resetRuntime() noexcept
         {
-            physicalCount    = 0;
-            latchedCount     = 0;
-            sortedCount      = 0;
-            activeCount      = 0;
-            stepIndex        = 0;
-            pairIndex        = 0;
-            arpCursor        = 0;
-            seqPassCount     = 0;
-            lastArpTranspose = 0;
-            pingPongDir      = 1;
-            oneShotDone      = false;
-            lastStepWasTie   = false;
-            prevLatch        = false;
-            prevWasPlaying   = false;
-            prevHostPlaying  = false;
-            prevIsSeqMode    = false;
-            seqKeyTriggered  = false;
-            needsGridReset   = true;
-            pairBasePos      = 0.0;
-            nextStepPos      = 0.0;
-            nextEventPos     = 0.0;
-            freeCursor       = 0.0;
-            lastBlockEnd     = 0.0;
-            clipCursorPpq    = 0.0;
-            modOut           = ArpModOutputs{};
-            targetVelo1      = 0.85f;
-            targetVelo2      = 0.50f;
+            physicalCount      = 0;
+            latchedCount       = 0;
+            sortedCount        = 0;
+            activeCount        = 0;
+            stepIndex          = 0;
+            pairIndex          = 0;
+            arpCursor          = 0;
+            seqPassCount       = 0;
+            lastArpTranspose   = 0;
+            pingPongDir        = 1;
+            oneShotDone        = false;
+            lastStepWasTie     = false;
+            prevLatch          = false;
+            prevWasPlaying     = false;
+            prevHostPlaying    = false;
+            prevIsSeqMode      = false;
+            prevIsPlaybackMode = false;
+            prevPlaybackTr     = 0;
+            seqKeyTriggered    = false;
+            needsGridReset     = true;
+            pairBasePos        = 0.0;
+            nextStepPos        = 0.0;
+            nextEventPos       = 0.0;
+            freeCursor         = 0.0;
+            lastBlockEnd       = 0.0;
+            clipCursorPpq      = 0.0;
+            modOut             = ArpModOutputs{};
+            targetVelo1        = 0.85f;
+            targetVelo2        = 0.50f;
             currentStepAtomic.store (-1, std::memory_order_relaxed);
             stepPhaseAtomic.store (0.0f, std::memory_order_relaxed);
             activeAtomic.store (false, std::memory_order_relaxed);
@@ -675,7 +727,7 @@ private:
             if (! foundPhys && physicalCount < kMaxHeldNotes)
                 physicalHeld[static_cast<size_t> (physicalCount++)] = note;
 
-            // Mueve la nota pulsada al final para que siempre controle la transposicion en SEQ Mono
+            // Mueve la nota pulsada al final para que siempre controle la transposicion en SEQ Mono / Playback
             int foundLatchIdx = -1;
             for (int i = 0; i < latchedCount; ++i)
             {
@@ -759,6 +811,20 @@ private:
             }
             if (activeCount < kMaxHeldNotes)
                 activeNotes[static_cast<size_t> (activeCount++)] = { note, endPos, tied };
+        }
+
+        void untrackActiveNote (std::uint8_t note) noexcept
+        {
+            for (int i = 0; i < activeCount; ++i)
+            {
+                if (activeNotes[static_cast<size_t> (i)].note == note)
+                {
+                    for (int j = i; j + 1 < activeCount; ++j)
+                        activeNotes[static_cast<size_t> (j)] = activeNotes[static_cast<size_t> (j + 1)];
+                    --activeCount;
+                    return;
+                }
+            }
         }
 
         void releaseActiveNotes (int sampleOffset,
@@ -1088,7 +1154,7 @@ private:
 
         void processPlaybackClip (const MidiClipData* clip,
                                   double blockStart, double blockEnd, double blockSpan, int numSamples,
-                                  bool useHostPpq,
+                                  bool useHostPpq, int transposeSemitones,
                                   std::array<ArpEvent, kMaxArpEvents>& out, int& count) noexcept
         {
             const double len = std::max (0.25, clip->loopLengthPpq);
@@ -1097,32 +1163,45 @@ private:
 
             auto emitWindow = [&] (double wStart, double wEnd, double offsetFromBlockStart)
             {
+                // 1) Primero NoteOff (para que notas consecutivas del mismo tono no se solapen)
                 for (int i = 0; i < clip->noteCount; ++i)
                 {
                     const auto& n = clip->notes[static_cast<size_t> (i)];
-                    if (n.startPpq >= wStart && n.startPpq < wEnd)
-                    {
-                        const double rel = (blockSpan > 1.0e-12) ? ((offsetFromBlockStart + (n.startPpq - wStart)) / blockSpan) : 0.0;
-                        ArpEvent on;
-                        on.type         = ArpEventType::NoteOn;
-                        on.sampleOffset = std::clamp (static_cast<int> (std::llround (rel * numSamples)), 0, std::max (0, numSamples - 1));
-                        on.noteNumber   = n.note;
-                        on.velocity1    = n.velocity;
-                        on.velocity2    = targetVelo2;
-                        on.arpIndex     = static_cast<std::uint8_t> (arpIndex + 1);
-                        pushEvent (out, count, on);
-                        targetVelo1 = n.velocity;
-                    }
                     if (n.endPpq >= wStart && n.endPpq < wEnd)
                     {
+                        const auto nn = static_cast<std::uint8_t> (std::clamp (static_cast<int> (n.note) + transposeSemitones, 0, 127));
                         const double rel = (blockSpan > 1.0e-12) ? ((offsetFromBlockStart + (n.endPpq - wStart)) / blockSpan) : 0.0;
                         ArpEvent off;
                         off.type         = ArpEventType::NoteOff;
                         off.sampleOffset = std::clamp (static_cast<int> (std::llround (rel * numSamples)), 0, std::max (0, numSamples - 1));
-                        off.noteNumber   = n.note;
+                        off.noteNumber   = nn;
                         off.channel      = 0;
                         off.arpIndex     = static_cast<std::uint8_t> (arpIndex + 1);
                         pushEvent (out, count, off);
+                        untrackActiveNote (nn);
+                    }
+                }
+
+                // 2) Despues NoteOn con registro en activeNotes para liberacion garantizada
+                for (int i = 0; i < clip->noteCount; ++i)
+                {
+                    const auto& n = clip->notes[static_cast<size_t> (i)];
+                    if (n.endPpq <= n.startPpq)
+                        continue;
+                    if (n.startPpq >= wStart && n.startPpq < wEnd)
+                    {
+                        const auto nn = static_cast<std::uint8_t> (std::clamp (static_cast<int> (n.note) + transposeSemitones, 0, 127));
+                        const double rel = (blockSpan > 1.0e-12) ? ((offsetFromBlockStart + (n.startPpq - wStart)) / blockSpan) : 0.0;
+                        ArpEvent on;
+                        on.type         = ArpEventType::NoteOn;
+                        on.sampleOffset = std::clamp (static_cast<int> (std::llround (rel * numSamples)), 0, std::max (0, numSamples - 1));
+                        on.noteNumber   = nn;
+                        on.velocity1    = n.velocity;
+                        on.velocity2    = targetVelo2;
+                        on.arpIndex     = static_cast<std::uint8_t> (arpIndex + 1);
+                        pushEvent (out, count, on);
+                        trackActiveNote (nn, 1.0e12, false);
+                        targetVelo1 = n.velocity;
                     }
                 }
             };
@@ -1135,7 +1214,12 @@ private:
             else
             {
                 const double firstSpan = len - curStart;
+                const double wrapRel = (blockSpan > 1.0e-12) ? (firstSpan / blockSpan) : 0.0;
+                const int wrapOffset = std::clamp (static_cast<int> (std::llround (wrapRel * numSamples)), 0, std::max (0, numSamples - 1));
                 emitWindow (curStart, len, 0.0);
+                // Al reiniciar el bucle del clip, suelta cualquier nota que siguiera activa
+                if (activeCount > 0)
+                    releaseActiveNotes (wrapOffset, out, count);
                 emitWindow (0.0, curEnd - len, firstSpan);
                 clipCursorPpq = std::fmod (curEnd, len);
             }
@@ -1174,20 +1258,22 @@ private:
         std::array<ActiveNote, kMaxHeldNotes> activeNotes {};
         int activeCount = 0;
 
-        int    stepIndex        = 0;
-        int    arpCursor        = 0;
-        int    seqPassCount     = 0;
-        int    lastArpTranspose = 0;
-        int    pingPongDir      = 1;
-        int    pairIndex        = 0;
-        bool   oneShotDone      = false;
-        bool   lastStepWasTie   = false;
-        bool   prevLatch        = false;
-        bool   prevWasPlaying   = false;
-        bool   prevHostPlaying  = false;
-        bool   prevIsSeqMode    = false;
-        bool   seqKeyTriggered  = false;
-        bool   needsGridReset   = true;
+        int    stepIndex          = 0;
+        int    arpCursor          = 0;
+        int    seqPassCount       = 0;
+        int    lastArpTranspose   = 0;
+        int    pingPongDir        = 1;
+        int    pairIndex          = 0;
+        bool   oneShotDone        = false;
+        bool   lastStepWasTie     = false;
+        bool   prevLatch          = false;
+        bool   prevWasPlaying     = false;
+        bool   prevHostPlaying    = false;
+        bool   prevIsSeqMode      = false;
+        bool   prevIsPlaybackMode = false;
+        int    prevPlaybackTr     = 0;
+        bool   seqKeyTriggered    = false;
+        bool   needsGridReset     = true;
 
         double pairBasePos   = 0.0;
         double nextStepPos   = 0.0;
