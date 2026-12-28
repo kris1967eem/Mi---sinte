@@ -13,6 +13,8 @@
 
 namespace ns_dsp
 {
+    static constexpr double kPi = 3.14159265358979323846;
+
     class Env
     {
     public:
@@ -105,6 +107,89 @@ namespace ns_dsp
             gLR = 0.0f;
             gRL = 0.7071067811865475f * (1.0f - cL);
             gRR = cR - gRL;
+        }
+    }
+
+    inline double raisedCosine01 (double t) noexcept
+    {
+        const double x = std::clamp (t, 0.0, 1.0);
+        return 0.5 * (1.0 - std::cos (kPi * x));
+    }
+
+    // Interpolacion cubica Hermite (Catmull-Rom) de 4 puntos
+    inline float hermite4 (float xm1, float x0, float x1, float x2, float t) noexcept
+    {
+        const float c0 = x0;
+        const float c1 = 0.5f * (x1 - xm1);
+        const float c2 = xm1 - 2.5f * x0 + 2.0f * x1 - 0.5f * x2;
+        const float c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
+        return ((c3 * t + c2) * t + c1) * t + c0;
+    }
+
+    // Lectura HQ: Hermite 4-pt si inc <= 1.05; Blackman windowed-sinc anti-aliasing si inc > 1.05
+    inline void readSampleHQ (const float* src0, const float* src1, int numSamples,
+                              double idx, double inc, float& outL, float& outR) noexcept
+    {
+        if (numSamples <= 1)
+        {
+            outL = (numSamples == 1) ? src0[0] : 0.0f;
+            outR = (numSamples == 1) ? src1[0] : 0.0f;
+            return;
+        }
+
+        const double clamped = std::clamp (idx, 0.0, (double) (numSamples - 1));
+        const int i0 = (int) std::floor (clamped);
+        const double fr = clamped - (double) i0;
+
+        if (inc <= 1.05)
+        {
+            const int im1 = std::max (0, i0 - 1);
+            const int ip1 = std::min (numSamples - 1, i0 + 1);
+            const int ip2 = std::min (numSamples - 1, i0 + 2);
+            const float t = (float) fr;
+            outL = hermite4 (src0[im1], src0[i0], src0[ip1], src0[ip2], t);
+            outR = hermite4 (src1[im1], src1[i0], src1[ip1], src1[ip2], t);
+            return;
+        }
+
+        const double cutoff = std::clamp (0.45 / inc, 0.04, 0.48);
+        const int halfWidth = std::clamp ((int) std::ceil (2.0 * inc * 1.5), 4, 12);
+        const double invHalf = 1.0 / (double) halfWidth;
+
+        double sumL = 0.0;
+        double sumR = 0.0;
+        double norm = 0.0;
+
+        for (int k = -halfWidth + 1; k <= halfWidth; ++k)
+        {
+            const int si = std::clamp (i0 + k, 0, numSamples - 1);
+            const double x = (double) k - fr;
+            const double u = std::abs (x) * invHalf;
+            if (u >= 1.0)
+                continue;
+
+            const double pix = 2.0 * kPi * cutoff * x;
+            const double s = (std::abs (pix) < 1.0e-7) ? (2.0 * cutoff) : (std::sin (pix) / (kPi * x));
+            const double a = kPi * (x * invHalf + 1.0);
+            const double w = 0.42 - 0.5 * std::cos (a) + 0.08 * std::cos (2.0 * a);
+            const double coef = s * w;
+
+            sumL += (double) src0[si] * coef;
+            sumR += (double) src1[si] * coef;
+            norm += coef;
+        }
+
+        if (std::abs (norm) > 1.0e-7)
+        {
+            const double invN = 1.0 / norm;
+            outL = (float) (sumL * invN);
+            outR = (float) (sumR * invN);
+        }
+        else
+        {
+            const int safe = std::clamp (i0, 0, numSamples - 1);
+            outL = src0[safe];
+            outR = src1[safe];
         }
     }
 }
@@ -397,11 +482,11 @@ private:
     void updateToneFilters (float lpHz, float hpHz) noexcept
     {
         const double fcLp = std::clamp ((double) lpHz, 60.0, 0.48 * sampleRate);
-        const double gLp = std::tan (3.14159265358979 * fcLp / sampleRate);
+        const double gLp = std::tan (ns_dsp::kPi * fcLp / sampleRate);
         lpG = (float) (gLp / (1.0 + gLp));
 
         const double fcHp = std::clamp ((double) hpHz, 20.0, 0.45 * sampleRate);
-        const double gHp = std::tan (3.14159265358979 * fcHp / sampleRate);
+        const double gHp = std::tan (ns_dsp::kPi * fcHp / sampleRate);
         hpG = (float) (gHp / (1.0 + gHp));
     }
 
@@ -466,6 +551,12 @@ struct SamplerData
     std::array<float, kPeakBuckets> peaksMax {};
 };
 
+struct SliceMeta
+{
+    float tuneSemis = 0.0f; // -24.0 .. +24.0 st
+    float pan       = 0.0f; // -1.0 (L) .. +1.0 (R)
+};
+
 struct SliceTable
 {
     static constexpr int kMinSlices  = 2;
@@ -474,14 +565,59 @@ struct SliceTable
 
     // Marcadores normalizados [0.0..1.0], estrictamente crecientes: markers[0]=0, markers[count]=1
     std::array<float, kMaxMarkers> markers {};
+    std::array<SliceMeta, kMaxSlices> meta {};
     int count = 0;
     bool isCustom = false;
+
+    bool hasCustomMeta() const noexcept
+    {
+        for (int i = 0; i < count && i < kMaxSlices; ++i)
+        {
+            if (std::abs (meta[(size_t) i].tuneSemis) >= 0.005f
+                || std::abs (meta[(size_t) i].pan) >= 0.005f)
+                return true;
+        }
+        return false;
+    }
+
+    void resetAllMeta() noexcept
+    {
+        meta.fill ({});
+    }
 };
 
-// Publicador lock-free para cortes del Slicer (patron inmutable + reclaim desde timer UI)
+struct SliceAuditionQueue
+{
+    std::atomic<uint32_t> triggerSeq { 0 };
+    std::atomic<int>      sliceIndex { 0 };
+    std::atomic<float>    velocity   { 0.92f };
+    std::atomic<uint32_t> stopSeq    { 0 };
+
+    void trigger (int idx, float vel = 0.92f) noexcept
+    {
+        sliceIndex.store (std::max (0, idx), std::memory_order_relaxed);
+        velocity.store (std::clamp (vel, 0.05f, 1.0f), std::memory_order_relaxed);
+        triggerSeq.fetch_add (1, std::memory_order_release);
+    }
+
+    void stop() noexcept
+    {
+        stopSeq.fetch_add (1, std::memory_order_release);
+    }
+};
+
+// Publicador lock-free para cortes del Slicer + canal compartido de audicion/UI
 class SliceSlot
 {
 public:
+    // Estado lock-free compartido entre hilo de audio, visor compacto y EXPAND
+    mutable SliceAuditionQueue audition;
+    mutable std::atomic<int>   selectedSlice       { 0 };
+    mutable std::atomic<bool>  snapZeroCrossing    { true };
+    mutable std::atomic<int>   pitchMode           { 0 }; // 0 = STRETCH (ReCycle), 1 = LOCK (Time-Lock), 2 = REPITCH
+    mutable std::atomic<float> auditionPlayhead01  { -1.0f };
+    mutable std::atomic<int>   auditionActiveSlice { -1 };
+
     SliceSlot() = default;
     ~SliceSlot()
     {
@@ -561,6 +697,33 @@ namespace slicer
         return juce::String (kNames[clamped % 12]) + juce::String (oct);
     }
 
+    inline juce::String formatTuneShort (float semis)
+    {
+        if (std::abs (semis) < 0.05f)
+            return {};
+        const bool isInt = (std::abs (semis - std::round (semis)) < 0.05f);
+        const juce::String sign = (semis > 0.0f) ? "+" : "";
+        return isInt ? (sign + juce::String (juce::roundToInt (semis)))
+                     : (sign + juce::String (semis, 1));
+    }
+
+    inline juce::String formatTuneLabel (float semis)
+    {
+        if (std::abs (semis) < 0.005f)
+            return "0.0 st";
+        const juce::String sign = (semis > 0.0f) ? "+" : "";
+        const bool fine = (std::abs (semis * 10.0f - std::round (semis * 10.0f)) >= 0.05f);
+        return sign + juce::String (semis, fine ? 2 : 1) + " st";
+    }
+
+    inline juce::String formatPanLabel (float pan)
+    {
+        const int pct = juce::roundToInt (std::clamp (pan, -1.0f, 1.0f) * 100.0f);
+        if (pct == 0)
+            return "C";
+        return (pct < 0) ? ("L" + juce::String (-pct)) : ("R" + juce::String (pct));
+    }
+
     inline float minGapNormalized (const SamplerData* data, int sliceCount) noexcept
     {
         const int n = std::clamp (sliceCount, SliceTable::kMinSlices, SliceTable::kMaxSlices);
@@ -569,6 +732,148 @@ namespace slicer
             return std::min (maxAllowed, 0.004f);
         const float twentyFiveMs = static_cast<float> (0.025 / data->lengthSec);
         return std::clamp (twentyFiveMs, 0.001f, maxAllowed);
+    }
+
+    // Ajusta un indice de muestra al cruce por cero mas cercano (prioriza ascendente antes del ataque)
+    inline int snapToZeroCrossing (const SamplerData* data, int sampleIdx,
+                                   int searchBackSamples, int searchFwdSamples) noexcept
+    {
+        if (data == nullptr || data->numSamples < 4 || data->ch0.empty())
+            return std::max (0, sampleIdx);
+
+        const int n = data->numSamples;
+        const int center = std::clamp (sampleIdx, 1, n - 2);
+        const int lo = std::max (1, center - std::max (0, searchBackSamples));
+        const int hi = std::min (n - 2, center + std::max (0, searchFwdSamples));
+
+        const float* c0 = data->ch0.data();
+        const float* c1 = (data->numChannels > 1 && (int) data->ch1.size() >= n) ? data->ch1.data() : nullptr;
+
+        auto readMono = [c0, c1] (int idx) noexcept -> float
+        {
+            return (c1 != nullptr) ? (0.5f * (c0[idx] + c1[idx])) : c0[idx];
+        };
+
+        int bestAsc = -1, bestAscDist = 1 << 30;
+        int bestAny = -1, bestAnyDist = 1 << 30;
+        int bestMin = center;
+        float bestMinAbs = std::abs (readMono (center));
+
+        float prev = readMono (lo - 1);
+        for (int i = lo; i <= hi; ++i)
+        {
+            const float cur = readMono (i);
+            const float a = std::abs (cur);
+            if (a < bestMinAbs)
+            {
+                bestMinAbs = a;
+                bestMin = i;
+            }
+
+            // Doble penalizacion tras el centro para no comerse el pico inicial del ataque
+            const int dist = (i <= center) ? (center - i) : ((i - center) * 2);
+            if (prev <= 0.0f && cur > 0.0f)
+            {
+                if (dist < bestAscDist)
+                {
+                    bestAscDist = dist;
+                    bestAsc = i;
+                }
+            }
+            else if (prev >= 0.0f && cur < 0.0f)
+            {
+                if (dist < bestAnyDist)
+                {
+                    bestAnyDist = dist;
+                    bestAny = i;
+                }
+            }
+            prev = cur;
+        }
+
+        if (bestAsc >= 0) return bestAsc;
+        if (bestAny >= 0) return bestAny;
+        return bestMin;
+    }
+
+    inline float snapNormalizedToZeroCrossing (const SamplerData* data, float norm,
+                                               float minAllowed, float maxAllowed,
+                                               double backMs = 4.0, double fwdMs = 1.5) noexcept
+    {
+        if (data == nullptr || data->numSamples < 8 || data->sampleRate <= 0.0)
+            return std::clamp (norm, minAllowed, maxAllowed);
+
+        const int len = data->numSamples;
+        const int idx = std::clamp (static_cast<int> (std::round (norm * (float) (len - 1))), 1, len - 2);
+        const int back = std::max (8, static_cast<int> (std::round (data->sampleRate * (backMs * 0.001))));
+        const int fwd  = std::max (4, static_cast<int> (std::round (data->sampleRate * (fwdMs * 0.001))));
+        const int snapped = snapToZeroCrossing (data, idx, back, fwd);
+        return std::clamp (static_cast<float> (snapped) / static_cast<float> (len - 1), minAllowed, maxAllowed);
+    }
+
+    inline bool insertDividerKeepMeta (const SliceTable& cur, float norm, float minGap, SliceTable& out) noexcept
+    {
+        if (cur.count < SliceTable::kMinSlices || cur.count >= SliceTable::kMaxSlices)
+            return false;
+
+        int seg = -1;
+        for (int i = 0; i < cur.count; ++i)
+        {
+            if (norm > cur.markers[(size_t) i] && norm < cur.markers[(size_t) (i + 1)])
+            {
+                seg = i;
+                break;
+            }
+        }
+        if (seg < 0)
+            return false;
+        if (norm - cur.markers[(size_t) seg] < minGap || cur.markers[(size_t) (seg + 1)] - norm < minGap)
+            return false;
+
+        SliceTable next;
+        next.count = cur.count + 1;
+        next.isCustom = true;
+
+        const int insertAt = seg + 1;
+        for (int i = 0; i < insertAt; ++i)
+            next.markers[(size_t) i] = cur.markers[(size_t) i];
+        next.markers[(size_t) insertAt] = norm;
+        for (int i = insertAt; i <= cur.count; ++i)
+            next.markers[(size_t) (i + 1)] = cur.markers[(size_t) i];
+
+        // Desplazar meta a la derecha; la nueva slice hereda tune/pan de la slice partida
+        for (int i = 0; i <= seg; ++i)
+            next.meta[(size_t) i] = cur.meta[(size_t) i];
+        next.meta[(size_t) (seg + 1)] = cur.meta[(size_t) seg];
+        for (int i = seg + 1; i < cur.count; ++i)
+            next.meta[(size_t) (i + 1)] = cur.meta[(size_t) i];
+
+        out = next;
+        return true;
+    }
+
+    inline bool deleteDividerKeepMeta (const SliceTable& cur, int dividerIdx, SliceTable& out) noexcept
+    {
+        if (cur.count <= SliceTable::kMinSlices || dividerIdx < 1 || dividerIdx >= cur.count)
+            return false;
+
+        SliceTable next;
+        next.count = cur.count - 1;
+        next.isCustom = true;
+
+        for (int i = 0; i < dividerIdx; ++i)
+            next.markers[(size_t) i] = cur.markers[(size_t) i];
+        for (int i = dividerIdx + 1; i <= cur.count; ++i)
+            next.markers[(size_t) (i - 1)] = cur.markers[(size_t) i];
+
+        // Conservar metadatos de la slice izquierda y desplazar el resto a la izquierda
+        for (int i = 0; i < dividerIdx; ++i)
+            next.meta[(size_t) i] = cur.meta[(size_t) i];
+        for (int i = dividerIdx + 1; i < cur.count; ++i)
+            next.meta[(size_t) (i - 1)] = cur.meta[(size_t) i];
+
+        out = next;
+        return true;
     }
 
     inline void analyzeTransients (SamplerData& data)
@@ -634,7 +939,9 @@ namespace slicer
         const double mean = sumFlux / static_cast<double> (numFrames);
         const double var  = std::max (0.0, (sumFluxSq / static_cast<double> (numFrames)) - (mean * mean));
         const float thresh = std::max (maxFlux * 0.03f, static_cast<float> (mean + 0.30 * std::sqrt (var)));
-        const int minSpacingFrames = std::max (2, static_cast<int> (std::round (0.025 * sr / static_cast<double> (hop)))); // ~25 ms
+        const int minSpacingFrames = std::max (2, static_cast<int> (std::round (0.025 * sr / static_cast<double> (hop))));
+        const int zcBack = std::max (8, static_cast<int> (std::round (sr * 0.004))); // -4 ms
+        const int zcFwd  = std::max (4, static_cast<int> (std::round (sr * 0.001))); // +1 ms
 
         std::vector<TransientCandidate> picked;
         picked.reserve (128);
@@ -647,7 +954,6 @@ namespace slicer
             if (v < flux[static_cast<size_t> (f - 1)] || v < flux[static_cast<size_t> (f + 1)])
                 continue;
 
-            // Retroceder levemente al inicio real del ataque (hasta ~4 ms)
             int refine = f;
             const int lookBack = std::min (f, 2);
             for (int b = 1; b <= lookBack; ++b)
@@ -656,7 +962,8 @@ namespace slicer
                     refine = f - b;
             }
 
-            const int sampleIdx = std::clamp (refine * hop, 1, len - 2);
+            const int rawIdx = std::clamp (refine * hop, 1, len - 2);
+            const int sampleIdx = snapToZeroCrossing (&data, rawIdx, zcBack, zcFwd);
             const float pos01 = static_cast<float> (sampleIdx) / static_cast<float> (len);
 
             if (! picked.empty())
@@ -676,7 +983,6 @@ namespace slicer
             picked.push_back ({ pos01, v });
         }
 
-        // Ordenar por fuerza y conservar los 128 transitorios mas claros
         std::sort (picked.begin(), picked.end(),
                    [] (const TransientCandidate& a, const TransientCandidate& b) { return a.strength > b.strength; });
         if (picked.size() > 128)
@@ -691,6 +997,7 @@ namespace slicer
         const int count = std::clamp (targetCount, SliceTable::kMinSlices, SliceTable::kMaxSlices);
         table->count = count;
         table->isCustom = false;
+        table->resetAllMeta();
 
         const int internalNeeded = count - 1;
         const float minGap = minGapNormalized (data, count);
@@ -723,7 +1030,7 @@ namespace slicer
 
         std::sort (internal.begin(), internal.end());
 
-        // Si faltan transitorios, dividir los huecos mas largos limpiamente
+        // Si faltan transitorios, dividir los huecos mas largos y ajustar a cruce por cero
         while (static_cast<int> (internal.size()) < internalNeeded)
         {
             float bestSpan = -1.0f;
@@ -747,7 +1054,10 @@ namespace slicer
             if (bestSpan <= 1.0e-5f)
                 break;
 
-            internal.push_back (0.5f * (bestLeft + bestRight));
+            const float mid = 0.5f * (bestLeft + bestRight);
+            const float pad = std::min (minGap * 0.25f, bestSpan * 0.2f);
+            const float snapped = snapNormalizedToZeroCrossing (data, mid, bestLeft + pad, bestRight - pad, 3.0, 3.0);
+            internal.push_back (snapped);
             std::sort (internal.begin(), internal.end());
         }
 
@@ -761,7 +1071,6 @@ namespace slicer
         }
         table->markers[static_cast<size_t> (count)] = 1.0f;
 
-        // Re-garantizar crecimiento estricto
         for (int i = count - 1; i >= 1; --i)
         {
             const float maxM = table->markers[static_cast<size_t> (i + 1)] - 1.0e-4f;
@@ -804,6 +1113,7 @@ namespace slicer
         SliceTable candidate;
         candidate.count = count;
         candidate.isCustom = true;
+        candidate.resetAllMeta();
         candidate.markers[0] = 0.0f;
         for (int i = 1; i < count; ++i)
         {
@@ -816,8 +1126,43 @@ namespace slicer
         out = candidate;
         return true;
     }
-}
 
+    inline juce::String serialiseSliceMeta (const SliceTable& table)
+    {
+        if (table.count < SliceTable::kMinSlices || table.count > SliceTable::kMaxSlices)
+            return {};
+
+        juce::StringArray parts;
+        for (int i = 0; i < table.count; ++i)
+        {
+            const auto& m = table.meta[(size_t) i];
+            parts.add (juce::String (m.tuneSemis, 3) + ":" + juce::String (m.pan, 3));
+        }
+        return parts.joinIntoString (",");
+    }
+
+    inline void deserialiseSliceMeta (const juce::String& text, SliceTable& out)
+    {
+        out.resetAllMeta();
+        if (text.isEmpty())
+            return;
+
+        juce::StringArray parts;
+        parts.addTokens (text, ",", "");
+        parts.removeEmptyStrings();
+        const int lim = std::min (parts.size(), std::min (out.count, SliceTable::kMaxSlices));
+        for (int i = 0; i < lim; ++i)
+        {
+            const int sep = parts[i].indexOfChar (':');
+            if (sep <= 0)
+                continue;
+            const float t = parts[i].substring (0, sep).getFloatValue();
+            const float p = parts[i].substring (sep + 1).getFloatValue();
+            out.meta[(size_t) i].tuneSemis = std::isfinite (t) ? std::clamp (t, -24.0f, 24.0f) : 0.0f;
+            out.meta[(size_t) i].pan       = std::isfinite (p) ? std::clamp (p, -1.0f, 1.0f)   : 0.0f;
+        }
+    }
+}
 class SamplerLoader
 {
 public:
@@ -930,7 +1275,9 @@ struct SamplerParams
     std::shared_ptr<const SamplerData> data = nullptr;
     std::atomic<float>* dispPlayhead01 = nullptr;
     FilterDisplayState* dispFilter     = nullptr;
+    bool isAudition = false;
 };
+
 class SamplerVoiceEngine
 {
 public:
@@ -948,6 +1295,73 @@ public:
 
     void setData (std::shared_ptr<const SamplerData> newData) { data = std::move (newData); }
 
+    void startAuditionSlice (int sliceIdx, float velocity, const SamplerParams& p)
+    {
+        if (data == nullptr || data->numSamples < 8 || p.sliceSlot == nullptr)
+        {
+            reset();
+            return;
+        }
+
+        const SliceTable* sliceTable = p.sliceSlot->load();
+        if (sliceTable == nullptr || sliceTable->count < SliceTable::kMinSlices)
+        {
+            reset();
+            return;
+        }
+
+        const int clampedIdx = std::clamp (sliceIdx, 0, sliceTable->count - 1);
+        const int dir = (p.dirMode != nullptr) ? (int) p.dirMode->load (std::memory_order_relaxed) : 0;
+        const bool reverse = (dir == 1);
+
+        // Si ya sonaba una audicion, la pasamos al slot de salida para evitar clic
+        if (active && sliceModeActive && mainCursor.active)
+            promoteMainToFadeOut();
+
+        const double maxIdx = (double) (data->numSamples - 1);
+        const SliceMeta meta = sliceTable->meta[(size_t) clampedIdx];
+        const double st01 = std::clamp ((double) sliceTable->markers[(size_t) clampedIdx], 0.0, 1.0);
+        const double en01 = std::clamp ((double) sliceTable->markers[(size_t) (clampedIdx + 1)], st01 + 1.0e-5, 1.0);
+        const double sStart = st01 * maxIdx;
+        const double sEnd   = std::max (sStart + 1.0, en01 * maxIdx);
+        const double inc    = std::exp2 ((double) std::clamp (meta.tuneSemis, -24.0f, 24.0f) / 12.0) * (data->sampleRate / hostSr);
+
+        initSliceCursor (mainCursor, clampedIdx, sStart, sEnd, inc, meta.tuneSemis, meta.pan, reverse);
+
+        baseNote = 60;
+        velGain = std::clamp (velocity, 0.05f, 1.0f) * 0.48f;
+        active = true;
+        auditionMode = true;
+        sliceModeActive = true;
+        slicePlayMode = 1; // one-shot de una sola slice
+        activeSliceIdx = clampedIdx;
+        syncStepPhase = 0.0;
+        sliceChoking = false;
+        sliceFadeGain = 1.0;
+        mySliceGen = 0u; // nunca interfiere con las voces MIDI
+        lastSlicePitchMode = 0;
+
+        filter.reset();
+        panSmooth = 0.0f;
+        ns_dsp::computeStereoPanMatrix (0.0f, panGLL, panGLR, panGRL, panGRR);
+
+        // Envolvente agil para audicion instantanea (incluso si SMP Attack es largo o Sustain = 0)
+        ampEnv.setParameters (0.0008f, 0.02f, 1.0f, 0.018f);
+        filtEnv.setParameters (0.001f, 0.1f, 1.0f, 0.05f);
+        ampEnv.noteOn();
+        filtEnv.noteOn();
+
+        wasWarpActive = false;
+        stretchInputEnded = false;
+        stretchTailRemaining = 0;
+        lockTailEnv = 0.0;
+        lockHeadFadePhase = 1.0;
+
+        p.sliceSlot->auditionActiveSlice.store (clampedIdx, std::memory_order_relaxed);
+        p.sliceSlot->auditionPlayhead01.store ((float) std::clamp (mainCursor.pos / std::max (1.0, maxIdx), 0.0, 1.0),
+                                               std::memory_order_relaxed);
+    }
+
     void startNote (int midiNote, float velocity, const SamplerParams& p)
     {
         if (data == nullptr || data->numSamples < 8)
@@ -955,6 +1369,11 @@ public:
             reset();
             return;
         }
+
+        auditionMode = false;
+        fadeCursor.active = false;
+        lockTailEnv = 0.0;
+        lockHeadFadePhase = 1.0;
 
         const bool wantSlicer = (p.slicerOn != nullptr) && (p.slicerOn->load (std::memory_order_relaxed) > 0.5f);
         const SliceTable* sliceTable = (wantSlicer && p.sliceSlot != nullptr) ? p.sliceSlot->load() : nullptr;
@@ -969,7 +1388,6 @@ public:
             int initSlice = 0;
             if (sMode == 1)
             {
-                // Key-zone mapping: teclas fuera de [baseMap, baseMap + count - 1] quedan en silencio limpio
                 initSlice = midiNote - baseMap;
                 if (initSlice < 0 || initSlice >= sliceTable->count)
                 {
@@ -993,20 +1411,38 @@ public:
             sliceModeActive = true;
             slicePlayMode = sMode;
             activeSliceIdx = initSlice;
-            sliceElapsedSec = 0.0;
             syncStepPhase = 0.0;
-            sliceWaitingForSlot = false;
             sliceChoking = false;
             sliceFadeGain = 1.0;
-            sliceFadeInGain = 0.0;
+
+            const double oct  = (p.oct != nullptr)  ? (double) p.oct->load (std::memory_order_relaxed)  : 0.0;
+            const double semi = (p.semi != nullptr) ? (double) p.semi->load (std::memory_order_relaxed) : 0.0;
+            const double fine = (p.fine != nullptr) ? (double) p.fine->load (std::memory_order_relaxed) : 0.0;
+            const SliceMeta meta = sliceTable->meta[(size_t) initSlice];
+            const double baseSemis = (sMode == 0) ? (((double) midiNote - 60.0) + oct * 12.0 + semi + fine / 100.0) : 0.0;
+            const double totalSemis = std::clamp (baseSemis + (double) meta.tuneSemis, -48.0, 48.0);
+            const double inc = std::exp2 (totalSemis / 12.0) * (data->sampleRate / hostSr);
 
             const double maxIdx = (double) (data->numSamples - 1);
             const double st01 = std::clamp ((double) sliceTable->markers[(size_t) initSlice], 0.0, 1.0);
             const double en01 = std::clamp ((double) sliceTable->markers[(size_t) (initSlice + 1)], st01 + 1.0e-5, 1.0);
-            sliceStartSample = st01 * maxIdx;
-            sliceEndSample = std::max (sliceStartSample + 1.0, en01 * maxIdx);
-            pos = (dir == 1) ? sliceEndSample : sliceStartSample;
-            movingForward = (dir != 1);
+            const double sStart = st01 * maxIdx;
+            const double sEnd   = std::max (sStart + 1.0, en01 * maxIdx);
+
+            initSliceCursor (mainCursor, initSlice, sStart, sEnd, inc, totalSemis, meta.pan, dir == 1);
+
+            const int pMode = (p.sliceSlot != nullptr) ? std::clamp (p.sliceSlot->pitchMode.load (std::memory_order_relaxed), 0, 2) : 0;
+            lastSlicePitchMode = pMode;
+            if (sMode == 0 && pMode == 1)
+            {
+                if (preparedSr != hostSr)
+                    prepareWarpBuffers (hostSr);
+                const double bpm = (p.hostBpm != nullptr) ? std::clamp ((double) p.hostBpm->load (std::memory_order_relaxed), 20.0, 300.0) : 120.0;
+                const double totalBeats = computeLoopBeats();
+                const double samplesPerBeat = (60.0 / bpm) * hostSr;
+                const double slotSamples = std::max (1.0, ((sEnd - sStart) / std::max (1.0, maxIdx)) * totalBeats * samplesPerBeat);
+                primeSliceStretch (mainCursor, slotSamples);
+            }
 
             filter.reset();
             panSmooth = (p.pan != nullptr) ? p.pan->load (std::memory_order_relaxed) : 0.0f;
@@ -1029,6 +1465,7 @@ public:
         sliceModeActive = false;
         sliceChoking = false;
         activeSliceIdx = -1;
+        mainCursor.active = false;
 
         baseNote = midiNote;
         velGain = velocity * 0.45f;
@@ -1099,7 +1536,6 @@ public:
             const bool oneShot = (p.oneShot != nullptr) && (p.oneShot->load (std::memory_order_relaxed) > 0.5f);
             if (allowTailOff)
             {
-                // En Sync (modo 0) siempre detiene limpio al soltar; en Keys (modo 1) respeta 1-SHOT
                 if (slicePlayMode == 0 || ! oneShot)
                     sliceChoking = true;
             }
@@ -1125,16 +1561,28 @@ public:
         }
     }
 
+    void stopAuditionSoftly() noexcept
+    {
+        if (active && auditionMode)
+            sliceChoking = true;
+    }
+
     void reset()
     {
         active = false;
+        auditionMode = false;
         sliceModeActive = false;
         sliceChoking = false;
-        sliceWaitingForSlot = false;
         activeSliceIdx = -1;
         sliceFadeGain = 1.0;
-        sliceFadeInGain = 0.0;
         mySliceGen = 0u;
+        mainCursor.active = false;
+        fadeCursor.active = false;
+        lastSlicePitchMode = -1;
+        lockTailL = lockTailR = 0.0f;
+        lockTailEnv = 0.0;
+        lockHeadFadePhase = 1.0;
+        lastLockOutL = lastLockOutR = 0.0f;
         wasWarpActive = false;
         stretchInputEnded = false;
         stretchTailRemaining = 0;
@@ -1152,19 +1600,28 @@ public:
     {
         if (! isActive() || data == nullptr || data->numSamples < 8)
         {
+            if (auditionMode && p.sliceSlot != nullptr)
+            {
+                p.sliceSlot->auditionPlayhead01.store (-1.0f, std::memory_order_relaxed);
+                p.sliceSlot->auditionActiveSlice.store (-1, std::memory_order_relaxed);
+            }
             reset();
             return;
         }
 
-        const bool isOn = (p.on != nullptr) && (p.on->load (std::memory_order_relaxed) > 0.5f);
+        const bool isAud = auditionMode || p.isAudition;
+        const bool isOn = isAud || ((p.on != nullptr) && (p.on->load (std::memory_order_relaxed) > 0.5f));
         if (! isOn)
         {
             reset();
             return;
         }
 
-        ampEnv.setParameters (p.attack->load(), p.decay->load(), p.sustain->load(), p.release->load());
-        filtEnv.setParameters (p.fattack->load(), p.fdecay->load(), p.fsustain->load(), p.frelease->load());
+        if (! isAud)
+        {
+            ampEnv.setParameters (p.attack->load(), p.decay->load(), p.sustain->load(), p.release->load());
+            filtEnv.setParameters (p.fattack->load(), p.fdecay->load(), p.fsustain->load(), p.frelease->load());
+        }
 
         const float vol      = p.vol->load (std::memory_order_relaxed);
         const double oct     = (double) p.oct->load();
@@ -1205,24 +1662,29 @@ public:
 
         if (sliceModeActive)
         {
-            renderSlicerChunk (p, vol, oct, semi, fine, dir, ftype, cutBase, reso, envAmt, keyTrack,
+            renderSlicerChunk (p, isAud, vol, oct, semi, fine, dir, ftype, cutBase, reso, envAmt, keyTrack,
                                maxIdx, src0, src1, outL, outR, startPos, chunk,
                                dGLL, dGLR, dGRL, dGRR, curGLL, curGLR, curGRL, curGRR,
                                publishDisplays);
 
             if (isActive())
             {
-                panGLL = tGLL;
-                panGLR = tGLR;
-                panGRL = tGRL;
-                panGRR = tGRR;
+                panGLL = tGLL; panGLR = tGLR; panGRL = tGRL; panGRR = tGRR;
             }
 
-            if (publishDisplays && p.dispPlayhead01 != nullptr)
-                p.dispPlayhead01->store (active ? (float) std::clamp (pos / std::max (1.0, maxIdx), 0.0, 1.0) : -1.0f,
-                                         std::memory_order_relaxed);
-            if (publishDisplays && p.dispActiveSlice != nullptr)
-                p.dispActiveSlice->store (active ? activeSliceIdx : -1, std::memory_order_relaxed);
+            const float ph = active ? (float) std::clamp (mainCursor.pos / std::max (1.0, maxIdx), 0.0, 1.0) : -1.0f;
+            if (isAud && p.sliceSlot != nullptr)
+            {
+                p.sliceSlot->auditionPlayhead01.store (ph, std::memory_order_relaxed);
+                p.sliceSlot->auditionActiveSlice.store (active ? activeSliceIdx : -1, std::memory_order_relaxed);
+            }
+            else
+            {
+                if (publishDisplays && p.dispPlayhead01 != nullptr)
+                    p.dispPlayhead01->store (ph, std::memory_order_relaxed);
+                if (publishDisplays && p.dispActiveSlice != nullptr)
+                    p.dispActiveSlice->store (active ? activeSliceIdx : -1, std::memory_order_relaxed);
+            }
             return;
         }
 
@@ -1254,12 +1716,8 @@ public:
                 if (i == 0)
                     updateFilterAndDisplay (p, ftype, cutBase, reso, envAmt, keyTrack, fenv, publishDisplays, p.dispFilter);
 
-                const int i0 = std::clamp ((int) pos, 0, data->numSamples - 1);
-                const int i1 = std::min (i0 + 1, data->numSamples - 1);
-                const float fr = (float) (pos - (double) i0);
-
-                const float sL = src0[i0] + (src0[i1] - src0[i0]) * fr;
-                const float sR = src1[i0] + (src1[i1] - src1[i0]) * fr;
+                float sL = 0.0f, sR = 0.0f;
+                ns_dsp::readSampleHQ (src0, src1, data->numSamples, pos, inc, sL, sR);
 
                 float fL = 0.0f, fR = 0.0f;
                 filter.processStereo ((double) sL, (double) sR, fL, fR);
@@ -1363,10 +1821,7 @@ public:
 
         if (isActive())
         {
-            panGLL = tGLL;
-            panGLR = tGLR;
-            panGRL = tGRL;
-            panGRR = tGRR;
+            panGLL = tGLL; panGLR = tGLR; panGRL = tGRL; panGRR = tGRR;
         }
 
         if (publishDisplays && p.dispPlayhead01 != nullptr)
@@ -1377,6 +1832,203 @@ private:
     static constexpr int kMaxWarpOut = 256;
     static constexpr int kMaxWarpIn  = 2048;
 
+    struct SliceCursor
+    {
+        bool   active         = false;
+        int    sliceIdx       = -1;
+        double pos            = 0.0;
+        double sliceStart     = 0.0;
+        double sliceEnd       = 0.0;
+        double inc            = 1.0;
+        double totalSemis     = 0.0;
+        float  pan            = 0.0f;
+        float  gLL = 1.0f, gLR = 0.0f, gRL = 0.0f, gRR = 1.0f;
+        bool   reverse        = false;
+        bool   inTail         = false;
+        int    tailDir        = -1;
+        double tailMin        = 0.0;
+        double tailMax        = 0.0;
+        double tailXfadePos   = 0.0;
+        int    tailXfadeDir   = 1;
+        double tailXfadePhase = 1.0;
+        double tailXfadeInc   = 0.01;
+        double elapsedSec     = 0.0;
+        double attackSamples  = 16.0;
+        double releaseSamples = 64.0;
+        double attackPhase    = 0.0;
+        double lastEnvGain    = 0.0;
+        double fadeOutPhase   = 0.0;
+        double fadeOutStep    = 0.01;
+    };
+
+    void initSliceCursor (SliceCursor& c, int sliceIdx, double sStart, double sEnd,
+                          double inc, double totalSemis, float slicePan, bool reverse) const noexcept
+    {
+        c.active = true;
+        c.sliceIdx = sliceIdx;
+        c.sliceStart = sStart;
+        c.sliceEnd = std::max (sStart + 1.0, sEnd);
+        c.inc = std::max (1.0e-4, inc);
+        c.totalSemis = totalSemis;
+        c.pan = std::clamp (slicePan, -1.0f, 1.0f);
+        ns_dsp::computeStereoPanMatrix (c.pan, c.gLL, c.gLR, c.gRL, c.gRR);
+        c.reverse = reverse;
+        c.pos = reverse ? c.sliceEnd : c.sliceStart;
+
+        const double srcLen = std::max (1.0, c.sliceEnd - c.sliceStart);
+        const double outLen = srcLen / c.inc;
+
+        // Micro-fades adaptativos coseno alzado (no estrangulan slices cortas en C4/C5/C6)
+        c.attackSamples  = std::clamp (outLen * 0.06, std::max (8.0, hostSr * 0.0002), std::max (16.0, hostSr * 0.0010));
+        c.releaseSamples = std::clamp (outLen * 0.16, std::max (16.0, hostSr * 0.0005), std::max (32.0, hostSr * 0.0035));
+        c.attackPhase = 0.0;
+        c.elapsedSec = 0.0;
+        c.lastEnvGain = 0.0;
+        c.fadeOutPhase = 0.0;
+        c.fadeOutStep = 1.0 / std::clamp (hostSr * 0.003, 16.0, 256.0);
+
+        // Region de cola espejo ReCycle: ultimo ~38% del slice evitando el transitorio inicial
+        const double minTailSrc = std::min (srcLen * 0.55, std::max (16.0, data->sampleRate * 0.015));
+        const double maxTailSrc = std::max (minTailSrc, data->sampleRate * 0.180);
+        const double tailLenSrc = std::clamp (srcLen * 0.38, minTailSrc, maxTailSrc);
+
+        c.inTail = false;
+        c.tailXfadePhase = 1.0;
+        c.tailXfadeInc = 1.0 / std::clamp ((tailLenSrc / c.inc) * 0.25, 8.0, hostSr * 0.006);
+
+        if (reverse)
+        {
+            c.tailMin = c.sliceStart;
+            c.tailMax = std::min (c.sliceEnd, c.sliceStart + tailLenSrc);
+            c.tailDir = 1;
+        }
+        else
+        {
+            c.tailMax = c.sliceEnd;
+            c.tailMin = std::max (c.sliceStart, c.sliceEnd - tailLenSrc);
+            c.tailDir = -1;
+        }
+        if (c.tailMax <= c.tailMin + 4.0)
+        {
+            c.tailMin = c.sliceStart;
+            c.tailMax = c.sliceEnd;
+        }
+    }
+
+    void promoteMainToFadeOut() noexcept
+    {
+        fadeCursor = mainCursor;
+        fadeCursor.active = true;
+        fadeCursor.fadeOutPhase = 0.0;
+        fadeCursor.fadeOutStep = 1.0 / std::clamp (hostSr * 0.003, 16.0, 256.0);
+    }
+
+    bool stepTailPingPong (SliceCursor& c, double& p, int& dir) const noexcept
+    {
+        const double span = std::max (1.0, c.tailMax - c.tailMin);
+        p += (double) dir * c.inc;
+        if (p >= c.tailMax)
+        {
+            p = c.tailMax - std::fmod (p - c.tailMax, span);
+            dir = -1;
+            return true;
+        }
+        if (p <= c.tailMin)
+        {
+            p = c.tailMin + std::fmod (c.tailMin - p, span);
+            dir = 1;
+            return true;
+        }
+        return false;
+    }
+
+    void readCursorAudio (SliceCursor& c, const float* src0, const float* src1,
+                          bool allowStretchTail, bool fullDecay, double decayTauSec, double invSr,
+                          float& outL, float& outR, bool& hitEndNoTail) noexcept
+    {
+        hitEndNoTail = false;
+        outL = 0.0f;
+        outR = 0.0f;
+        if (! c.active)
+            return;
+
+        float sL = 0.0f, sR = 0.0f;
+        ns_dsp::readSampleHQ (src0, src1, data->numSamples, c.pos, c.inc, sL, sR);
+
+        // Si esta cruzando un giro del ping-pong, funde suavemente ambos caminos con coseno alzado
+        if (c.inTail && c.tailXfadePhase < 1.0)
+        {
+            float xL = 0.0f, xR = 0.0f;
+            ns_dsp::readSampleHQ (src0, src1, data->numSamples, c.tailXfadePos, c.inc, xL, xR);
+            const float wNew = (float) ns_dsp::raisedCosine01 (c.tailXfadePhase);
+            sL = xL * (1.0f - wNew) + sL * wNew;
+            sR = xR * (1.0f - wNew) + sR * wNew;
+
+            int dummyDir = c.tailXfadeDir;
+            stepTailPingPong (c, c.tailXfadePos, dummyDir);
+            c.tailXfadeDir = dummyDir;
+            c.tailXfadePhase = std::min (1.0, c.tailXfadePhase + c.tailXfadeInc);
+        }
+
+        double edgeFade = 1.0;
+        if (! allowStretchTail && ! c.inTail)
+        {
+            const double distOut = c.reverse
+                                       ? ((c.pos - c.sliceStart) / std::max (1.0e-6, c.inc))
+                                       : ((c.sliceEnd - c.pos) / std::max (1.0e-6, c.inc));
+            if (distOut < c.releaseSamples)
+                edgeFade = ns_dsp::raisedCosine01 (distOut / std::max (1.0, c.releaseSamples));
+        }
+
+        if (c.attackPhase < 1.0)
+            c.attackPhase = std::min (1.0, c.attackPhase + 1.0 / std::max (1.0, c.attackSamples));
+        const double attackGain = ns_dsp::raisedCosine01 (c.attackPhase);
+
+        const double decayGain = fullDecay ? 1.0 : std::exp (-c.elapsedSec / decayTauSec);
+        c.elapsedSec += invSr;
+
+        const double totalGain = attackGain * edgeFade * decayGain;
+        c.lastEnvGain = totalGain;
+
+        const float g = (float) totalGain;
+        const float rawL = sL * g;
+        const float rawR = sR * g;
+        // Paneo estereo propio de ESTA slice (no afecta a la otra capa durante el crossfade)
+        outL = c.gLL * rawL + c.gLR * rawR;
+        outR = c.gRL * rawL + c.gRR * rawR;
+
+        if (! c.inTail)
+        {
+            c.pos += c.reverse ? -c.inc : c.inc;
+            const bool reached = c.reverse ? (c.pos <= c.sliceStart) : (c.pos >= c.sliceEnd);
+            if (reached)
+            {
+                if (allowStretchTail)
+                {
+                    c.inTail = true;
+                    c.pos = std::clamp (c.reverse ? c.sliceStart : c.sliceEnd, c.tailMin, c.tailMax);
+                    c.tailDir = c.reverse ? 1 : -1;
+                    c.tailXfadePhase = 1.0;
+                }
+                else
+                {
+                    hitEndNoTail = true;
+                }
+            }
+        }
+        else
+        {
+            const double prevPos = c.pos;
+            const int prevDir = c.tailDir;
+            if (stepTailPingPong (c, c.pos, c.tailDir))
+            {
+                c.tailXfadePos = prevPos;
+                c.tailXfadeDir = prevDir;
+                c.tailXfadePhase = 0.0;
+            }
+        }
+    }
+
     double computeLoopBeats() const noexcept
     {
         if (data == nullptr)
@@ -1384,7 +2036,6 @@ private:
         if (data->detectedBeats >= 1)
             return (double) data->detectedBeats;
 
-        // Estimacion musical segura a 120 BPM si el archivo no trae tempo detectado
         const double lenSec = (data->lengthSec > 0.0)
                                   ? data->lengthSec
                                   : ((double) data->numSamples / std::max (1.0, data->sampleRate));
@@ -1404,7 +2055,55 @@ private:
         return best;
     }
 
-    void renderSlicerChunk (const SamplerParams& p, float vol, double oct, double semi, double fine,
+    void primeSliceStretch (const SliceCursor& c, double curSlotSamples) noexcept
+    {
+        if (data == nullptr || data->numSamples < 8 || seekBufL.empty())
+            return;
+
+        stretch.reset();
+        stretchInAccum = 0.0;
+        stretchInputEnded = false;
+        stretchTailRemaining = 0;
+
+        const double srcLen = std::max (1.0, c.sliceEnd - c.sliceStart);
+        const double speedRate = std::clamp (srcLen / std::max (1.0, curSlotSamples), 0.05, 4.0);
+        int seekLen = std::clamp (stretch.outputSeekLength ((float) speedRate), 0, (int) seekBufL.size());
+        if (seekLen <= 0)
+            return;
+
+        const float* src0 = data->ch0.data();
+        const float* src1 = (data->numChannels > 1) ? data->ch1.data() : src0;
+        const int preRoll = std::min (stretchInLatency, seekLen);
+        const double dirSign = c.reverse ? -1.0 : 1.0;
+
+        for (int k = 0; k < preRoll; ++k)
+        {
+            const double idx = c.pos - dirSign * (double) (preRoll - k);
+            if (idx >= 0.0 && idx <= (double) (data->numSamples - 1))
+                ns_dsp::readSampleHQ (src0, src1, data->numSamples, idx, 1.0, seekBufL[(size_t) k], seekBufR[(size_t) k]);
+            else
+                seekBufL[(size_t) k] = seekBufR[(size_t) k] = 0.0f;
+        }
+
+        double readIdx = c.pos;
+        for (int k = preRoll; k < seekLen; ++k)
+        {
+            if (readIdx >= c.sliceStart && readIdx <= c.sliceEnd)
+            {
+                ns_dsp::readSampleHQ (src0, src1, data->numSamples, readIdx, 1.0, seekBufL[(size_t) k], seekBufR[(size_t) k]);
+                readIdx += dirSign;
+            }
+            else
+            {
+                seekBufL[(size_t) k] = seekBufR[(size_t) k] = 0.0f;
+            }
+        }
+
+        float* seekPtrs[2] = { seekBufL.data(), seekBufR.data() };
+        stretch.outputSeek (seekPtrs, seekLen);
+    }
+
+    void renderSlicerChunk (const SamplerParams& p, bool isAud, float vol, double oct, double semi, double fine,
                             int dir, int ftype, double cutBase, double reso, double envAmt, double keyTrack,
                             double maxIdx, const float* src0, const float* src1, float* outL, float* outR,
                             int startPos, int chunk,
@@ -1412,53 +2111,59 @@ private:
                             float& curGLL, float& curGLR, float& curGRL, float& curGRR,
                             bool publishDisplays) noexcept
     {
-        const bool slicerStillOn = (p.slicerOn != nullptr) && (p.slicerOn->load (std::memory_order_relaxed) > 0.5f);
-        if (! slicerStillOn)
+        if (! isAud)
         {
-            sliceChoking = true;
-        }
+            const bool slicerStillOn = (p.slicerOn != nullptr) && (p.slicerOn->load (std::memory_order_relaxed) > 0.5f);
+            if (! slicerStillOn)
+                sliceChoking = true;
 
-        const bool chokeOn = (p.slicerChoke == nullptr) || (p.slicerChoke->load (std::memory_order_relaxed) > 0.5f);
-        if (chokeOn && mySliceGen != 0u && p.slicerVoiceGen != nullptr
-            && p.slicerVoiceGen->load (std::memory_order_relaxed) != mySliceGen)
-        {
-            sliceChoking = true;
+            const bool chokeOn = (p.slicerChoke == nullptr) || (p.slicerChoke->load (std::memory_order_relaxed) > 0.5f);
+            if (chokeOn && mySliceGen != 0u && p.slicerVoiceGen != nullptr
+                && p.slicerVoiceGen->load (std::memory_order_relaxed) != mySliceGen)
+            {
+                sliceChoking = true;
+            }
         }
 
         const SliceTable* table = (p.sliceSlot != nullptr) ? p.sliceSlot->load() : nullptr;
         int sliceCount = 0;
+        const bool reverseSlice = (dir == 1);
+        const int pitchMode = (! isAud && slicePlayMode == 0 && p.sliceSlot != nullptr)
+                                  ? std::clamp (p.sliceSlot->pitchMode.load (std::memory_order_relaxed), 0, 2)
+                                  : 0; // 0 = STRETCH, 1 = LOCK, 2 = REPITCH
+
+        const double baseSemis = (! isAud && slicePlayMode == 0)
+                                     ? (((double) baseNote - 60.0) + oct * 12.0 + semi + fine / 100.0)
+                                     : 0.0;
+        const double basePitchRatio = std::exp2 (std::clamp (baseSemis, -48.0, 48.0) / 12.0);
+
         if (table != nullptr && table->count >= SliceTable::kMinSlices)
         {
             sliceCount = table->count;
             if (activeSliceIdx >= sliceCount)
-                activeSliceIdx = (slicePlayMode == 0) ? (activeSliceIdx % sliceCount) : (sliceCount - 1);
+                activeSliceIdx = (slicePlayMode == 0 && ! isAud) ? (activeSliceIdx % sliceCount) : (sliceCount - 1);
             if (activeSliceIdx < 0)
                 activeSliceIdx = 0;
 
+            const SliceMeta meta = table->meta[(size_t) activeSliceIdx];
             const double st01 = std::clamp ((double) table->markers[(size_t) activeSliceIdx], 0.0, 1.0);
             const double en01 = std::clamp ((double) table->markers[(size_t) (activeSliceIdx + 1)], st01 + 1.0e-5, 1.0);
-            sliceStartSample = st01 * maxIdx;
-            sliceEndSample = std::max (sliceStartSample + 1.0, en01 * maxIdx);
+            mainCursor.sliceStart = st01 * maxIdx;
+            mainCursor.sliceEnd   = std::max (mainCursor.sliceStart + 1.0, en01 * maxIdx);
+            mainCursor.totalSemis = std::clamp (baseSemis + (double) meta.tuneSemis, -48.0, 48.0);
+            mainCursor.inc        = std::exp2 (mainCursor.totalSemis / 12.0) * (data->sampleRate / hostSr);
+            mainCursor.pan        = std::clamp (meta.pan, -1.0f, 1.0f);
+            ns_dsp::computeStereoPanMatrix (mainCursor.pan, mainCursor.gLL, mainCursor.gLR, mainCursor.gRL, mainCursor.gRR);
         }
-        else if (slicePlayMode == 0)
+        else if (slicePlayMode == 0 && ! isAud)
         {
             sliceChoking = true;
-        }
-
-        // Modo 1 (Sync): transposicion relativa a C3 = MIDI 60.
-        // Modo 2 (Keys): SIEMPRE pitch original intacto (ratio = 1.0).
-        double inc = data->sampleRate / hostSr;
-        if (slicePlayMode == 0)
-        {
-            const double semis = std::clamp (((double) baseNote - 60.0) + oct * 12.0 + semi + fine / 100.0, -48.0, 48.0);
-            inc = std::exp2 (semis / 12.0) * (data->sampleRate / hostSr);
         }
 
         const double decay01 = (p.slicerDecay != nullptr)
                                    ? std::clamp ((double) p.slicerDecay->load (std::memory_order_relaxed), 0.0, 1.0)
                                    : 1.0;
         const bool fullDecay = (decay01 >= 0.995);
-        // Rango perceptual: 8 ms (seco/percusivo) hasta 2.5 s (largo)
         const double decayTauSec = fullDecay ? 1.0e6 : (0.008 * std::pow (2.5 / 0.008, decay01));
 
         const double bpm = (p.hostBpm != nullptr)
@@ -1467,14 +2172,172 @@ private:
         const double totalBeats = computeLoopBeats();
         const double samplesPerBeat = (60.0 / bpm) * hostSr;
         const double invSr = 1.0 / std::max (1.0, hostSr);
+        const double chokeStep = 1.0 / std::clamp (hostSr * 0.003, 16.0, 256.0);
 
-        // Micro fade anti-clic: 3 ms fade-out y 1.5 ms fade-in
-        const double microFadeSamples = std::max (16.0, hostSr * 0.003);
-        const double microFadeOutStep = 1.0 / microFadeSamples;
-        const double microFadeInStep  = 1.0 / std::max (8.0, hostSr * 0.0015);
-        const bool reverseSlice = (dir == 1);
+        auto computeSlotSamples = [&] (double sStart, double sEnd) noexcept -> double
+        {
+            const double baseSlot = std::max (1.0, ((sEnd - sStart) / std::max (1.0, maxIdx)) * totalBeats * samplesPerBeat);
+            if (pitchMode == 2) // REPITCH: en C4 dura la mitad y corre al doble
+                return std::max (1.0, baseSlot / std::max (0.0625, basePitchRatio));
+            return baseSlot;
+        };
 
-        double curSlotSamples = std::max (1.0, ((sliceEndSample - sliceStartSample) / std::max (1.0, maxIdx)) * totalBeats * samplesPerBeat);
+        double curSlotSamples = computeSlotSamples (mainCursor.sliceStart, mainCursor.sliceEnd);
+
+        // Modo 1 (LOCK): Time-Lock con SignalsmithStretch en Sync
+        if (pitchMode == 1 && ! isAud && slicePlayMode == 0 && sliceCount >= SliceTable::kMinSlices && table != nullptr)
+        {
+            if (preparedSr != hostSr)
+                prepareWarpBuffers (hostSr);
+            if (lastSlicePitchMode != 1)
+            {
+                lastSlicePitchMode = 1;
+                primeSliceStretch (mainCursor, curSlotSamples);
+                lockHeadFadePhase = 0.0;
+            }
+
+            const double formAmt = (p.formants != nullptr)
+                                       ? std::clamp ((double) p.formants->load (std::memory_order_relaxed), 0.0, 1.0)
+                                       : 1.0;
+            const double lockTailCoef = std::exp (-1.0 / std::max (16.0, hostSr * 0.0015));
+            const double headFadeInc  = 1.0 / std::max (8.0, hostSr * 0.0008);
+
+            int offset = 0;
+            while (offset < chunk && isActive())
+            {
+                int sub = std::min (chunk - offset, kMaxWarpOut);
+                const double remainInSlot = std::max (1.0, curSlotSamples - syncStepPhase);
+                if ((double) sub > remainInSlot)
+                    sub = std::max (1, (int) std::ceil (remainInSlot));
+
+                const double srcLen = std::max (1.0, mainCursor.sliceEnd - mainCursor.sliceStart);
+                const double speedRate = std::clamp (srcLen / std::max (1.0, curSlotSamples), 0.05, 4.0);
+
+                stretch.setTransposeSemitones ((float) mainCursor.totalSemis);
+                stretch.setFormantBase (0.0f);
+                stretch.setFormantSemitones ((float) (mainCursor.totalSemis * (1.0 - formAmt)), true);
+
+                stretchInAccum += (double) sub * speedRate;
+                const int inCount = std::clamp ((int) std::floor (stretchInAccum), 0, kMaxWarpIn);
+                stretchInAccum -= (double) inCount;
+
+                const double dirSign = reverseSlice ? -1.0 : 1.0;
+                for (int k = 0; k < inCount; ++k)
+                {
+                    if (mainCursor.pos >= mainCursor.sliceStart && mainCursor.pos <= mainCursor.sliceEnd)
+                    {
+                        ns_dsp::readSampleHQ (src0, src1, data->numSamples, mainCursor.pos, 1.0, inBufL[(size_t) k], inBufR[(size_t) k]);
+                        mainCursor.pos += dirSign;
+                    }
+                    else
+                    {
+                        inBufL[(size_t) k] = 0.0f;
+                        inBufR[(size_t) k] = 0.0f;
+                    }
+                }
+
+                float* inPtrs[2]  = { inBufL.data(), inBufR.data() };
+                float* outPtrs[2] = { outBufL.data(), outBufR.data() };
+                stretch.process (inPtrs, inCount, outPtrs, sub);
+
+                for (int i = 0; i < sub; ++i)
+                {
+                    const float env  = ampEnv.getNextSample();
+                    const float fenv = filtEnv.getNextSample();
+                    if (! ampEnv.isActive())
+                    {
+                        reset();
+                        break;
+                    }
+
+                    if (offset == 0 && i == 0)
+                        updateFilterAndDisplay (p, ftype, cutBase, reso, envAmt, keyTrack, fenv, publishDisplays, p.dispFilter);
+
+                    if (sliceChoking)
+                    {
+                        sliceFadeGain -= chokeStep;
+                        if (sliceFadeGain <= 0.0)
+                        {
+                            reset();
+                            break;
+                        }
+                    }
+
+                    const double decayGain = fullDecay ? 1.0 : std::exp (-mainCursor.elapsedSec / decayTauSec);
+                    mainCursor.elapsedSec += invSr;
+
+                    if (lockHeadFadePhase < 1.0)
+                        lockHeadFadePhase = std::min (1.0, lockHeadFadePhase + headFadeInc);
+                    const float headGain = (float) ns_dsp::raisedCosine01 (lockHeadFadePhase);
+                    const float chGain   = sliceChoking ? (float) ns_dsp::raisedCosine01 (sliceFadeGain) : 1.0f;
+                    const float envG     = (float) decayGain * chGain;
+
+                    float rawL = outBufL[(size_t) i] * headGain * envG;
+                    float rawR = outBufR[(size_t) i] * headGain * envG;
+
+                    if (lockTailEnv > 1.0e-4)
+                    {
+                        rawL += lockTailL * (float) lockTailEnv;
+                        rawR += lockTailR * (float) lockTailEnv;
+                        lockTailEnv *= lockTailCoef;
+                    }
+
+                    lastLockOutL = rawL;
+                    lastLockOutR = rawR;
+
+                    // Paneo individual por slice y luego filtro estereo
+                    const float pL = mainCursor.gLL * rawL + mainCursor.gLR * rawR;
+                    const float pR = mainCursor.gRL * rawL + mainCursor.gRR * rawR;
+
+                    float fL = 0.0f, fR = 0.0f;
+                    filter.processStereo ((double) pL, (double) pR, fL, fR);
+
+                    curGLL += dGLL; curGLR += dGLR; curGRL += dGRL; curGRR += dGRR;
+                    const float busL = curGLL * fL + curGLR * fR;
+                    const float busR = curGRL * fL + curGRR * fR;
+
+                    const float g = env * velGain * vol;
+                    outL[startPos + offset + i] += busL * g;
+                    if (outR != nullptr)
+                        outR[startPos + offset + i] += busR * g;
+
+                    syncStepPhase += 1.0;
+                }
+
+                if (! isActive())
+                    break;
+
+                if (syncStepPhase >= curSlotSamples)
+                {
+                    syncStepPhase -= curSlotSamples;
+                    lockTailL = lastLockOutL;
+                    lockTailR = lastLockOutR;
+                    lockTailEnv = 1.0;
+
+                    activeSliceIdx = reverseSlice
+                                         ? ((activeSliceIdx - 1 + sliceCount) % sliceCount)
+                                         : ((activeSliceIdx + 1) % sliceCount);
+                    const SliceMeta nextMeta = table->meta[(size_t) activeSliceIdx];
+                    const double st01 = std::clamp ((double) table->markers[(size_t) activeSliceIdx], 0.0, 1.0);
+                    const double en01 = std::clamp ((double) table->markers[(size_t) (activeSliceIdx + 1)], st01 + 1.0e-5, 1.0);
+                    const double sStart = st01 * maxIdx;
+                    const double sEnd   = std::max (sStart + 1.0, en01 * maxIdx);
+                    const double totalSemis = std::clamp (baseSemis + (double) nextMeta.tuneSemis, -48.0, 48.0);
+                    const double inc = std::exp2 (totalSemis / 12.0) * (data->sampleRate / hostSr);
+
+                    initSliceCursor (mainCursor, activeSliceIdx, sStart, sEnd, inc, totalSemis, nextMeta.pan, reverseSlice);
+                    curSlotSamples = computeSlotSamples (sStart, sEnd);
+                    primeSliceStretch (mainCursor, curSlotSamples);
+                    lockHeadFadePhase = 0.0;
+                }
+
+                offset += sub;
+            }
+            return;
+        }
+
+        lastSlicePitchMode = pitchMode;
+        const bool useStretchTail = (! isAud && slicePlayMode == 0 && pitchMode == 0);
 
         for (int i = 0; i < chunk; ++i)
         {
@@ -1487,11 +2350,11 @@ private:
             }
 
             if (i == 0)
-                updateFilterAndDisplay (p, ftype, cutBase, reso, envAmt, keyTrack, fenv, publishDisplays, p.dispFilter);
+                updateFilterAndDisplay (p, ftype, cutBase, reso, envAmt, keyTrack, fenv, publishDisplays && ! isAud, p.dispFilter);
 
             if (sliceChoking)
             {
-                sliceFadeGain -= microFadeOutStep;
+                sliceFadeGain -= chokeStep;
                 if (sliceFadeGain <= 0.0)
                 {
                     reset();
@@ -1499,89 +2362,71 @@ private:
                 }
             }
 
-            // Modo 1 (Sync): avanzar al siguiente slice justo en su ranura ritmica del DAW
-            if (slicePlayMode == 0 && sliceCount >= SliceTable::kMinSlices && table != nullptr)
+            // En Sync: pasar al siguiente slice usando crossfade dual-slot sin clic
+            if (! isAud && slicePlayMode == 0 && sliceCount >= SliceTable::kMinSlices && table != nullptr)
             {
                 if (syncStepPhase >= curSlotSamples)
                 {
                     syncStepPhase -= curSlotSamples;
-                    if (reverseSlice)
-                        activeSliceIdx = (activeSliceIdx - 1 + sliceCount) % sliceCount;
-                    else
-                        activeSliceIdx = (activeSliceIdx + 1) % sliceCount;
+                    if (mainCursor.active)
+                        promoteMainToFadeOut();
 
+                    activeSliceIdx = reverseSlice
+                                         ? ((activeSliceIdx - 1 + sliceCount) % sliceCount)
+                                         : ((activeSliceIdx + 1) % sliceCount);
+
+                    const SliceMeta nextMeta = table->meta[(size_t) activeSliceIdx];
                     const double st01 = std::clamp ((double) table->markers[(size_t) activeSliceIdx], 0.0, 1.0);
                     const double en01 = std::clamp ((double) table->markers[(size_t) (activeSliceIdx + 1)], st01 + 1.0e-5, 1.0);
-                    sliceStartSample = st01 * maxIdx;
-                    sliceEndSample = std::max (sliceStartSample + 1.0, en01 * maxIdx);
-                    pos = reverseSlice ? sliceEndSample : sliceStartSample;
-                    sliceElapsedSec = 0.0;
-                    sliceWaitingForSlot = false;
-                    sliceFadeInGain = 0.0;
-                    curSlotSamples = std::max (1.0, ((sliceEndSample - sliceStartSample) / std::max (1.0, maxIdx)) * totalBeats * samplesPerBeat);
+                    const double sStart = st01 * maxIdx;
+                    const double sEnd   = std::max (sStart + 1.0, en01 * maxIdx);
+                    const double totalSemis = std::clamp (baseSemis + (double) nextMeta.tuneSemis, -48.0, 48.0);
+                    const double inc = std::exp2 (totalSemis / 12.0) * (data->sampleRate / hostSr);
+
+                    initSliceCursor (mainCursor, activeSliceIdx, sStart, sEnd, inc, totalSemis, nextMeta.pan, reverseSlice);
+                    curSlotSamples = computeSlotSamples (sStart, sEnd);
                 }
                 syncStepPhase += 1.0;
             }
 
-            float sL = 0.0f;
-            float sR = 0.0f;
-            double edgeFade = 1.0;
+            float mL = 0.0f, mR = 0.0f;
+            bool mainEnded = false;
+            readCursorAudio (mainCursor, src0, src1, useStretchTail, fullDecay, decayTauSec, invSr, mL, mR, mainEnded);
 
-            if (! sliceWaitingForSlot)
+            float fOutL = 0.0f, fOutR = 0.0f;
+            if (fadeCursor.active)
             {
-                const int i0 = std::clamp ((int) pos, 0, data->numSamples - 1);
-                const int i1 = std::min (i0 + 1, data->numSamples - 1);
-                const float fr = (float) std::clamp (pos - (double) i0, 0.0, 1.0);
-
-                sL = src0[i0] + (src0[i1] - src0[i0]) * fr;
-                sR = src1[i0] + (src1[i1] - src1[i0]) * fr;
-
-                // Micro fade-out automatico antes de llegar al limite del slice
-                const double distToEndSamples = reverseSlice
-                                                    ? ((pos - sliceStartSample) / std::max (1.0e-6, inc))
-                                                    : ((sliceEndSample - pos) / std::max (1.0e-6, inc));
-                if (distToEndSamples < microFadeSamples)
-                    edgeFade = std::clamp (distToEndSamples / microFadeSamples, 0.0, 1.0);
-
-                if (reverseSlice)
-                    pos -= inc;
-                else
-                    pos += inc;
-
-                const bool reachedEnd = reverseSlice ? (pos <= sliceStartSample) : (pos >= sliceEndSample);
-                if (reachedEnd)
-                {
-                    if (slicePlayMode == 0)
-                    {
-                        sliceWaitingForSlot = true;
-                        pos = reverseSlice ? sliceStartSample : sliceEndSample;
-                    }
-                    else
-                    {
-                        reset();
-                        break;
-                    }
-                }
+                bool fadeEnded = false;
+                readCursorAudio (fadeCursor, src0, src1, useStretchTail, fullDecay, decayTauSec, invSr, fOutL, fOutR, fadeEnded);
+                fadeCursor.fadeOutPhase += fadeCursor.fadeOutStep;
+                const float wFade = (float) (1.0 - ns_dsp::raisedCosine01 (fadeCursor.fadeOutPhase));
+                fOutL *= wFade;
+                fOutR *= wFade;
+                if (fadeCursor.fadeOutPhase >= 1.0 || fadeEnded)
+                    fadeCursor.active = false;
             }
 
-            if (sliceFadeInGain < 1.0)
-                sliceFadeInGain = std::min (1.0, sliceFadeInGain + microFadeInStep);
+            if (mainEnded && ! fadeCursor.active)
+            {
+                reset();
+                break;
+            }
 
-            const double decayGain = fullDecay ? 1.0 : std::exp (-sliceElapsedSec / decayTauSec);
-            sliceElapsedSec += invSr;
+            const float chGain = sliceChoking ? (float) ns_dsp::raisedCosine01 (sliceFadeGain) : 1.0f;
+            const float mixL = (mL + fOutL) * chGain;
+            const float mixR = (mR + fOutR) * chGain;
 
-            const float sliceEnv = (float) (sliceFadeInGain * edgeFade * decayGain * sliceFadeGain);
             float fL = 0.0f, fR = 0.0f;
-            filter.processStereo ((double) (sL * sliceEnv), (double) (sR * sliceEnv), fL, fR);
+            filter.processStereo ((double) mixL, (double) mixR, fL, fR);
 
             curGLL += dGLL; curGLR += dGLR; curGRL += dGRL; curGRR += dGRR;
-            const float panL = curGLL * fL + curGLR * fR;
-            const float panR = curGRL * fL + curGRR * fR;
+            const float busL = curGLL * fL + curGLR * fR;
+            const float busR = curGRL * fL + curGRR * fR;
 
             const float g = env * velGain * vol;
-            outL[startPos + i] += panL * g;
+            outL[startPos + i] += busL * g;
             if (outR != nullptr)
-                outR[startPos + i] += panR * g;
+                outR[startPos + i] += busR * g;
         }
     }
 
@@ -1698,11 +2543,7 @@ private:
 
     inline void readInterpolated (double idx, const float* src0, const float* src1, float& outL, float& outR) const noexcept
     {
-        const int i0 = std::clamp ((int) idx, 0, data->numSamples - 1);
-        const int i1 = std::min (i0 + 1, data->numSamples - 1);
-        const float fr = (float) std::clamp (idx - (double) i0, 0.0, 1.0);
-        outL = src0[i0] + (src0[i1] - src0[i0]) * fr;
-        outR = src1[i0] + (src1[i1] - src1[i0]) * fr;
+        ns_dsp::readSampleHQ (src0, src1, data->numSamples, idx, 1.0, outL, outR);
     }
 
     void resetWsolaState() noexcept
@@ -1941,19 +2782,25 @@ private:
     bool active = false;
     bool movingForward = true;
 
-    // Estado del modo SLICER
+    // Estado del modo SLICER (dual-slot sin clics + audicion)
+    bool auditionMode = false;
     bool sliceModeActive = false;
     int slicePlayMode = 0;
     int activeSliceIdx = -1;
-    double sliceStartSample = 0.0;
-    double sliceEndSample = 0.0;
-    double sliceElapsedSec = 0.0;
     double syncStepPhase = 0.0;
-    bool sliceWaitingForSlot = false;
     bool sliceChoking = false;
     double sliceFadeGain = 1.0;
-    double sliceFadeInGain = 0.0;
     uint32_t mySliceGen = 0u;
+    int lastSlicePitchMode = -1;
+    SliceCursor mainCursor;
+    SliceCursor fadeCursor;
+
+    float lockTailL = 0.0f;
+    float lockTailR = 0.0f;
+    double lockTailEnv = 0.0;
+    double lockHeadFadePhase = 1.0;
+    float lastLockOutL = 0.0f;
+    float lastLockOutR = 0.0f;
 
     bool wasWarpActive = false;
     int lastWarpMode = -1;
@@ -1963,7 +2810,7 @@ private:
     double grainReadA = 0.0;
     double grainReadB = 0.0;
 
-    // Estado SignalsmithStretch para modo Pro
+    // Estado SignalsmithStretch para modo Pro y Slicer Time-Lock
     signalsmith::stretch::SignalsmithStretch<float> stretch;
     int stretchInLatency = 0;
     double stretchInAccum = 0.0;
