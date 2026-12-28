@@ -4,6 +4,7 @@
 #include "KeyboardBar.h"
 #include "WaveformDisplay.h"
 #include "SamplerWaveDisplay.h"
+#include "SamplerBigView.h"
 #include "GranularWaveDisplay.h"
 #include "LfoWaveDisplay.h"
 #include "FilterResponseDisplay.h"
@@ -98,6 +99,8 @@ private:
     void chooseKloudsFile();
     void openKloudsEditor();
     void closeKloudsEditor();
+    void openSamplerEditor();
+    void closeSamplerEditor();
     void setGranularParam (const juce::String& idSuffix, float value);
     void applyGranularNatural();
     void updateGranularInfo();
@@ -212,12 +215,14 @@ private:
 
     // --- Controles de SAMPLER ---
     SamplerWaveDisplay samplerDisplay;
+    SamplerBigView smpBig;
     Knob smpStart, smpFormants;
     FlatPillButton smpWarpBtn    { "WARP",     juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
     FlatPillButton smpSyncBtn    { "BPM SYNC", juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
     FlatPillButton smpSlicerBtn  { "SLICER",   juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
     FlatPillButton smpSlChokeBtn { "CHOKE",    juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
-    FlatPillButton smpSlResetBtn { "AUTO",     juce::Colour (0xff89eb36), juce::Colour (0xff0e1a06) };
+    FlatPillButton smpSlResetBtn { "AUTO",     juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
+    FlatPillButton smpExpandBtn  { "EXPAND",   juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
     juce::ComboBox smpWarpModeBox, smpSlModeBox;
     juce::Label smpWarpInfoLabel, smpSlHintLabel;
     Knob smpSlBase, smpSlCount, smpSlDecay;
