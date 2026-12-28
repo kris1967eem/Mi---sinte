@@ -140,6 +140,11 @@ namespace arp_core
             const auto engineMode = static_cast<EngineMode> (readInt (params.engine, 0, 1, 0));
             const bool isSeqMode  = (engineMode == EngineMode::Seq);
             const auto playMode   = static_cast<PlayMode>   (readInt (params.mode, 0, static_cast<int> (PlayMode::Count) - 1, 0));
+            // En modo SEQ reutilizamos arpX_mode sin romper parametros ni presets:
+            //   Up (0)       -> Mono (ultima tecla pulsada transpone la secuencia)
+            //   Down (1)     -> Poly (todas las teclas pulsadas tocan la secuencia en acorde)
+            //   Playback (6) -> Reproduccion .mid
+            const bool isSeqPoly  = isSeqMode && (playMode == PlayMode::Down);
             const int  numSteps   = readInt (params.steps, 1, kMaxSteps, 16);
             const int  octaves    = readInt (params.octave, 1, 4, 1);
             const bool syncOn     = readBool (params.sync, true);
@@ -273,10 +278,26 @@ namespace arp_core
                 }
             }
 
-            // Transposicion en tiempo real para SEQ usando la ultima tecla pulsada (referencia C3 = MIDI 48)
-            const int seqKeyTranspose = (isSeqMode && latchedCount > 0)
-                                        ? (static_cast<int> (latchedOrder[static_cast<size_t> (latchedCount - 1)]) - 48)
-                                        : 0;
+            // Transposicion en tiempo real para SEQ (referencia C3 = MIDI 48)
+            //   Mono: usa la ultima tecla pulsada
+            //   Poly: usa todas las teclas pulsadas simultaneamente (acordes)
+            std::array<int, kMaxHeldNotes> seqTransposes {};
+            int seqTransposeCount = 0;
+            if (isSeqMode)
+            {
+                if (isSeqPoly && sortedCount > 0)
+                {
+                    for (int i = 0; i < sortedCount && seqTransposeCount < kMaxHeldNotes; ++i)
+                        seqTransposes[static_cast<size_t> (seqTransposeCount++)] = static_cast<int> (sortedNotes[static_cast<size_t> (i)]) - 48;
+                }
+                else
+                {
+                    seqTransposes[0] = (latchedCount > 0)
+                                       ? (static_cast<int> (latchedOrder[static_cast<size_t> (latchedCount - 1)]) - 48)
+                                       : 0;
+                    seqTransposeCount = 1;
+                }
+            }
 
             const bool hasNotes = isSeqMode
                                   ? (transport.isPlaying || latchedCount > 0)
@@ -479,7 +500,7 @@ namespace arp_core
                         if (step.active && step.noteCount > 0 && passProb)
                         {
                             const int seqOctOffset = (octaves > 1) ? ((seqPassCount % octaves) * 12) : 0;
-                            emitSeqStep (step, seqKeyTranspose + seqOctOffset, sampleOffset,
+                            emitSeqStep (step, seqTransposes, seqTransposeCount, seqOctOffset, sampleOffset,
                                          nextStepPos, stepUnit, baseDuration,
                                          prevWasTied, holdForNext, effectiveSlideSec,
                                          outEvents, outCount);
@@ -577,8 +598,7 @@ namespace arp_core
             smoothModOutputs (numSamples);
             return outCount;
         }
-
-    private:
+private:
         struct ActiveNote
         {
             std::uint8_t note   = 60;
@@ -655,7 +675,7 @@ namespace arp_core
             if (! foundPhys && physicalCount < kMaxHeldNotes)
                 physicalHeld[static_cast<size_t> (physicalCount++)] = note;
 
-            // Mueve la nota pulsada al final para que siempre controle la transposicion en SEQ
+            // Mueve la nota pulsada al final para que siempre controle la transposicion en SEQ Mono
             int foundLatchIdx = -1;
             for (int i = 0; i < latchedCount; ++i)
             {
@@ -969,22 +989,27 @@ namespace arp_core
                                   out, count);
         }
 
-        void emitSeqStep (const ArpStep& step, int transposeSemitones, int sampleOffset,
+        void emitSeqStep (const ArpStep& step,
+                          const std::array<int, kMaxHeldNotes>& transposes,
+                          int transposeCount,
+                          int octOffset,
+                          int sampleOffset,
                           double stepStartPos, double stepUnit, double baseDuration,
                           bool prevTied, bool holdForNext, float slideSec,
                           std::array<ArpEvent, kMaxArpEvents>& out, int& count) noexcept
         {
-            if (step.noteCount == 0)
+            if (step.noteCount == 0 || transposeCount <= 0)
                 return;
 
-            if (step.noteCount == 1)
+            // 1 nota en el paso y 1 sola tecla activa -> conserva Slide/Legato monofonico
+            if (transposeCount == 1 && step.noteCount == 1)
             {
                 const auto& slot = step.notes[0];
                 if (slot.note >= 0)
                 {
                     const int lenSteps = std::clamp (static_cast<int> (slot.lengthSteps), 1, kMaxSteps);
                     const double noteEnd = stepStartPos + static_cast<double> (lenSteps - 1) * stepUnit + baseDuration;
-                    const auto nn = static_cast<std::uint8_t> (std::clamp (static_cast<int> (slot.note) + transposeSemitones, 0, 127));
+                    const auto nn = static_cast<std::uint8_t> (std::clamp (static_cast<int> (slot.note) + transposes[0] + octOffset, 0, 127));
                     const float v1 = std::clamp (step.velo1 * (static_cast<float> (slot.velocity) / 127.0f), 0.05f, 1.0f);
                     emitNoteWithTieSlide (nn, v1, step.velo2, sampleOffset, noteEnd,
                                           prevTied, holdForNext, slideSec, true,
@@ -993,26 +1018,71 @@ namespace arp_core
                 return;
             }
 
-            // Paso polifonico en SEQ (acorde con longitud individual por nota)
-            for (std::uint8_t k = 0; k < step.noteCount; ++k)
+            // Paso polifonico (acorde en el grid y/o multiples teclas en modo SEQ Poly)
+            std::uint64_t emittedLo = 0;
+            std::uint64_t emittedHi = 0;
+
+            for (int t = 0; t < transposeCount; ++t)
             {
-                const auto& slot = step.notes[k];
-                if (slot.note < 0)
-                    continue;
-                const int lenSteps = std::clamp (static_cast<int> (slot.lengthSteps), 1, kMaxSteps);
-                const double noteEnd = stepStartPos + static_cast<double> (lenSteps - 1) * stepUnit + baseDuration;
-                const auto nn = static_cast<std::uint8_t> (std::clamp (static_cast<int> (slot.note) + transposeSemitones, 0, 127));
-                const float v1 = std::clamp (step.velo1 * (static_cast<float> (slot.velocity) / 127.0f), 0.05f, 1.0f);
-                ArpEvent on;
-                on.type         = ArpEventType::NoteOn;
-                on.sampleOffset = sampleOffset;
-                on.noteNumber   = nn;
-                on.velocity1    = v1;
-                on.velocity2    = step.velo2;
-                on.slideTimeSec = slideSec;
-                on.arpIndex     = static_cast<std::uint8_t> (arpIndex + 1);
-                pushEvent (out, count, on);
-                trackActiveNote (nn, noteEnd, holdForNext);
+                const int tr = transposes[static_cast<size_t> (t)] + octOffset;
+                for (std::uint8_t k = 0; k < step.noteCount; ++k)
+                {
+                    const auto& slot = step.notes[k];
+                    if (slot.note < 0)
+                        continue;
+
+                    const int lenSteps = std::clamp (static_cast<int> (slot.lengthSteps), 1, kMaxSteps);
+                    const double noteEnd = stepStartPos + static_cast<double> (lenSteps - 1) * stepUnit + baseDuration;
+                    const int clampedNote = std::clamp (static_cast<int> (slot.note) + tr, 0, 127);
+
+                    // Evita disparar la misma nota MIDI dos veces en el mismo paso
+                    if (clampedNote < 64)
+                    {
+                        const std::uint64_t bit = (std::uint64_t{1} << clampedNote);
+                        if ((emittedLo & bit) != 0)
+                            continue;
+                        emittedLo |= bit;
+                    }
+                    else
+                    {
+                        const std::uint64_t bit = (std::uint64_t{1} << (clampedNote - 64));
+                        if ((emittedHi & bit) != 0)
+                            continue;
+                        emittedHi |= bit;
+                    }
+
+                    const auto nn = static_cast<std::uint8_t> (clampedNote);
+
+                    // Si esa misma nota ya suena por TIE sin SLIDE, prolongala sin retrigger
+                    if (prevTied && slideSec <= 0.0f)
+                    {
+                        bool extended = false;
+                        for (int i = 0; i < activeCount; ++i)
+                        {
+                            if (activeNotes[static_cast<size_t> (i)].note == nn)
+                            {
+                                activeNotes[static_cast<size_t> (i)].endPos = noteEnd;
+                                activeNotes[static_cast<size_t> (i)].tied   = holdForNext;
+                                extended = true;
+                                break;
+                            }
+                        }
+                        if (extended)
+                            continue;
+                    }
+
+                    const float v1 = std::clamp (step.velo1 * (static_cast<float> (slot.velocity) / 127.0f), 0.05f, 1.0f);
+                    ArpEvent on;
+                    on.type         = ArpEventType::NoteOn;
+                    on.sampleOffset = sampleOffset;
+                    on.noteNumber   = nn;
+                    on.velocity1    = v1;
+                    on.velocity2    = step.velo2;
+                    on.slideTimeSec = slideSec;
+                    on.arpIndex     = static_cast<std::uint8_t> (arpIndex + 1);
+                    pushEvent (out, count, on);
+                    trackActiveNote (nn, noteEnd, holdForNext);
+                }
             }
         }
 
