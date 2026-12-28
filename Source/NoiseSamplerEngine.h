@@ -437,6 +437,12 @@ private:
     float panGLL = 1.0f, panGLR = 0.0f, panGRL = 0.0f, panGRR = 1.0f;
 };
 
+struct TransientCandidate
+{
+    float pos01 = 0.0f;
+    float strength = 0.0f;
+};
+
 struct SamplerData
 {
     static constexpr int kPeakBuckets = 256;
@@ -453,9 +459,364 @@ struct SamplerData
     int detectedBeats = 0;
     double lengthSec = 0.0;
 
+    // Transitorios precalculados fuera del hilo de audio para el modo SLICER
+    std::vector<TransientCandidate> transients;
+
     std::array<float, kPeakBuckets> peaksMin {};
     std::array<float, kPeakBuckets> peaksMax {};
 };
+
+struct SliceTable
+{
+    static constexpr int kMinSlices  = 2;
+    static constexpr int kMaxSlices  = 64;
+    static constexpr int kMaxMarkers = kMaxSlices + 1;
+
+    // Marcadores normalizados [0.0..1.0], estrictamente crecientes: markers[0]=0, markers[count]=1
+    std::array<float, kMaxMarkers> markers {};
+    int count = 0;
+    bool isCustom = false;
+};
+
+// Publicador lock-free para cortes del Slicer (patron inmutable + reclaim desde timer UI)
+class SliceSlot
+{
+public:
+    SliceSlot() = default;
+    ~SliceSlot()
+    {
+        delete active.exchange (nullptr, std::memory_order_relaxed);
+        const juce::ScopedLock sl (gcLock);
+        for (auto& item : gcQueue)
+            delete item.ptr;
+        gcQueue.clear();
+    }
+
+    SliceSlot (const SliceSlot&) = delete;
+    SliceSlot& operator= (const SliceSlot&) = delete;
+
+    // Solo desde UI / carga (nunca desde el hilo de audio)
+    void publish (std::unique_ptr<const SliceTable> next)
+    {
+        const SliceTable* raw = next.release();
+        const juce::ScopedLock sl (gcLock);
+        const SliceTable* old = active.exchange (raw, std::memory_order_release);
+        if (old != nullptr)
+            gcQueue.push_back ({ old, 0 });
+    }
+
+    // Seguro y wait-free en el hilo de audio (cero locks, cero allocations)
+    const SliceTable* load() const noexcept
+    {
+        return active.load (std::memory_order_acquire);
+    }
+
+    bool copyCurrent (SliceTable& out) const noexcept
+    {
+        const SliceTable* cur = active.load (std::memory_order_acquire);
+        if (cur == nullptr || cur->count < SliceTable::kMinSlices)
+            return false;
+        out = *cur;
+        return true;
+    }
+
+    // Llamar periodicamente desde timerCallback() de la UI
+    void reclaim()
+    {
+        const juce::ScopedLock sl (gcLock);
+        for (auto it = gcQueue.begin(); it != gcQueue.end();)
+        {
+            ++it->age;
+            if (it->age >= 6)
+            {
+                delete it->ptr;
+                it = gcQueue.erase (it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+    }
+
+private:
+    struct RetiredItem
+    {
+        const SliceTable* ptr = nullptr;
+        int age = 0;
+    };
+
+    std::atomic<const SliceTable*> active { nullptr };
+    juce::CriticalSection gcLock;
+    std::vector<RetiredItem> gcQueue;
+};
+
+namespace slicer
+{
+    inline juce::String noteNameFromMidi (int midiNote)
+    {
+        static const char* const kNames[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+        const int clamped = std::clamp (midiNote, 0, 127);
+        const int oct = (clamped / 12) - 2; // Convencion interna: MIDI 60 = C3
+        return juce::String (kNames[clamped % 12]) + juce::String (oct);
+    }
+
+    inline float minGapNormalized (const SamplerData* data, int sliceCount) noexcept
+    {
+        const int n = std::clamp (sliceCount, SliceTable::kMinSlices, SliceTable::kMaxSlices);
+        const float maxAllowed = 0.42f / static_cast<float> (n);
+        if (data == nullptr || data->lengthSec <= 0.05)
+            return std::min (maxAllowed, 0.004f);
+        const float twentyFiveMs = static_cast<float> (0.025 / data->lengthSec);
+        return std::clamp (twentyFiveMs, 0.001f, maxAllowed);
+    }
+
+    inline void analyzeTransients (SamplerData& data)
+    {
+        data.transients.clear();
+        const int len = data.numSamples;
+        if (len < 128 || data.sampleRate <= 0.0)
+            return;
+
+        const double sr = data.sampleRate;
+        const int hop = std::max (32, static_cast<int> (std::round (sr * 0.0025))); // ~2.5 ms
+        const int win = std::max (hop * 2, static_cast<int> (std::round (sr * 0.005))); // ~5 ms
+        const int numFrames = (len - win) / hop;
+        if (numFrames < 4)
+            return;
+
+        const float* c0 = data.ch0.data();
+        const float* c1 = (data.numChannels > 1) ? data.ch1.data() : nullptr;
+
+        std::vector<float> env (static_cast<size_t> (numFrames), 0.0f);
+        std::vector<float> flux (static_cast<size_t> (numFrames), 0.0f);
+
+        float prevVal = 0.0f;
+        float slowEnv = 0.0f;
+        float maxFlux = 0.0f;
+        double sumFlux = 0.0;
+        double sumFluxSq = 0.0;
+
+        for (int f = 0; f < numFrames; ++f)
+        {
+            const int start = f * hop;
+            double e = 0.0;
+            double hf = 0.0;
+            for (int i = 0; i < win; ++i)
+            {
+                const int idx = start + i;
+                float s = c0[idx];
+                if (c1 != nullptr)
+                    s = 0.5f * (s + c1[idx]);
+                e += static_cast<double> (s * s);
+                const float d = s - prevVal;
+                hf += static_cast<double> (d * d);
+                prevVal = s;
+            }
+            const float rms = static_cast<float> (std::sqrt ((e + 0.35 * hf) / static_cast<double> (win)));
+            env[static_cast<size_t> (f)] = rms;
+
+            const float prevE = (f > 0) ? env[static_cast<size_t> (f - 1)] : 0.0f;
+            slowEnv = slowEnv * 0.90f + rms * 0.10f;
+            const float diff = std::max (0.0f, rms - prevE);
+            const float rise = std::max (0.0f, rms - slowEnv * 1.15f);
+            const float onset = diff + 0.5f * rise;
+
+            flux[static_cast<size_t> (f)] = onset;
+            maxFlux = std::max (maxFlux, onset);
+            sumFlux += static_cast<double> (onset);
+            sumFluxSq += static_cast<double> (onset * onset);
+        }
+
+        if (maxFlux <= 1.0e-5f)
+            return;
+
+        const double mean = sumFlux / static_cast<double> (numFrames);
+        const double var  = std::max (0.0, (sumFluxSq / static_cast<double> (numFrames)) - (mean * mean));
+        const float thresh = std::max (maxFlux * 0.03f, static_cast<float> (mean + 0.30 * std::sqrt (var)));
+        const int minSpacingFrames = std::max (2, static_cast<int> (std::round (0.025 * sr / static_cast<double> (hop)))); // ~25 ms
+
+        std::vector<TransientCandidate> picked;
+        picked.reserve (128);
+
+        for (int f = 1; f < numFrames - 1; ++f)
+        {
+            const float v = flux[static_cast<size_t> (f)];
+            if (v < thresh)
+                continue;
+            if (v < flux[static_cast<size_t> (f - 1)] || v < flux[static_cast<size_t> (f + 1)])
+                continue;
+
+            // Retroceder levemente al inicio real del ataque (hasta ~4 ms)
+            int refine = f;
+            const int lookBack = std::min (f, 2);
+            for (int b = 1; b <= lookBack; ++b)
+            {
+                if (env[static_cast<size_t> (f - b)] < env[static_cast<size_t> (refine)] * 0.55f)
+                    refine = f - b;
+            }
+
+            const int sampleIdx = std::clamp (refine * hop, 1, len - 2);
+            const float pos01 = static_cast<float> (sampleIdx) / static_cast<float> (len);
+
+            if (! picked.empty())
+            {
+                const int prevFrame = static_cast<int> (picked.back().pos01 * static_cast<float> (numFrames));
+                if (refine - prevFrame < minSpacingFrames)
+                {
+                    if (v > picked.back().strength)
+                    {
+                        picked.back().pos01 = pos01;
+                        picked.back().strength = v;
+                    }
+                    continue;
+                }
+            }
+
+            picked.push_back ({ pos01, v });
+        }
+
+        // Ordenar por fuerza y conservar los 128 transitorios mas claros
+        std::sort (picked.begin(), picked.end(),
+                   [] (const TransientCandidate& a, const TransientCandidate& b) { return a.strength > b.strength; });
+        if (picked.size() > 128)
+            picked.resize (128);
+
+        data.transients = std::move (picked);
+    }
+
+    inline std::unique_ptr<SliceTable> buildSlices (const SamplerData* data, int targetCount)
+    {
+        auto table = std::make_unique<SliceTable>();
+        const int count = std::clamp (targetCount, SliceTable::kMinSlices, SliceTable::kMaxSlices);
+        table->count = count;
+        table->isCustom = false;
+
+        const int internalNeeded = count - 1;
+        const float minGap = minGapNormalized (data, count);
+
+        std::vector<float> internal;
+        internal.reserve (static_cast<size_t> (internalNeeded));
+
+        if (data != nullptr && ! data->transients.empty())
+        {
+            for (const auto& cand : data->transients)
+            {
+                if (static_cast<int> (internal.size()) >= internalNeeded)
+                    break;
+                if (cand.pos01 <= minGap || cand.pos01 >= 1.0f - minGap)
+                    continue;
+
+                bool tooClose = false;
+                for (float existing : internal)
+                {
+                    if (std::abs (cand.pos01 - existing) < minGap)
+                    {
+                        tooClose = true;
+                        break;
+                    }
+                }
+                if (! tooClose)
+                    internal.push_back (cand.pos01);
+            }
+        }
+
+        std::sort (internal.begin(), internal.end());
+
+        // Si faltan transitorios, dividir los huecos mas largos limpiamente
+        while (static_cast<int> (internal.size()) < internalNeeded)
+        {
+            float bestSpan = -1.0f;
+            float bestLeft = 0.0f;
+            float bestRight = 1.0f;
+
+            float prev = 0.0f;
+            for (size_t i = 0; i <= internal.size(); ++i)
+            {
+                const float next = (i < internal.size()) ? internal[i] : 1.0f;
+                const float span = next - prev;
+                if (span > bestSpan)
+                {
+                    bestSpan = span;
+                    bestLeft = prev;
+                    bestRight = next;
+                }
+                prev = next;
+            }
+
+            if (bestSpan <= 1.0e-5f)
+                break;
+
+            internal.push_back (0.5f * (bestLeft + bestRight));
+            std::sort (internal.begin(), internal.end());
+        }
+
+        table->markers[0] = 0.0f;
+        for (int i = 0; i < internalNeeded; ++i)
+        {
+            const float fallback = static_cast<float> (i + 1) / static_cast<float> (count);
+            float m = (i < static_cast<int> (internal.size())) ? internal[static_cast<size_t> (i)] : fallback;
+            m = std::clamp (m, table->markers[static_cast<size_t> (i)] + 1.0e-4f, 0.9999f);
+            table->markers[static_cast<size_t> (i + 1)] = m;
+        }
+        table->markers[static_cast<size_t> (count)] = 1.0f;
+
+        // Re-garantizar crecimiento estricto
+        for (int i = count - 1; i >= 1; --i)
+        {
+            const float maxM = table->markers[static_cast<size_t> (i + 1)] - 1.0e-4f;
+            if (table->markers[static_cast<size_t> (i)] > maxM)
+                table->markers[static_cast<size_t> (i)] = std::max (1.0e-4f * static_cast<float> (i), maxM);
+        }
+
+        return table;
+    }
+
+    inline juce::String serialiseMarkers (const SliceTable& table)
+    {
+        if (table.count < SliceTable::kMinSlices || table.count > SliceTable::kMaxSlices)
+            return {};
+
+        juce::StringArray parts;
+        parts.add (juce::String (table.count));
+        for (int i = 1; i < table.count; ++i)
+            parts.add (juce::String (table.markers[static_cast<size_t> (i)], 6));
+        return parts.joinIntoString (",");
+    }
+
+    inline bool deserialiseMarkers (const juce::String& text, SliceTable& out)
+    {
+        if (text.isEmpty())
+            return false;
+
+        juce::StringArray parts;
+        parts.addTokens (text, ",", "");
+        parts.removeEmptyStrings();
+        if (parts.size() < 2)
+            return false;
+
+        const int count = parts[0].getIntValue();
+        if (count < SliceTable::kMinSlices || count > SliceTable::kMaxSlices)
+            return false;
+        if (parts.size() != count)
+            return false;
+
+        SliceTable candidate;
+        candidate.count = count;
+        candidate.isCustom = true;
+        candidate.markers[0] = 0.0f;
+        for (int i = 1; i < count; ++i)
+        {
+            const float v = parts[i].getFloatValue();
+            if (! std::isfinite (v) || v <= candidate.markers[static_cast<size_t> (i - 1)] || v >= 1.0f)
+                return false;
+            candidate.markers[static_cast<size_t> (i)] = v;
+        }
+        candidate.markers[static_cast<size_t> (count)] = 1.0f;
+        out = candidate;
+        return true;
+    }
+}
 
 class SamplerLoader
 {
@@ -507,6 +868,7 @@ public:
             data->peaksMax[(size_t) b] = mx;
         }
 
+        slicer::analyzeTransients (*data);
         return data;
     }
 
@@ -535,6 +897,17 @@ struct SamplerParams
     std::atomic<float>* bpmSync   = nullptr;
     std::atomic<float>* hostBpm   = nullptr;
 
+    // Parametros del modo SLICER
+    std::atomic<float>* slicerOn    = nullptr;
+    std::atomic<float>* slicerMode  = nullptr; // 0 = Sync, 1 = Keys
+    std::atomic<float>* slicerCount = nullptr; // 2..64
+    std::atomic<float>* slicerDecay = nullptr; // 0..1 (1 = slice completo)
+    std::atomic<float>* slicerBase  = nullptr; // MIDI 0..108 (defecto 60 = C3)
+    std::atomic<float>* slicerChoke = nullptr; // >0.5 = Choke, sino Poly
+    const SliceSlot*    sliceSlot   = nullptr;
+    std::atomic<uint32_t>* slicerVoiceGen = nullptr;
+    std::atomic<int>*   dispActiveSlice   = nullptr;
+
     std::atomic<float>* ftype     = nullptr;
     std::atomic<float>* cutoff    = nullptr;
     std::atomic<float>* resonance = nullptr;
@@ -558,7 +931,6 @@ struct SamplerParams
     std::atomic<float>* dispPlayhead01 = nullptr;
     FilterDisplayState* dispFilter     = nullptr;
 };
-
 class SamplerVoiceEngine
 {
 public:
@@ -583,6 +955,80 @@ public:
             reset();
             return;
         }
+
+        const bool wantSlicer = (p.slicerOn != nullptr) && (p.slicerOn->load (std::memory_order_relaxed) > 0.5f);
+        const SliceTable* sliceTable = (wantSlicer && p.sliceSlot != nullptr) ? p.sliceSlot->load() : nullptr;
+
+        if (wantSlicer && sliceTable != nullptr && sliceTable->count >= SliceTable::kMinSlices)
+        {
+            const int sMode = (p.slicerMode != nullptr) ? std::clamp ((int) p.slicerMode->load (std::memory_order_relaxed), 0, 1) : 0;
+            const int baseMap = (p.slicerBase != nullptr) ? std::clamp ((int) std::round (p.slicerBase->load (std::memory_order_relaxed)), 0, 127) : 60;
+            const int dir = (p.dirMode != nullptr) ? (int) p.dirMode->load (std::memory_order_relaxed) : 0;
+            const bool choke = (p.slicerChoke == nullptr) || (p.slicerChoke->load (std::memory_order_relaxed) > 0.5f);
+
+            int initSlice = 0;
+            if (sMode == 1)
+            {
+                // Key-zone mapping: teclas fuera de [baseMap, baseMap + count - 1] quedan en silencio limpio
+                initSlice = midiNote - baseMap;
+                if (initSlice < 0 || initSlice >= sliceTable->count)
+                {
+                    reset();
+                    return;
+                }
+            }
+            else
+            {
+                initSlice = (dir == 1) ? (sliceTable->count - 1) : 0;
+            }
+
+            if (choke && p.slicerVoiceGen != nullptr)
+                mySliceGen = p.slicerVoiceGen->fetch_add (1, std::memory_order_relaxed) + 1u;
+            else
+                mySliceGen = 0u;
+
+            baseNote = midiNote;
+            velGain = velocity * 0.45f;
+            active = true;
+            sliceModeActive = true;
+            slicePlayMode = sMode;
+            activeSliceIdx = initSlice;
+            sliceElapsedSec = 0.0;
+            syncStepPhase = 0.0;
+            sliceWaitingForSlot = false;
+            sliceChoking = false;
+            sliceFadeGain = 1.0;
+            sliceFadeInGain = 0.0;
+
+            const double maxIdx = (double) (data->numSamples - 1);
+            const double st01 = std::clamp ((double) sliceTable->markers[(size_t) initSlice], 0.0, 1.0);
+            const double en01 = std::clamp ((double) sliceTable->markers[(size_t) (initSlice + 1)], st01 + 1.0e-5, 1.0);
+            sliceStartSample = st01 * maxIdx;
+            sliceEndSample = std::max (sliceStartSample + 1.0, en01 * maxIdx);
+            pos = (dir == 1) ? sliceEndSample : sliceStartSample;
+            movingForward = (dir != 1);
+
+            filter.reset();
+            panSmooth = (p.pan != nullptr) ? p.pan->load (std::memory_order_relaxed) : 0.0f;
+            ns_dsp::computeStereoPanMatrix (panSmooth, panGLL, panGLR, panGRL, panGRR);
+
+            ampEnv.setParameters (p.attack->load(), p.decay->load(), p.sustain->load(), p.release->load());
+            filtEnv.setParameters (p.fattack->load(), p.fdecay->load(), p.fsustain->load(), p.frelease->load());
+            ampEnv.noteOn();
+            filtEnv.noteOn();
+
+            wasWarpActive = false;
+            stretchInputEnded = false;
+            stretchTailRemaining = 0;
+
+            if (p.dispActiveSlice != nullptr)
+                p.dispActiveSlice->store (activeSliceIdx, std::memory_order_relaxed);
+            return;
+        }
+
+        sliceModeActive = false;
+        sliceChoking = false;
+        activeSliceIdx = -1;
 
         baseNote = midiNote;
         velGain = velocity * 0.45f;
@@ -648,6 +1094,22 @@ public:
         if (! active)
             return;
 
+        if (sliceModeActive)
+        {
+            const bool oneShot = (p.oneShot != nullptr) && (p.oneShot->load (std::memory_order_relaxed) > 0.5f);
+            if (allowTailOff)
+            {
+                // En Sync (modo 0) siempre detiene limpio al soltar; en Keys (modo 1) respeta 1-SHOT
+                if (slicePlayMode == 0 || ! oneShot)
+                    sliceChoking = true;
+            }
+            else
+            {
+                reset();
+            }
+            return;
+        }
+
         const bool oneShot = (p.oneShot != nullptr) && (p.oneShot->load() > 0.5f);
         if (oneShot && allowTailOff)
             return;
@@ -666,6 +1128,13 @@ public:
     void reset()
     {
         active = false;
+        sliceModeActive = false;
+        sliceChoking = false;
+        sliceWaitingForSlot = false;
+        activeSliceIdx = -1;
+        sliceFadeGain = 1.0;
+        sliceFadeInGain = 0.0;
+        mySliceGen = 0u;
         wasWarpActive = false;
         stretchInputEnded = false;
         stretchTailRemaining = 0;
@@ -729,6 +1198,34 @@ public:
         float curGLL = panGLL, curGLR = panGLR, curGRL = panGRL, curGRR = panGRR;
 
         const double maxIdx = (double) (data->numSamples - 1);
+        const float* src0 = data->ch0.data();
+        const float* src1 = (data->numChannels > 1) ? data->ch1.data() : src0;
+        float* outL = out.getWritePointer (0);
+        float* outR = (out.getNumChannels() > 1) ? out.getWritePointer (1) : nullptr;
+
+        if (sliceModeActive)
+        {
+            renderSlicerChunk (p, vol, oct, semi, fine, dir, ftype, cutBase, reso, envAmt, keyTrack,
+                               maxIdx, src0, src1, outL, outR, startPos, chunk,
+                               dGLL, dGLR, dGRL, dGRR, curGLL, curGLR, curGRL, curGRR,
+                               publishDisplays);
+
+            if (isActive())
+            {
+                panGLL = tGLL;
+                panGLR = tGLR;
+                panGRL = tGRL;
+                panGRR = tGRR;
+            }
+
+            if (publishDisplays && p.dispPlayhead01 != nullptr)
+                p.dispPlayhead01->store (active ? (float) std::clamp (pos / std::max (1.0, maxIdx), 0.0, 1.0) : -1.0f,
+                                         std::memory_order_relaxed);
+            if (publishDisplays && p.dispActiveSlice != nullptr)
+                p.dispActiveSlice->store (active ? activeSliceIdx : -1, std::memory_order_relaxed);
+            return;
+        }
+
         const double sIdx   = std::clamp ((double) p.start->load(), 0.0, 0.98) * maxIdx;
         double lStart       = std::clamp ((double) p.loopStart->load(), 0.0, 0.98) * maxIdx;
         double lEnd         = std::clamp ((double) p.loopEnd->load(), 0.02, 1.0) * maxIdx;
@@ -738,11 +1235,6 @@ public:
         const double semis = std::clamp (((double) baseNote - 60.0) + oct * 12.0 + semi + fine / 100.0, -48.0, 48.0);
         const bool warpActive = (p.warpOn != nullptr) && (p.warpOn->load (std::memory_order_relaxed) > 0.5f);
         const int warpMode    = (p.warpMode != nullptr) ? std::clamp ((int) p.warpMode->load (std::memory_order_relaxed), 0, 2) : 2;
-
-        const float* src0 = data->ch0.data();
-        const float* src1 = (data->numChannels > 1) ? data->ch1.data() : src0;
-        float* outL = out.getWritePointer (0);
-        float* outR = (out.getNumChannels() > 1) ? out.getWritePointer (1) : nullptr;
 
         if (! warpActive)
         {
@@ -884,6 +1376,214 @@ public:
 private:
     static constexpr int kMaxWarpOut = 256;
     static constexpr int kMaxWarpIn  = 2048;
+
+    double computeLoopBeats() const noexcept
+    {
+        if (data == nullptr)
+            return 4.0;
+        if (data->detectedBeats >= 1)
+            return (double) data->detectedBeats;
+
+        // Estimacion musical segura a 120 BPM si el archivo no trae tempo detectado
+        const double lenSec = (data->lengthSec > 0.0)
+                                  ? data->lengthSec
+                                  : ((double) data->numSamples / std::max (1.0, data->sampleRate));
+        const double rawBeats = std::max (0.5, lenSec * 2.0);
+        static constexpr double kMusicalBeats[] = { 1.0, 2.0, 4.0, 8.0, 16.0, 32.0 };
+        double best = 4.0;
+        double bestDist = 1.0e9;
+        for (double cand : kMusicalBeats)
+        {
+            const double d = std::abs (rawBeats - cand);
+            if (d < bestDist)
+            {
+                bestDist = d;
+                best = cand;
+            }
+        }
+        return best;
+    }
+
+    void renderSlicerChunk (const SamplerParams& p, float vol, double oct, double semi, double fine,
+                            int dir, int ftype, double cutBase, double reso, double envAmt, double keyTrack,
+                            double maxIdx, const float* src0, const float* src1, float* outL, float* outR,
+                            int startPos, int chunk,
+                            float dGLL, float dGLR, float dGRL, float dGRR,
+                            float& curGLL, float& curGLR, float& curGRL, float& curGRR,
+                            bool publishDisplays) noexcept
+    {
+        const bool slicerStillOn = (p.slicerOn != nullptr) && (p.slicerOn->load (std::memory_order_relaxed) > 0.5f);
+        if (! slicerStillOn)
+        {
+            sliceChoking = true;
+        }
+
+        const bool chokeOn = (p.slicerChoke == nullptr) || (p.slicerChoke->load (std::memory_order_relaxed) > 0.5f);
+        if (chokeOn && mySliceGen != 0u && p.slicerVoiceGen != nullptr
+            && p.slicerVoiceGen->load (std::memory_order_relaxed) != mySliceGen)
+        {
+            sliceChoking = true;
+        }
+
+        const SliceTable* table = (p.sliceSlot != nullptr) ? p.sliceSlot->load() : nullptr;
+        int sliceCount = 0;
+        if (table != nullptr && table->count >= SliceTable::kMinSlices)
+        {
+            sliceCount = table->count;
+            if (activeSliceIdx >= sliceCount)
+                activeSliceIdx = (slicePlayMode == 0) ? (activeSliceIdx % sliceCount) : (sliceCount - 1);
+            if (activeSliceIdx < 0)
+                activeSliceIdx = 0;
+
+            const double st01 = std::clamp ((double) table->markers[(size_t) activeSliceIdx], 0.0, 1.0);
+            const double en01 = std::clamp ((double) table->markers[(size_t) (activeSliceIdx + 1)], st01 + 1.0e-5, 1.0);
+            sliceStartSample = st01 * maxIdx;
+            sliceEndSample = std::max (sliceStartSample + 1.0, en01 * maxIdx);
+        }
+        else if (slicePlayMode == 0)
+        {
+            sliceChoking = true;
+        }
+
+        // Modo 1 (Sync): transposicion relativa a C3 = MIDI 60.
+        // Modo 2 (Keys): SIEMPRE pitch original intacto (ratio = 1.0).
+        double inc = data->sampleRate / hostSr;
+        if (slicePlayMode == 0)
+        {
+            const double semis = std::clamp (((double) baseNote - 60.0) + oct * 12.0 + semi + fine / 100.0, -48.0, 48.0);
+            inc = std::exp2 (semis / 12.0) * (data->sampleRate / hostSr);
+        }
+
+        const double decay01 = (p.slicerDecay != nullptr)
+                                   ? std::clamp ((double) p.slicerDecay->load (std::memory_order_relaxed), 0.0, 1.0)
+                                   : 1.0;
+        const bool fullDecay = (decay01 >= 0.995);
+        // Rango perceptual: 8 ms (seco/percusivo) hasta 2.5 s (largo)
+        const double decayTauSec = fullDecay ? 1.0e6 : (0.008 * std::pow (2.5 / 0.008, decay01));
+
+        const double bpm = (p.hostBpm != nullptr)
+                               ? std::clamp ((double) p.hostBpm->load (std::memory_order_relaxed), 20.0, 300.0)
+                               : 120.0;
+        const double totalBeats = computeLoopBeats();
+        const double samplesPerBeat = (60.0 / bpm) * hostSr;
+        const double invSr = 1.0 / std::max (1.0, hostSr);
+
+        // Micro fade anti-clic: 3 ms fade-out y 1.5 ms fade-in
+        const double microFadeSamples = std::max (16.0, hostSr * 0.003);
+        const double microFadeOutStep = 1.0 / microFadeSamples;
+        const double microFadeInStep  = 1.0 / std::max (8.0, hostSr * 0.0015);
+        const bool reverseSlice = (dir == 1);
+
+        double curSlotSamples = std::max (1.0, ((sliceEndSample - sliceStartSample) / std::max (1.0, maxIdx)) * totalBeats * samplesPerBeat);
+
+        for (int i = 0; i < chunk; ++i)
+        {
+            const float env  = ampEnv.getNextSample();
+            const float fenv = filtEnv.getNextSample();
+            if (! ampEnv.isActive())
+            {
+                reset();
+                break;
+            }
+
+            if (i == 0)
+                updateFilterAndDisplay (p, ftype, cutBase, reso, envAmt, keyTrack, fenv, publishDisplays, p.dispFilter);
+
+            if (sliceChoking)
+            {
+                sliceFadeGain -= microFadeOutStep;
+                if (sliceFadeGain <= 0.0)
+                {
+                    reset();
+                    break;
+                }
+            }
+
+            // Modo 1 (Sync): avanzar al siguiente slice justo en su ranura ritmica del DAW
+            if (slicePlayMode == 0 && sliceCount >= SliceTable::kMinSlices && table != nullptr)
+            {
+                if (syncStepPhase >= curSlotSamples)
+                {
+                    syncStepPhase -= curSlotSamples;
+                    if (reverseSlice)
+                        activeSliceIdx = (activeSliceIdx - 1 + sliceCount) % sliceCount;
+                    else
+                        activeSliceIdx = (activeSliceIdx + 1) % sliceCount;
+
+                    const double st01 = std::clamp ((double) table->markers[(size_t) activeSliceIdx], 0.0, 1.0);
+                    const double en01 = std::clamp ((double) table->markers[(size_t) (activeSliceIdx + 1)], st01 + 1.0e-5, 1.0);
+                    sliceStartSample = st01 * maxIdx;
+                    sliceEndSample = std::max (sliceStartSample + 1.0, en01 * maxIdx);
+                    pos = reverseSlice ? sliceEndSample : sliceStartSample;
+                    sliceElapsedSec = 0.0;
+                    sliceWaitingForSlot = false;
+                    sliceFadeInGain = 0.0;
+                    curSlotSamples = std::max (1.0, ((sliceEndSample - sliceStartSample) / std::max (1.0, maxIdx)) * totalBeats * samplesPerBeat);
+                }
+                syncStepPhase += 1.0;
+            }
+
+            float sL = 0.0f;
+            float sR = 0.0f;
+            double edgeFade = 1.0;
+
+            if (! sliceWaitingForSlot)
+            {
+                const int i0 = std::clamp ((int) pos, 0, data->numSamples - 1);
+                const int i1 = std::min (i0 + 1, data->numSamples - 1);
+                const float fr = (float) std::clamp (pos - (double) i0, 0.0, 1.0);
+
+                sL = src0[i0] + (src0[i1] - src0[i0]) * fr;
+                sR = src1[i0] + (src1[i1] - src1[i0]) * fr;
+
+                // Micro fade-out automatico antes de llegar al limite del slice
+                const double distToEndSamples = reverseSlice
+                                                    ? ((pos - sliceStartSample) / std::max (1.0e-6, inc))
+                                                    : ((sliceEndSample - pos) / std::max (1.0e-6, inc));
+                if (distToEndSamples < microFadeSamples)
+                    edgeFade = std::clamp (distToEndSamples / microFadeSamples, 0.0, 1.0);
+
+                if (reverseSlice)
+                    pos -= inc;
+                else
+                    pos += inc;
+
+                const bool reachedEnd = reverseSlice ? (pos <= sliceStartSample) : (pos >= sliceEndSample);
+                if (reachedEnd)
+                {
+                    if (slicePlayMode == 0)
+                    {
+                        sliceWaitingForSlot = true;
+                        pos = reverseSlice ? sliceStartSample : sliceEndSample;
+                    }
+                    else
+                    {
+                        reset();
+                        break;
+                    }
+                }
+            }
+
+            if (sliceFadeInGain < 1.0)
+                sliceFadeInGain = std::min (1.0, sliceFadeInGain + microFadeInStep);
+
+            const double decayGain = fullDecay ? 1.0 : std::exp (-sliceElapsedSec / decayTauSec);
+            sliceElapsedSec += invSr;
+
+            const float sliceEnv = (float) (sliceFadeInGain * edgeFade * decayGain * sliceFadeGain);
+            float fL = 0.0f, fR = 0.0f;
+            filter.processStereo ((double) (sL * sliceEnv), (double) (sR * sliceEnv), fL, fR);
+
+            curGLL += dGLL; curGLR += dGLR; curGRL += dGRL; curGRR += dGRR;
+            const float panL = curGLL * fL + curGLR * fR;
+            const float panR = curGRL * fL + curGRR * fR;
+
+            const float g = env * velGain * vol;
+            outL[startPos + i] += panL * g;
+            if (outR != nullptr)
+                outR[startPos + i] += panR * g;
+        }
+    }
 
     void prepareWarpBuffers (double sr)
     {
@@ -1240,6 +1940,20 @@ private:
     CreativeFilter filter;
     bool active = false;
     bool movingForward = true;
+
+    // Estado del modo SLICER
+    bool sliceModeActive = false;
+    int slicePlayMode = 0;
+    int activeSliceIdx = -1;
+    double sliceStartSample = 0.0;
+    double sliceEndSample = 0.0;
+    double sliceElapsedSec = 0.0;
+    double syncStepPhase = 0.0;
+    bool sliceWaitingForSlot = false;
+    bool sliceChoking = false;
+    double sliceFadeGain = 1.0;
+    double sliceFadeInGain = 0.0;
+    uint32_t mySliceGen = 0u;
 
     bool wasWarpActive = false;
     int lastWarpMode = -1;
