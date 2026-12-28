@@ -1858,7 +1858,24 @@ public:
         addCap (swingCap,  "SWING");
         addCap (slideCap,  "SLIDE (ms)");
 
-        modeBox.addItemList (arp_core::getPlayModeNames(), 1);
+        modeBox.onChange = [this]
+        {
+            if (engineMode != 1 || updatingModeBox)
+                return;
+
+            const int selId = modeBox.getSelectedId();
+            int targetMode = static_cast<int> (arp_core::PlayMode::Up); // Mono
+            if (selId == 2)      targetMode = static_cast<int> (arp_core::PlayMode::Down);     // Poly
+            else if (selId == 3) targetMode = static_cast<int> (arp_core::PlayMode::Playback); // Playback
+
+            if (auto* mp = apvts.getParameter (arp_core::arpPrefix (activeArp) + "mode"))
+            {
+                mp->beginChangeGesture();
+                mp->setValueNotifyingHost (mp->convertTo0to1 ((float) targetMode));
+                mp->endChangeGesture();
+            }
+        };
+
         divBox.addItemList (arp_core::getRateDivNames(), 1);
         feelBox.addItemList (arp_core::getRateFeelNames(), 1);
         for (auto* c : { &modeBox, &divBox, &feelBox })
@@ -2071,6 +2088,8 @@ private:
     void selectArp (int idx)
     {
         activeArp = std::clamp (idx, 0, arp_core::kNumArps - 1);
+        modeBoxEngineMode = -1;
+        modeBoxArpIdx     = -1;
         const auto accent = arp_core::arpColour (activeArp);
         const auto p = arp_core::arpPrefix (activeArp);
 
@@ -2187,7 +2206,6 @@ private:
             slotParamAttach->sendInitialUpdate();
         }
 
-        modeAttach   = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, p + "mode", modeBox);
         divAttach    = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, p + "rate_div", divBox);
         feelAttach   = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, p + "rate_feel", feelBox);
 
@@ -2222,6 +2240,52 @@ private:
         rateCap.setText (syncEnabled ? "RATE (SYNC)" : "RATE (FREE HZ)", juce::dontSendNotification);
     }
 
+    void syncModeBox()
+    {
+        const bool isSeq      = (engineMode == 1);
+        const bool isPlayback = (playModeIdx == static_cast<int> (arp_core::PlayMode::Playback));
+        const auto p          = arp_core::arpPrefix (activeArp);
+
+        if (modeBoxEngineMode != engineMode || modeBoxArpIdx != activeArp)
+        {
+            updatingModeBox = true;
+            modeAttach.reset();
+            modeBox.clear (juce::dontSendNotification);
+
+            if (isSeq)
+            {
+                modeBox.addItem ("Mono",     1);
+                modeBox.addItem ("Poly",     2);
+                modeBox.addItem ("Playback", 3);
+            }
+            else
+            {
+                modeBox.addItemList (arp_core::getPlayModeNames(), 1);
+                modeAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, p + "mode", modeBox);
+            }
+
+            modeBoxEngineMode = engineMode;
+            modeBoxArpIdx     = activeArp;
+            updatingModeBox   = false;
+        }
+
+        if (isSeq)
+        {
+            updatingModeBox = true;
+            const int targetId = isPlayback
+                                     ? 3
+                                     : (playModeIdx == static_cast<int> (arp_core::PlayMode::Down) ? 2 : 1);
+            if (modeBox.getSelectedId() != targetId)
+                modeBox.setSelectedId (targetId, juce::dontSendNotification);
+            updatingModeBox = false;
+        }
+
+        modeBox.setEnabled (true);
+        modeBox.setAlpha   (1.0f);
+        modeCap.setText    (isSeq ? (isPlayback ? "MODE (MIDI)" : "MODE (SEQ)") : "MODE",
+                            juce::dontSendNotification);
+    }
+
     void refreshContext()
     {
         const auto accent  = arp_core::arpColour (activeArp);
@@ -2238,11 +2302,7 @@ private:
         const bool isSeq      = (engineMode == 1);
         const bool isPlayback = (playModeIdx == static_cast<int> (arp_core::PlayMode::Playback));
 
-        const bool modeActive = (! isSeq) || isPlayback;
-        modeBox.setEnabled (modeActive);
-        modeBox.setAlpha   (modeActive ? 1.0f : 0.35f);
-        modeCap.setText    (isSeq ? (isPlayback ? "MODE (MIDI)" : "MODE (ARP ONLY)") : "MODE",
-                            juce::dontSendNotification);
+        syncModeBox();
 
         octDownBtn.setEnabled (! isPlayback);
         octUpBtn.setEnabled   (! isPlayback);
@@ -2531,14 +2591,17 @@ private:
     juce::AudioProcessorValueTreeState& apvts;
     arp_core::ArpSystem& arpSystem;
 
-    int  activeArp     = 0;
-    int  activeSlot    = 0;
-    int  numSteps      = 16;
-    int  engineMode    = 0;
-    int  playModeIdx   = 0;
-    int  seqBaseNote   = 48;
-    int  arpBaseOffset = -7;
-    bool syncEnabled   = true;
+    int  activeArp         = 0;
+    int  activeSlot        = 0;
+    int  numSteps          = 16;
+    int  engineMode        = 0;
+    int  playModeIdx       = 0;
+    int  modeBoxEngineMode = -1;
+    int  modeBoxArpIdx     = -1;
+    bool updatingModeBox   = false;
+    int  seqBaseNote       = 48;
+    int  arpBaseOffset     = -7;
+    bool syncEnabled       = true;
 
     juce::TextButton tabBtn[arp_core::kNumArps];
     juce::TextButton engineArpBtn, engineSeqBtn;
