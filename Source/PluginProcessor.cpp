@@ -25,10 +25,9 @@ MiSinteProcessor::MiSinteProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, &undoManager, "STATE", createLayout())
 {
-    // Los osciladores Wavetable y Granular arrancan vacios (nullptr), listos para cargar archivos
-
     for (auto& t : lfoTables) t.store (0.0f);
-    for (int i = 0; i < kNumLfos; ++i) {
+    for (int i = 0; i < kNumLfos; ++i)
+    {
         lfoWaveName[i] = "";
         lfoWaveLoaded[i] = false;
     }
@@ -138,6 +137,7 @@ MiSinteProcessor::MiSinteProcessor()
                 unitFxAmtRaws[rIdx][(size_t) fx] = apvts.getRawParameterValue (p + "fxmix" + juce::String (fx));
         }
     }
+
     noiseParams.on         = apvts.getRawParameterValue ("noise_on");
     noiseParams.vol        = apvts.getRawParameterValue ("noise_vol");
     noiseParams.type       = apvts.getRawParameterValue ("noise_type");
@@ -220,6 +220,10 @@ MiSinteProcessor::MiSinteProcessor()
     vp.sampler.dispFilter      = &samplerFilterDisplay;
     vp.samplerArpRoute         = arpSystem.getSamplerRoutePtr();
 
+    auditionParams = vp.sampler;
+    auditionParams.pan = nullptr; // el PAN global del bus se aplica en processBlock()
+    auditionParams.isAudition = true;
+
     rebuildSamplerSlices (16);
 
     {
@@ -239,7 +243,8 @@ MiSinteProcessor::MiSinteProcessor()
     vp.lastNote = &lastNote;
     vp.noteCounter = &noteCounter;
 
-    for (int l = 0; l < kNumLfos; ++l) {
+    for (int l = 0; l < kNumLfos; ++l)
+    {
         juce::String n (l + 1);
         vp.lfoWave[l]       = apvts.getRawParameterValue ("lfo" + n + "wave");
         vp.lfoRate[l]       = apvts.getRawParameterValue ("lfo" + n + "rate");
@@ -323,6 +328,7 @@ void MiSinteProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     synth.setCurrentPlaybackSampleRate (sampleRate);
     noiseEngine.prepare (sampleRate);
+    auditionVoice.setSampleRate (sampleRate);
     frkPreview.prepare (sampleRate);
     kldPreview.prepare (sampleRate);
 
@@ -391,7 +397,6 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             wheelMod01.store ((float) msg.getControllerValue() / 127.0f, std::memory_order_relaxed);
     }
 
-    // Primera tecla tras no haber ninguna pulsada: reinicia STUTTER/LOOP (legato no reinicia)
     int keyTrigger = -1;
     for (const auto metadata : midi)
     {
@@ -411,8 +416,10 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     float currentBpm = 120.0f;
     arp_core::ArpTransportInfo transport;
-    if (auto* hostPlayHead = getPlayHead()) {
-        if (auto pos = hostPlayHead->getPosition()) {
+    if (auto* hostPlayHead = getPlayHead())
+    {
+        if (auto pos = hostPlayHead->getPosition())
+        {
             const double ppq = pos->getPpqPosition().orFallback (0.0);
             const bool hasPpq = pos->getPpqPosition().hasValue();
             const bool isPlaying = pos->getIsPlaying();
@@ -421,13 +428,13 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             transport.isPlaying = isPlaying;
             transport.ppqPosition = ppq;
             transport.isLooping = pos->getIsLooping();
-            if (auto loop = pos->getLoopPoints()) {
+            if (auto loop = pos->getLoopPoints())
+            {
                 transport.loopStartPpq = loop->ppqStart;
                 transport.loopEndPpq = loop->ppqEnd;
             }
-            if (auto bpm = pos->getBpm()) {
+            if (auto bpm = pos->getBpm())
                 currentBpm = juce::jlimit (20.0f, 300.0f, static_cast<float> (*bpm));
-            }
         }
     }
     transport.bpm = (double) currentBpm;
@@ -443,9 +450,12 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             ++activeVoicesNow;
 
     int retrigSample = -1;
-    if (activeVoicesNow == 0) {
-        for (const auto metadata : midi) {
-            if (metadata.getMessage().isNoteOn()) {
+    if (activeVoicesNow == 0)
+    {
+        for (const auto metadata : midi)
+        {
+            if (metadata.getMessage().isNoteOn())
+            {
                 retrigSample = metadata.samplePosition;
                 break;
             }
@@ -455,7 +465,7 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     chordCapture.process (midi, buffer.getNumSamples(), getSampleRate(), userChord);
     globalLfo.renderBlock (buffer.getNumSamples(), retrigSample);
     msegEngine->processBlock (midi, buffer.getNumSamples(), currentBpm);
-    const MsegEngine::ScopedModulation msegModulation (*msegEngine);   // dura hasta el final del bloque
+    const MsegEngine::ScopedModulation msegModulation (*msegEngine);
 
     const int numSamples = buffer.getNumSamples();
     for (auto& b : unitBusBuffers)
@@ -471,9 +481,34 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         const size_t nIdx = (size_t) (diffrakt::kNumLayers * diffrakt::kNumOscKinds);
         if (unitBusBuffers[nIdx].getNumSamples() >= numSamples)
         {
-            // Solo las muestras de este bloque (el bus reserva 8192)
             juce::AudioBuffer<float> noiseView (unitBusBuffers[nIdx].getArrayOfWritePointers(), 2, numSamples);
             noiseEngine.process (noiseView, noiseParams);
+        }
+    }
+
+    // Audicion lock-free al pinchar sobre una slice (funciona incluso con el DAW parado)
+    {
+        const uint32_t trigSeq = samplerSliceSlot.audition.triggerSeq.load (std::memory_order_acquire);
+        if (trigSeq != lastAuditionTriggerSeq)
+        {
+            lastAuditionTriggerSeq = trigSeq;
+            const int idx   = samplerSliceSlot.audition.sliceIndex.load (std::memory_order_relaxed);
+            const float vel = samplerSliceSlot.audition.velocity.load (std::memory_order_relaxed);
+            auditionVoice.startAuditionSlice (idx, vel, auditionParams);
+        }
+
+        const uint32_t stopSeq = samplerSliceSlot.audition.stopSeq.load (std::memory_order_acquire);
+        if (stopSeq != lastAuditionStopSeq)
+        {
+            lastAuditionStopSeq = stopSeq;
+            auditionVoice.stopAuditionSoftly();
+        }
+
+        const size_t sIdx = (size_t) (diffrakt::kNumLayers * diffrakt::kNumOscKinds + 1);
+        if (auditionVoice.isActive() && unitBusBuffers[sIdx].getNumSamples() >= numSamples)
+        {
+            juce::AudioBuffer<float> smpView (unitBusBuffers[sIdx].getArrayOfWritePointers(), 2, numSamples);
+            auditionVoice.renderChunk (auditionParams, smpView, 0, numSamples, false);
         }
     }
 
@@ -483,8 +518,11 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             ++activeAfter;
     if (activeAfter == 0)
     {
-        samplerPlayhead01.store (-1.0f, std::memory_order_relaxed);
-        samplerActiveSlice.store (-1, std::memory_order_relaxed);
+        const bool audActive = auditionVoice.isActive();
+        samplerPlayhead01.store (audActive ? samplerSliceSlot.auditionPlayhead01.load (std::memory_order_relaxed) : -1.0f,
+                                 std::memory_order_relaxed);
+        samplerActiveSlice.store (audActive ? samplerSliceSlot.auditionActiveSlice.load (std::memory_order_relaxed) : -1,
+                                  std::memory_order_relaxed);
     }
     for (auto& d : wtDisplays)
         d.activeVoices.store (activeAfter, std::memory_order_relaxed);
@@ -501,7 +539,6 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     buffer.clear (0, numSamples);
 
-    // Cantidad de cada envio: inicio y final del bloque (rampa sin clics)
     std::array<std::array<float, 10>, kNumRoutingUnits> amtFrom {}, amtTo {};
     std::array<std::uint16_t, kNumRoutingUnits> unitMasks {};
     std::array<bool, kNumRoutingUnits> unitHasSignal {};
@@ -516,7 +553,6 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         if (! isOn && mag < 1.0e-7f)
             continue;
 
-        // PAN antes del routing, asi los efectos reciben la senal ya posicionada
         {
             const float pan = unitPanRaws[u] != nullptr ? unitPanRaws[u]->load (std::memory_order_relaxed) : 0.0f;
             std::array<float, 4> target {};
@@ -557,7 +593,6 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                 m |= (std::uint16_t) (1u << fx);
         }
 
-        // Sin envios: senal completamente seca
         if (m == 0)
         {
             buffer.addFrom (0, 0, unitBusBuffers[u], 0, 0, numSamples);
@@ -579,11 +614,9 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         const size_t fxId = order[step];
         const std::uint16_t bit = (std::uint16_t) (1u << fxId);
 
-        // Los efectos procesan una "vista" de numSamples, nunca el buffer entero de 8192
         juce::AudioBuffer<float> send (fxSendBuffer.getArrayOfWritePointers(), 2, numSamples);
         send.clear();
 
-        // Nivel de retorno = el mayor mix que entra en este efecto
         float highest = 0.0f;
         int countInFx = 0;
         for (size_t u = 0; u < (size_t) kNumRoutingUnits; ++u)
@@ -618,7 +651,7 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             for (int ch = 0; ch < 2; ++ch)
             {
                 send.addFromWithRamp (ch, 0, bus.getReadPointer (ch), numSamples, in0, in1);
-                bus.applyGainRamp (ch, 0, numSamples, 1.0f - amtFrom[u][fxId], 1.0f - amtTo[u][fxId]);   // parte seca
+                bus.applyGainRamp (ch, 0, numSamples, 1.0f - amtFrom[u][fxId], 1.0f - amtTo[u][fxId]);
             }
         }
 
@@ -627,14 +660,12 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             effectChain.processSingleEffect (part, (EffectId) fxId, static_cast<double> (currentBpm));
         });
 
-        // Nadie envia aqui: se deja sonar la cola del efecto
         if (countInFx == 0)
         {
             buffer.addFrom (0, 0, send, 0, 0, numSamples, returnTo);
             buffer.addFrom (1, 0, send, 1, 0, numSamples, returnTo);
         }
 
-        // La salida del efecto se reparte segun lo que aporto cada unidad
         for (size_t u = 0; u < (size_t) kNumRoutingUnits; ++u)
         {
             if (! (unitHasSignal[u] && (unitMasks[u] & bit) != 0))
@@ -692,16 +723,15 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 }
 
 juce::AudioProcessorEditor* MiSinteProcessor::createEditor() { return new MiSinteEditor (*this); }
-void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData) {
+
+void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
     auto state = apvts.copyState();
-    // Mark the compact filter-choice layout so future sessions are not migrated twice.
     state.setProperty ("filterSchemaVersion", 2, nullptr);
 
-    // Ruta del sample cargado en el oscilador granular de cada capa (vacia = sin sample)
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
         state.setProperty ("granularPath" + juce::String (layer), granularPath[(size_t) layer], nullptr);
 
-    // Espectros A/B del oscilador espectral de cada capa
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
     {
         char hex[2 * spectral::kNumSlots * spectral::kSrcHarm + 1];
@@ -715,26 +745,30 @@ void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData) {
         }
     }
 
-    // Estado de FRAKMENTS (sample y nodos en la linea temporal por capa)
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
     {
         state.setProperty ("frakmentsPath" + juce::String (layer),  frakmentsStores[(size_t) layer].getSamplePath(), nullptr);
         state.setProperty ("frakmentsNodes" + juce::String (layer), frakmentsStores[(size_t) layer].serialiseNodes(), nullptr);
     }
 
-    // Estado de KLOUDS (sample, porciones y nodos en la linea temporal por capa)
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
     {
         state.setProperty ("kloudsPath" + juce::String (layer),  kloudsStores[(size_t) layer].getSamplePath(), nullptr);
         state.setProperty ("kloudsState" + juce::String (layer), kloudsStores[(size_t) layer].serialiseState(), nullptr);
     }
 
-    // Estado del Sampler y cortes personalizados del Slicer (compatibles con presets antiguos)
+    // Estado del Sampler, cortes personalizados, tune/pan por slice y modo Stretch (compatible con presets antiguos)
     state.setProperty ("samplerPath", samplerPath, nullptr);
+    state.setProperty ("smpPitchMode", samplerSliceSlot.pitchMode.load (std::memory_order_relaxed), nullptr);
     {
         SliceTable curSlices;
-        if (samplerSliceSlot.copyCurrent (curSlices) && curSlices.isCustom)
-            state.setProperty ("samplerSliceMarkers", slicer::serialiseMarkers (curSlices), nullptr);
+        if (samplerSliceSlot.copyCurrent (curSlices))
+        {
+            if (curSlices.isCustom)
+                state.setProperty ("samplerSliceMarkers", slicer::serialiseMarkers (curSlices), nullptr);
+            if (curSlices.hasCustomMeta())
+                state.setProperty ("smpSliceMeta", slicer::serialiseSliceMeta (curSlices), nullptr);
+        }
     }
 
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
@@ -750,7 +784,8 @@ void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData) {
     copyXmlToBinary (*xml, destData);
 }
 
-void MiSinteProcessor::setStateInformation (const void* data, int size) {
+void MiSinteProcessor::setStateInformation (const void* data, int size)
+{
     std::unique_ptr<juce::XmlElement> xml (getXmlFromBinary (data, size));
     if (xml != nullptr && xml->hasTagName (apvts.state.getType()))
     {
@@ -790,7 +825,6 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
         msegEngine->load();
         arpSystem.loadState (restored);
 
-        // Espectros del oscilador espectral
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
         {
             const auto hex = restored.getProperty ("spectra" + juce::String (layer)).toString();
@@ -816,7 +850,6 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
             }
         }
 
-        // Recarga los samples del oscilador granular
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
         {
             const auto path = restored.getProperty ("granularPath" + juce::String (layer)).toString();
@@ -828,7 +861,6 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
             }
         }
 
-        // Restaura el oscilador FRAKMENTS
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
         {
             frakmentsStores[(size_t) layer].resetToDefault();
@@ -844,7 +876,6 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
                 frakmentsStores[(size_t) layer].deserialiseNodes (frkNodes);
         }
 
-        // Restaura el oscilador KLOUDS
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
         {
             kloudsStores[(size_t) layer].resetToDefault();
@@ -860,10 +891,16 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
                 kloudsStores[(size_t) layer].deserialiseState (kldState);
         }
 
-        // Restaura el sample y cortes personalizados del Sampler (si existen)
+        // Restaura el sample, cortes, tune/pan por slice y modo Stretch (si existen)
         {
-            const auto smpPath = restored.getProperty ("samplerPath").toString();
+            const auto smpPath    = restored.getProperty ("samplerPath").toString();
             const auto smpMarkers = restored.getProperty ("samplerSliceMarkers").toString();
+            const auto smpMeta    = restored.getProperty ("smpSliceMeta").toString();
+            const int  smpPMode   = restored.hasProperty ("smpPitchMode")
+                                        ? juce::jlimit (0, 2, (int) restored.getProperty ("smpPitchMode"))
+                                        : 0;
+            samplerSliceSlot.pitchMode.store (smpPMode, std::memory_order_relaxed);
+
             if (smpPath.isNotEmpty())
             {
                 const juce::File smpFile (smpPath);
@@ -874,6 +911,8 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
             SliceTable customSlices;
             if (smpMarkers.isNotEmpty() && slicer::deserialiseMarkers (smpMarkers, customSlices))
             {
+                if (smpMeta.isNotEmpty())
+                    slicer::deserialiseSliceMeta (smpMeta, customSlices);
                 publishSamplerSlices (customSlices, false);
                 lastAutoSliceCount = customSlices.count;
                 suppressNextAutoReslice = false;
@@ -882,6 +921,15 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
             {
                 rebuildSamplerSlices (juce::jlimit (SliceTable::kMinSlices, SliceTable::kMaxSlices,
                                                     juce::roundToInt (scRaw->load (std::memory_order_relaxed))));
+                if (smpMeta.isNotEmpty())
+                {
+                    SliceTable cur;
+                    if (samplerSliceSlot.copyCurrent (cur))
+                    {
+                        slicer::deserialiseSliceMeta (smpMeta, cur);
+                        publishSamplerSlices (cur, false);
+                    }
+                }
             }
         }
 
@@ -898,6 +946,7 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
         if (cfS.isNotEmpty()) samplerCustomFilter.deserialiseBothSlots (cfS); else samplerCustomFilter.resetToDefault();
     }
 }
+
 void MiSinteProcessor::initPatch()
 {
     undoManager.beginNewTransaction ("Init Patch");
@@ -917,9 +966,14 @@ void MiSinteProcessor::initPatch()
     noiseCustomFilter.resetToDefault();
     samplerCustomFilter.resetToDefault();
     samplerActiveSlice.store (-1, std::memory_order_relaxed);
+    samplerSliceSlot.selectedSlice.store (0, std::memory_order_relaxed);
+    samplerSliceSlot.pitchMode.store (0, std::memory_order_relaxed);
+    samplerSliceSlot.auditionPlayhead01.store (-1.0f, std::memory_order_relaxed);
+    samplerSliceSlot.auditionActiveSlice.store (-1, std::memory_order_relaxed);
     rebuildSamplerSlices (16);
 
     const juce::ScopedLock sl (getCallbackLock());
+    auditionVoice.reset();
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
     {
         layerWavetables[(size_t) layer] = nullptr;
@@ -1017,6 +1071,7 @@ bool MiSinteProcessor::loadGranularFile (int layer, const juce::File& file, bool
     }
     return true;
 }
+
 bool MiSinteProcessor::loadFrakmentsFile (int layer, const juce::File& file, bool enableUnit)
 {
     if (layer < 0 || layer >= diffrakt::kNumLayers)
@@ -1198,6 +1253,10 @@ void MiSinteProcessor::publishSamplerSlices (const SliceTable& table, bool syncC
     samplerSliceSlot.publish (std::move (next));
     lastAutoSliceCount = table.count;
 
+    const int sel = samplerSliceSlot.selectedSlice.load (std::memory_order_relaxed);
+    if (sel >= table.count)
+        samplerSliceSlot.selectedSlice.store (table.count - 1, std::memory_order_relaxed);
+
     if (syncCountParam)
     {
         suppressNextAutoReslice = true;
@@ -1223,6 +1282,10 @@ void MiSinteProcessor::rebuildSamplerSlices (int count)
     samplerSliceSlot.publish (std::move (table));
     lastAutoSliceCount = clamped;
     suppressNextAutoReslice = false;
+
+    const int sel = samplerSliceSlot.selectedSlice.load (std::memory_order_relaxed);
+    if (sel >= clamped)
+        samplerSliceSlot.selectedSlice.store (clamped - 1, std::memory_order_relaxed);
 }
 
 void MiSinteProcessor::syncSamplerSlicesFromParam()
@@ -1257,6 +1320,9 @@ bool MiSinteProcessor::loadSamplerFile (const juce::File& file, bool enableUnit)
         const juce::ScopedLock sl (getCallbackLock());
         samplerData = loaded;
         samplerPath = file.getFullPathName();
+        auditionParams.data = loaded;
+        auditionVoice.setData (loaded);
+        auditionVoice.reset();
         for (int i = 0; i < synth.getNumVoices(); ++i)
         {
             if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
@@ -1269,6 +1335,9 @@ bool MiSinteProcessor::loadSamplerFile (const juce::File& file, bool enableUnit)
         curCount = juce::jlimit (SliceTable::kMinSlices, SliceTable::kMaxSlices,
                                  juce::roundToInt (scRaw->load (std::memory_order_relaxed)));
     rebuildSamplerSlices (curCount);
+    samplerSliceSlot.selectedSlice.store (0, std::memory_order_relaxed);
+    samplerSliceSlot.auditionPlayhead01.store (-1.0f, std::memory_order_relaxed);
+    samplerSliceSlot.auditionActiveSlice.store (-1, std::memory_order_relaxed);
     samplerActiveSlice.store (-1, std::memory_order_relaxed);
 
     if (enableUnit)
@@ -1324,7 +1393,6 @@ bool MiSinteProcessor::loadLfoWave (int index, const juce::File& file)
     std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (file));
     if (reader == nullptr || reader->lengthInSamples < 2) return false;
 
-    // Leemos hasta 1 segundo (max 48000 muestras) y mezclamos a mono si es estereo
     const int maxRead = juce::jmin ((int) reader->lengthInSamples, 48000);
     const int numCh   = juce::jlimit (1, 2, (int) reader->numChannels);
     juce::AudioBuffer<float> buffer (numCh, maxRead);
@@ -1344,7 +1412,6 @@ bool MiSinteProcessor::loadLfoWave (int index, const juce::File& file)
             mono[(size_t) i] = ch0[i];
     }
 
-    // 1. Saltar silencio inicial y pequeño transitorio si el audio es largo
     int firstActive = 0;
     while (firstActive < maxRead && std::abs (mono[(size_t) firstActive]) < 0.002f)
         ++firstActive;
@@ -1359,8 +1426,6 @@ bool MiSinteProcessor::loadLfoWave (int index, const juce::File& file)
     int cycleStart  = 0;
     int cycleLength = maxRead;
 
-    // 2. Detectar si el archivo contiene multiples ciclos mediante autocorrelacion normalizada
-    //    (evita cortar ondas complejas de 1 ciclo que cruzan por cero varias veces)
     if (avail >= 64)
     {
         constexpr int minLag = 16;
@@ -1409,7 +1474,6 @@ bool MiSinteProcessor::loadLfoWave (int index, const juce::File& file)
                     const float r = (denom > 1.0e-8) ? (float) (dot / denom) : 0.0f;
                     corr[(size_t) lag] = r;
 
-                    // Esperar a salir del lobulo principal (lag = 0) antes de buscar el primer ciclo real
                     if (! seenDip && r < 0.25f)
                     {
                         seenDip = true;
@@ -1451,7 +1515,6 @@ bool MiSinteProcessor::loadLfoWave (int index, const juce::File& file)
                                     ++lag;
                                 }
 
-                                // Verificar sobre 1 periodo completo para no dividir ondas complejas de 1 ciclo
                                 const int verifyLen = juce::jmin (lobeBestLag, cLen - lobeBestLag);
                                 if (verifyLen >= 16)
                                 {
@@ -1482,7 +1545,6 @@ bool MiSinteProcessor::loadLfoWave (int index, const juce::File& file)
 
                         if (bestLag >= minLag && bestLag * 2 <= avail)
                         {
-                            // Alinear el inicio al primer cruce por cero ascendente del ciclo detectado
                             int snap = 0;
                             const int snapLim = juce::jmin (bestLag, cLen);
                             for (int i = 1; i < snapLim; ++i)
@@ -1505,7 +1567,6 @@ bool MiSinteProcessor::loadLfoWave (int index, const juce::File& file)
         }
     }
 
-    // 3. Normalizar el unico ciclo aislado y remuestrear a exactamente kLfoTableSize (2048)
     float peak = 0.0f;
     for (int i = 0; i < cycleLength; ++i)
         peak = juce::jmax (peak, std::abs (mono[(size_t) (cycleStart + i)]));
