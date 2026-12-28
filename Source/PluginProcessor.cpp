@@ -174,42 +174,53 @@ MiSinteProcessor::MiSinteProcessor()
             unitFxAmtRaws[nIdx][(size_t) fx] = apvts.getRawParameterValue ("noise_fxmix" + juce::String (fx));
     }
 
-    vp.sampler.on             = apvts.getRawParameterValue ("smp_on");
-    vp.sampler.vol            = apvts.getRawParameterValue ("smp_vol");
-    vp.sampler.oct            = apvts.getRawParameterValue ("smp_oct");
-    vp.sampler.semi           = apvts.getRawParameterValue ("smp_semi");
-    vp.sampler.fine           = apvts.getRawParameterValue ("smp_fine");
-    vp.sampler.start          = apvts.getRawParameterValue ("smp_start");
-    vp.sampler.loopStart      = apvts.getRawParameterValue ("smp_lstart");
-    vp.sampler.loopEnd        = apvts.getRawParameterValue ("smp_lend");
-    vp.sampler.dirMode        = apvts.getRawParameterValue ("smp_dir");
-    vp.sampler.loopOn         = apvts.getRawParameterValue ("smp_loop");
-    vp.sampler.oneShot        = apvts.getRawParameterValue ("smp_oneshot");
-    vp.sampler.warpOn         = apvts.getRawParameterValue ("smp_warp");
-    vp.sampler.warpMode       = apvts.getRawParameterValue ("smp_wmode");
-    vp.sampler.formants       = apvts.getRawParameterValue ("smp_formants");
-    vp.sampler.bpmSync        = apvts.getRawParameterValue ("smp_sync");
-    vp.sampler.hostBpm        = &hostBpm;
-    vp.sampler.ftype          = apvts.getRawParameterValue ("smp_ftype");
-    vp.sampler.cutoff         = apvts.getRawParameterValue ("smp_cutoff");
-    vp.sampler.resonance      = apvts.getRawParameterValue ("smp_resonance");
-    vp.sampler.envamt         = apvts.getRawParameterValue ("smp_envamt");
-    vp.sampler.keytrack       = apvts.getRawParameterValue ("smp_keytrack");
-    vp.sampler.drive          = apvts.getRawParameterValue ("smp_drive");
-    vp.sampler.morph          = apvts.getRawParameterValue ("smp_cf_morph");
-    vp.sampler.customStore    = &samplerCustomFilter;
-    vp.sampler.attack         = apvts.getRawParameterValue ("smp_attack");
-    vp.sampler.decay          = apvts.getRawParameterValue ("smp_decay");
-    vp.sampler.sustain        = apvts.getRawParameterValue ("smp_sustain");
-    vp.sampler.release        = apvts.getRawParameterValue ("smp_release");
-    vp.sampler.fattack        = apvts.getRawParameterValue ("smp_fattack");
-    vp.sampler.fdecay         = apvts.getRawParameterValue ("smp_fdecay");
-    vp.sampler.fsustain       = apvts.getRawParameterValue ("smp_fsustain");
-    vp.sampler.frelease       = apvts.getRawParameterValue ("smp_frelease");
-    vp.sampler.data           = samplerData;
-    vp.sampler.dispPlayhead01 = &samplerPlayhead01;
-    vp.sampler.dispFilter     = &samplerFilterDisplay;
-    vp.samplerArpRoute        = arpSystem.getSamplerRoutePtr();
+    vp.sampler.on              = apvts.getRawParameterValue ("smp_on");
+    vp.sampler.vol             = apvts.getRawParameterValue ("smp_vol");
+    vp.sampler.oct             = apvts.getRawParameterValue ("smp_oct");
+    vp.sampler.semi            = apvts.getRawParameterValue ("smp_semi");
+    vp.sampler.fine            = apvts.getRawParameterValue ("smp_fine");
+    vp.sampler.start           = apvts.getRawParameterValue ("smp_start");
+    vp.sampler.loopStart       = apvts.getRawParameterValue ("smp_lstart");
+    vp.sampler.loopEnd         = apvts.getRawParameterValue ("smp_lend");
+    vp.sampler.dirMode         = apvts.getRawParameterValue ("smp_dir");
+    vp.sampler.loopOn          = apvts.getRawParameterValue ("smp_loop");
+    vp.sampler.oneShot         = apvts.getRawParameterValue ("smp_oneshot");
+    vp.sampler.warpOn          = apvts.getRawParameterValue ("smp_warp");
+    vp.sampler.warpMode        = apvts.getRawParameterValue ("smp_wmode");
+    vp.sampler.formants        = apvts.getRawParameterValue ("smp_formants");
+    vp.sampler.bpmSync         = apvts.getRawParameterValue ("smp_sync");
+    vp.sampler.hostBpm         = &hostBpm;
+    vp.sampler.slicerOn        = apvts.getRawParameterValue ("smp_slicer");
+    vp.sampler.slicerMode      = apvts.getRawParameterValue ("smp_sl_mode");
+    vp.sampler.slicerCount     = apvts.getRawParameterValue ("smp_sl_count");
+    vp.sampler.slicerDecay     = apvts.getRawParameterValue ("smp_sl_decay");
+    vp.sampler.slicerBase      = apvts.getRawParameterValue ("smp_sl_base");
+    vp.sampler.slicerChoke     = apvts.getRawParameterValue ("smp_sl_choke");
+    vp.sampler.sliceSlot       = &samplerSliceSlot;
+    vp.sampler.slicerVoiceGen  = &slicerVoiceGen;
+    vp.sampler.dispActiveSlice = &samplerActiveSlice;
+    vp.sampler.ftype           = apvts.getRawParameterValue ("smp_ftype");
+    vp.sampler.cutoff          = apvts.getRawParameterValue ("smp_cutoff");
+    vp.sampler.resonance       = apvts.getRawParameterValue ("smp_resonance");
+    vp.sampler.envamt          = apvts.getRawParameterValue ("smp_envamt");
+    vp.sampler.keytrack        = apvts.getRawParameterValue ("smp_keytrack");
+    vp.sampler.drive           = apvts.getRawParameterValue ("smp_drive");
+    vp.sampler.morph           = apvts.getRawParameterValue ("smp_cf_morph");
+    vp.sampler.customStore     = &samplerCustomFilter;
+    vp.sampler.attack          = apvts.getRawParameterValue ("smp_attack");
+    vp.sampler.decay           = apvts.getRawParameterValue ("smp_decay");
+    vp.sampler.sustain         = apvts.getRawParameterValue ("smp_sustain");
+    vp.sampler.release         = apvts.getRawParameterValue ("smp_release");
+    vp.sampler.fattack         = apvts.getRawParameterValue ("smp_fattack");
+    vp.sampler.fdecay          = apvts.getRawParameterValue ("smp_fdecay");
+    vp.sampler.fsustain        = apvts.getRawParameterValue ("smp_fsustain");
+    vp.sampler.frelease        = apvts.getRawParameterValue ("smp_frelease");
+    vp.sampler.data            = samplerData;
+    vp.sampler.dispPlayhead01  = &samplerPlayhead01;
+    vp.sampler.dispFilter      = &samplerFilterDisplay;
+    vp.samplerArpRoute         = arpSystem.getSamplerRoutePtr();
+
+    rebuildSamplerSlices (16);
 
     {
         const size_t sIdx = (size_t) (diffrakt::kNumLayers * diffrakt::kNumOscKinds + 1);
@@ -470,6 +481,11 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     for (int v = 0; v < synth.getNumVoices(); ++v)
         if (synth.getVoice (v)->isVoiceActive())
             ++activeAfter;
+    if (activeAfter == 0)
+    {
+        samplerPlayhead01.store (-1.0f, std::memory_order_relaxed);
+        samplerActiveSlice.store (-1, std::memory_order_relaxed);
+    }
     for (auto& d : wtDisplays)
         d.activeVoices.store (activeAfter, std::memory_order_relaxed);
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
@@ -713,6 +729,14 @@ void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData) {
         state.setProperty ("kloudsState" + juce::String (layer), kloudsStores[(size_t) layer].serialiseState(), nullptr);
     }
 
+    // Estado del Sampler y cortes personalizados del Slicer (compatibles con presets antiguos)
+    state.setProperty ("samplerPath", samplerPath, nullptr);
+    {
+        SliceTable curSlices;
+        if (samplerSliceSlot.copyCurrent (curSlices) && curSlices.isCustom)
+            state.setProperty ("samplerSliceMarkers", slicer::serialiseMarkers (curSlices), nullptr);
+    }
+
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
         for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
             state.setProperty ("cfUnit_" + juce::String (layer) + "_" + juce::String (osc),
@@ -836,6 +860,31 @@ void MiSinteProcessor::setStateInformation (const void* data, int size) {
                 kloudsStores[(size_t) layer].deserialiseState (kldState);
         }
 
+        // Restaura el sample y cortes personalizados del Sampler (si existen)
+        {
+            const auto smpPath = restored.getProperty ("samplerPath").toString();
+            const auto smpMarkers = restored.getProperty ("samplerSliceMarkers").toString();
+            if (smpPath.isNotEmpty())
+            {
+                const juce::File smpFile (smpPath);
+                if (smpFile.existsAsFile())
+                    loadSamplerFile (smpFile, false);
+            }
+
+            SliceTable customSlices;
+            if (smpMarkers.isNotEmpty() && slicer::deserialiseMarkers (smpMarkers, customSlices))
+            {
+                publishSamplerSlices (customSlices, false);
+                lastAutoSliceCount = customSlices.count;
+                suppressNextAutoReslice = false;
+            }
+            else if (auto* scRaw = apvts.getRawParameterValue ("smp_sl_count"))
+            {
+                rebuildSamplerSlices (juce::jlimit (SliceTable::kMinSlices, SliceTable::kMaxSlices,
+                                                    juce::roundToInt (scRaw->load (std::memory_order_relaxed))));
+            }
+        }
+
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
             for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
             {
@@ -867,6 +916,8 @@ void MiSinteProcessor::initPatch()
     }
     noiseCustomFilter.resetToDefault();
     samplerCustomFilter.resetToDefault();
+    samplerActiveSlice.store (-1, std::memory_order_relaxed);
+    rebuildSamplerSlices (16);
 
     const juce::ScopedLock sl (getCallbackLock());
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
@@ -1138,7 +1189,60 @@ void MiSinteProcessor::clearSpectralAudio (int layer)
             voice->setSpectralData (layer, nullptr);
 }
 
-bool MiSinteProcessor::loadSamplerFile (const juce::File& file)
+void MiSinteProcessor::publishSamplerSlices (const SliceTable& table, bool syncCountParam)
+{
+    if (table.count < SliceTable::kMinSlices || table.count > SliceTable::kMaxSlices)
+        return;
+
+    auto next = std::make_unique<SliceTable> (table);
+    samplerSliceSlot.publish (std::move (next));
+    lastAutoSliceCount = table.count;
+
+    if (syncCountParam)
+    {
+        suppressNextAutoReslice = true;
+        if (auto* p = apvts.getParameter ("smp_sl_count"))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->convertTo0to1 (static_cast<float> (table.count)));
+            p->endChangeGesture();
+        }
+    }
+}
+
+void MiSinteProcessor::rebuildSamplerSlices (int count)
+{
+    const int clamped = juce::jlimit (SliceTable::kMinSlices, SliceTable::kMaxSlices, count);
+    std::shared_ptr<const SamplerData> curData;
+    {
+        const juce::ScopedLock sl (getCallbackLock());
+        curData = samplerData;
+    }
+
+    auto table = slicer::buildSlices (curData.get(), clamped);
+    samplerSliceSlot.publish (std::move (table));
+    lastAutoSliceCount = clamped;
+    suppressNextAutoReslice = false;
+}
+
+void MiSinteProcessor::syncSamplerSlicesFromParam()
+{
+    auto* raw = apvts.getRawParameterValue ("smp_sl_count");
+    if (raw == nullptr)
+        return;
+
+    const int curCount = juce::jlimit (SliceTable::kMinSlices, SliceTable::kMaxSlices,
+                                       juce::roundToInt (raw->load (std::memory_order_relaxed)));
+    if (suppressNextAutoReslice && curCount == lastAutoSliceCount)
+    {
+        suppressNextAutoReslice = false;
+        return;
+    }
+    if (curCount != lastAutoSliceCount)
+        rebuildSamplerSlices (curCount);
+}
+
+bool MiSinteProcessor::loadSamplerFile (const juce::File& file, bool enableUnit)
 {
     SamplerLoader loader;
     auto loaded = loader.loadFromFile (file);
@@ -1152,6 +1256,7 @@ bool MiSinteProcessor::loadSamplerFile (const juce::File& file)
     {
         const juce::ScopedLock sl (getCallbackLock());
         samplerData = loaded;
+        samplerPath = file.getFullPathName();
         for (int i = 0; i < synth.getNumVoices(); ++i)
         {
             if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
@@ -1159,11 +1264,21 @@ bool MiSinteProcessor::loadSamplerFile (const juce::File& file)
         }
     }
 
-    if (auto* p = apvts.getParameter ("smp_on"))
+    int curCount = 16;
+    if (auto* scRaw = apvts.getRawParameterValue ("smp_sl_count"))
+        curCount = juce::jlimit (SliceTable::kMinSlices, SliceTable::kMaxSlices,
+                                 juce::roundToInt (scRaw->load (std::memory_order_relaxed)));
+    rebuildSamplerSlices (curCount);
+    samplerActiveSlice.store (-1, std::memory_order_relaxed);
+
+    if (enableUnit)
     {
-        p->beginChangeGesture();
-        p->setValueNotifyingHost (1.0f);
-        p->endChangeGesture();
+        if (auto* p = apvts.getParameter ("smp_on"))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (1.0f);
+            p->endChangeGesture();
+        }
     }
     return true;
 }
