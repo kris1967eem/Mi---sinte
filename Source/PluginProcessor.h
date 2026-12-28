@@ -136,8 +136,14 @@ public:
         const juce::ScopedLock sl (getCallbackLock());
         return samplerData;
     }
-    bool loadSamplerFile (const juce::File& file);
+    bool loadSamplerFile (const juce::File& file, bool enableUnit = true);
     const std::atomic<float>* getSamplerPlayheadPtr() const { return &samplerPlayhead01; }
+    const std::atomic<int>* getSamplerActiveSlicePtr() const { return &samplerActiveSlice; }
+    const SliceSlot& getSamplerSliceSlot() const noexcept { return samplerSliceSlot; }
+    void publishSamplerSlices (const SliceTable& table, bool syncCountParam = false);
+    void rebuildSamplerSlices (int count);
+    void syncSamplerSlicesFromParam();
+    void reclaimSamplerSlices() { samplerSliceSlot.reclaim(); }
     FilterDisplayState& getNoiseFilterDisplay()   { return noiseFilterDisplay; }
     FilterDisplayState& getSamplerFilterDisplay() { return samplerFilterDisplay; }
     custom_filter::CustomFilterStore& getUnitCustomFilter (int layer, int osc)
@@ -177,7 +183,13 @@ private:
 
     std::array<std::shared_ptr<const wavetable::WavetableData>, diffrakt::kNumLayers> layerWavetables;
     std::shared_ptr<const SamplerData> samplerData;
+    juce::String samplerPath;
     std::atomic<float> samplerPlayhead01 { -1.0f };
+    SliceSlot samplerSliceSlot;
+    std::atomic<uint32_t> slicerVoiceGen { 0u };
+    std::atomic<int> samplerActiveSlice { -1 };
+    int lastAutoSliceCount = 16;
+    bool suppressNextAutoReslice = false;
 
     std::array<std::shared_ptr<const SamplerData>, diffrakt::kNumLayers> granularData;
     std::array<juce::String, diffrakt::kNumLayers> granularPath;
