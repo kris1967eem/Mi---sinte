@@ -5,12 +5,17 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <memory>
 #include <vector>
 #include "ArpTypes.h"
 
 namespace arp_core
 {
+    inline constexpr double kMinClipNoteLenPpq = 0.0625; // 1/64
+    inline constexpr double kClipSnapPpq       = 0.25;   // 1/16
+    inline constexpr double kMaxClipLoopPpq    = 64.0;   // 16 compases en 4/4
+
     struct MidiClipNote
     {
         double       startPpq = 0.0;
@@ -25,6 +30,89 @@ namespace arp_core
         int          noteCount     = 0;
         double       loopLengthPpq = 4.0;
         juce::String name;
+
+        void sortNotes()
+        {
+            std::sort (notes.begin(),
+                       notes.begin() + noteCount,
+                       [] (const MidiClipNote& a, const MidiClipNote& b)
+                       {
+                           return (a.startPpq < b.startPpq)
+                               || (a.startPpq == b.startPpq && a.note < b.note);
+                       });
+        }
+
+        std::shared_ptr<MidiClipData> clone() const
+        {
+            return std::make_shared<MidiClipData> (*this);
+        }
+
+        static std::shared_ptr<MidiClipData> createEmpty (double lenPpq = 4.0,
+                                                          const juce::String& clipName = "Custom Clip")
+        {
+            auto clip = std::make_shared<MidiClipData>();
+            clip->noteCount     = 0;
+            clip->loopLengthPpq = std::clamp (lenPpq, 0.25, kMaxClipLoopPpq);
+            clip->name          = clipName;
+            return clip;
+        }
+
+        int addNote (double startPpq, double endPpq, int midiNote, float velocity = 0.85f)
+        {
+            if (noteCount >= kMaxClipNotes)
+                return -1;
+
+            const double s   = std::max (0.0, startPpq);
+            const double e   = std::max (s + kMinClipNoteLenPpq, endPpq);
+            const auto   nn  = static_cast<std::uint8_t> (std::clamp (midiNote, 0, 127));
+            const float  vel = std::clamp (velocity, 0.05f, 1.0f);
+
+            const int rawIdx = noteCount++;
+            notes[static_cast<size_t> (rawIdx)] = { s, e, nn, vel };
+            sortNotes();
+
+            for (int i = 0; i < noteCount; ++i)
+            {
+                const auto& n = notes[static_cast<size_t> (i)];
+                if (n.note == nn
+                    && std::abs (n.startPpq - s) < 1.0e-9
+                    && std::abs (n.endPpq - e) < 1.0e-9)
+                    return i;
+            }
+            return std::clamp (rawIdx, 0, noteCount - 1);
+        }
+
+        bool removeNote (int index)
+        {
+            if (index < 0 || index >= noteCount)
+                return false;
+
+            for (int i = index; i + 1 < noteCount; ++i)
+                notes[static_cast<size_t> (i)] = notes[static_cast<size_t> (i + 1)];
+            --noteCount;
+            return true;
+        }
+
+        void getPitchBounds (int& outMin, int& outMax) const noexcept
+        {
+            if (noteCount <= 0)
+            {
+                outMin = 52;
+                outMax = 68;
+                return;
+            }
+
+            int mn = 127;
+            int mx = 0;
+            for (int i = 0; i < noteCount; ++i)
+            {
+                const int nn = static_cast<int> (notes[static_cast<size_t> (i)].note);
+                mn = std::min (mn, nn);
+                mx = std::max (mx, nn);
+            }
+            outMin = mn;
+            outMax = mx;
+        }
 
         static std::shared_ptr<const MidiClipData> loadFromFile (const juce::File& file)
         {
@@ -95,15 +183,8 @@ namespace arp_core
             if (clip->noteCount == 0)
                 return nullptr;
 
-            std::sort (clip->notes.begin(),
-                       clip->notes.begin() + clip->noteCount,
-                       [] (const MidiClipNote& a, const MidiClipNote& b)
-                       {
-                           return (a.startPpq < b.startPpq)
-                               || (a.startPpq == b.startPpq && a.note < b.note);
-                       });
-
-            clip->loopLengthPpq = std::max (1.0, std::ceil (maxEnd));
+            clip->sortNotes();
+            clip->loopLengthPpq = std::clamp (std::max (1.0, std::ceil (maxEnd)), 0.25, kMaxClipLoopPpq);
             return clip;
         }
 
@@ -134,19 +215,23 @@ namespace arp_core
 
             auto clip = std::make_shared<MidiClipData>();
             clip->name = xml->getStringAttribute ("name");
-            clip->loopLengthPpq = std::max (0.25, xml->getDoubleAttribute ("len", 4.0));
+            clip->loopLengthPpq = std::clamp (xml->getDoubleAttribute ("len", 4.0), 0.25, kMaxClipLoopPpq);
             for (auto* e : xml->getChildIterator())
             {
                 if (! e->hasTagName ("N") || clip->noteCount >= kMaxClipNotes)
                     continue;
+                const double s = std::max (0.0, e->getDoubleAttribute ("s", 0.0));
                 clip->notes[static_cast<size_t> (clip->noteCount++)] = {
-                    e->getDoubleAttribute ("s", 0.0),
-                    std::max (e->getDoubleAttribute ("s", 0.0) + 0.015625, e->getDoubleAttribute ("e", 0.25)),
+                    s,
+                    std::max (s + 0.015625, e->getDoubleAttribute ("e", 0.25)),
                     static_cast<std::uint8_t> (std::clamp (e->getIntAttribute ("n", 60), 0, 127)),
                     std::clamp (static_cast<float> (e->getDoubleAttribute ("v", 0.85)), 0.0f, 1.0f)
                 };
             }
-            return (clip->noteCount > 0) ? clip : nullptr;
+            if (clip->noteCount <= 0)
+                return nullptr;
+            clip->sortNotes();
+            return clip;
         }
     };
 
