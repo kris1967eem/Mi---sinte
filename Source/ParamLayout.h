@@ -170,7 +170,7 @@ namespace diffrakt_layout
         // 4. SAMPLER
         layout.add (std::make_unique<AudioParameterBool>   (ParameterID { "smp_on", 1 },        "Sampler On", false));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_vol", 1 },       "Sampler Vol", NormalisableRange<float> (0.0f, 1.0f), 0.8f));
-        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "smp_pan", 1 }, "Sampler Pan", NormalisableRange<float> (-1.0f, 1.0f), 0.0f));
+        layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_pan", 1 },       "Sampler Pan", NormalisableRange<float> (-1.0f, 1.0f), 0.0f));
         layout.add (std::make_unique<AudioParameterInt>    (ParameterID { "smp_oct", 1 },       "Sampler Oct", -4, 4, 0));
         layout.add (std::make_unique<AudioParameterInt>    (ParameterID { "smp_semi", 1 },      "Sampler Semi", -12, 12, 0));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_fine", 1 },      "Sampler Fine", NormalisableRange<float> (-100.0f, 100.0f, 1.0f), 0.0f));
@@ -206,6 +206,12 @@ namespace diffrakt_layout
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_fdecay", 1 },    "Sampler F Decay", timeRange (10.0f), 0.3f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_fsustain", 1 },  "Sampler F Sustain", NormalisableRange<float> (0.0f, 1.0f), 1.0f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_frelease", 1 },  "Sampler F Release", timeRange (15.0f), 0.3f));
+        layout.add (std::make_unique<AudioParameterBool>   (ParameterID { "smp_slicer", 1 },    "Sampler Slicer", false));
+        layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "smp_sl_mode", 1 },   "Slicer Mode", StringArray { "Sync", "Keys" }, 0));
+        layout.add (std::make_unique<AudioParameterInt>    (ParameterID { "smp_sl_count", 1 },  "Slicer Slices", 2, 64, 16));
+        layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_sl_decay", 1 },  "Slicer Decay", NormalisableRange<float> (0.0f, 1.0f), 1.0f));
+        layout.add (std::make_unique<AudioParameterInt>    (ParameterID { "smp_sl_base", 1 },   "Slicer Base Note", 0, 108, 60));
+        layout.add (std::make_unique<AudioParameterBool>   (ParameterID { "smp_sl_choke", 1 },  "Slicer Choke", true));
 
 
         // 5. LFOs
