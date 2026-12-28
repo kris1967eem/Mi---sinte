@@ -14,6 +14,9 @@ namespace arp_core
     class ArpEngine
     {
     public:
+        // Referencia Ableton Live: C3 = MIDI 60 -> 0 semitonos de transposicion
+        static constexpr int kRefNote = 60;
+
         explicit ArpEngine (int idx = 0) : arpIndex (idx)
         {
             uiArpBank.initDefaults();
@@ -105,6 +108,11 @@ namespace arp_core
             return true;
         }
 
+        void publishMidiClip (std::shared_ptr<const MidiClipData> clip)
+        {
+            clipSlot.publish (std::move (clip));
+        }
+
         void clearMidiClip()
         {
             clipSlot.clear();
@@ -185,6 +193,7 @@ namespace arp_core
                 seqKeyTriggered    = false;
                 clipCursorPpq      = 0.0;
                 prevPlaybackTr     = 0;
+                prevClipPtr        = nullptr;
                 needsGridReset     = true;
                 prevIsSeqMode      = isSeqMode;
                 prevIsPlaybackMode = isPlaybackActive;
@@ -250,6 +259,7 @@ namespace arp_core
                 needsGridReset  = true;
                 prevWasPlaying  = false;
                 prevPlaybackTr  = 0;
+                prevClipPtr     = nullptr;
                 activeAtomic.store (false, std::memory_order_relaxed);
                 currentStepAtomic.store (-1, std::memory_order_relaxed);
                 stepPhaseAtomic.store (0.0f, std::memory_order_relaxed);
@@ -310,11 +320,11 @@ namespace arp_core
                 return outCount;
             }
 
-            // Transposicion en tiempo real para SEQ y Playback (.mid) (referencia C3 = MIDI 48)
+            // Transposicion en tiempo real para SEQ y Playback (.mid) (referencia C3 = MIDI 60 en Ableton Live)
             std::array<int, kMaxHeldNotes> seqTransposes {};
             int seqTransposeCount = 0;
             const int lastKeyTranspose = (latchedCount > 0)
-                                         ? (static_cast<int> (latchedOrder[static_cast<size_t> (latchedCount - 1)]) - 48)
+                                         ? (static_cast<int> (latchedOrder[static_cast<size_t> (latchedCount - 1)]) - kRefNote)
                                          : 0;
 
             if (isSeqMode)
@@ -322,7 +332,7 @@ namespace arp_core
                 if (isSeqPoly && sortedCount > 0)
                 {
                     for (int i = 0; i < sortedCount && seqTransposeCount < kMaxHeldNotes; ++i)
-                        seqTransposes[static_cast<size_t> (seqTransposeCount++)] = static_cast<int> (sortedNotes[static_cast<size_t> (i)]) - 48;
+                        seqTransposes[static_cast<size_t> (seqTransposeCount++)] = static_cast<int> (sortedNotes[static_cast<size_t> (i)]) - kRefNote;
                 }
                 else
                 {
@@ -355,6 +365,7 @@ namespace arp_core
                 freeCursor       = 0.0;
                 clipCursorPpq    = 0.0;
                 prevPlaybackTr   = 0;
+                prevClipPtr      = nullptr;
                 activeAtomic.store (false, std::memory_order_relaxed);
                 currentStepAtomic.store (-1, std::memory_order_relaxed);
                 stepPhaseAtomic.store (0.0f, std::memory_order_relaxed);
@@ -473,24 +484,43 @@ namespace arp_core
             if (isPlaybackActive)
             {
                 const MidiClipData* clip = clipSlot.getAudioPtr();
-                if (clip != nullptr && clip->noteCount > 0)
+                if (clip == nullptr || clip->noteCount == 0)
                 {
-                    // Si la tecla de transposicion cambia en mitad del clip, libera las notas viejas
-                    // para evitar que ninguna nota del tono anterior quede colgada.
-                    if (lastKeyTranspose != prevPlaybackTr)
-                    {
-                        if (activeCount > 0)
-                            releaseActiveNotes (0, outEvents, outCount);
-                        prevPlaybackTr = lastKeyTranspose;
-                    }
-
-                    processPlaybackClip (clip, blockStart, blockEnd, blockSpan, numSamples,
-                                         useHostPpq, lastKeyTranspose, outEvents, outCount);
-                    lastBlockEnd = blockEnd;
-                    activeAtomic.store (true, std::memory_order_relaxed);
+                    if (activeCount > 0)
+                        releaseActiveNotes (0, outEvents, outCount);
+                    prevClipPtr   = nullptr;
+                    clipCursorPpq = 0.0;
+                    lastBlockEnd  = blockEnd;
+                    activeAtomic.store (false, std::memory_order_relaxed);
+                    currentStepAtomic.store (-1, std::memory_order_relaxed);
+                    stepPhaseAtomic.store (0.0f, std::memory_order_relaxed);
                     smoothModOutputs (numSamples);
                     return outCount;
                 }
+
+                // Si el clip fue editado/reemplazado, libera notas activas para evitar notas colgadas
+                if (clip != prevClipPtr)
+                {
+                    if (activeCount > 0)
+                        releaseActiveNotes (0, outEvents, outCount);
+                    prevClipPtr = clip;
+                }
+
+                // Si la tecla de transposicion cambia en mitad del clip, libera las notas viejas
+                // para evitar que ninguna nota del tono anterior quede colgada.
+                if (lastKeyTranspose != prevPlaybackTr)
+                {
+                    if (activeCount > 0)
+                        releaseActiveNotes (0, outEvents, outCount);
+                    prevPlaybackTr = lastKeyTranspose;
+                }
+
+                processPlaybackClip (clip, blockStart, blockEnd, blockSpan, numSamples,
+                                     useHostPpq, lastKeyTranspose, outEvents, outCount);
+                lastBlockEnd = blockEnd;
+                activeAtomic.store (true, std::memory_order_relaxed);
+                smoothModOutputs (numSamples);
+                return outCount;
             }
 
             // 4. Primero disparar NoteOff pendientes dentro de este bloque (respetando sampleOffset)
@@ -701,6 +731,7 @@ private:
             prevIsSeqMode      = false;
             prevIsPlaybackMode = false;
             prevPlaybackTr     = 0;
+            prevClipPtr        = nullptr;
             seqKeyTriggered    = false;
             needsGridReset     = true;
             pairBasePos        = 0.0;
@@ -1272,6 +1303,7 @@ private:
         bool   prevIsSeqMode      = false;
         bool   prevIsPlaybackMode = false;
         int    prevPlaybackTr     = 0;
+        const MidiClipData* prevClipPtr = nullptr;
         bool   seqKeyTriggered    = false;
         bool   needsGridReset     = true;
 
