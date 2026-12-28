@@ -140,8 +140,19 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     : AudioProcessorEditor (&p), proc (p),
       samplerDisplay (p.apvts,
                       p.getSamplerPlayheadPtr(),
+                      p.getSamplerActiveSlicePtr(),
+                      &p.getSamplerSliceSlot(),
                       [this] { return proc.getSamplerData(); },
-                      [this] (const juce::File& f) { loadSamplerFile (f); }),
+                      [this] (const juce::File& f) { loadSamplerFile (f); },
+                      [this] (const SliceTable& t, bool syncCount) { proc.publishSamplerSlices (t, syncCount); },
+                      [this]
+                      {
+                          int cnt = 16;
+                          if (auto* r = proc.apvts.getRawParameterValue ("smp_sl_count"))
+                              cnt = juce::jlimit (SliceTable::kMinSlices, SliceTable::kMaxSlices,
+                                                  juce::roundToInt (r->load (std::memory_order_relaxed)));
+                          proc.rebuildSamplerSlices (cnt);
+                      }),
       granDisplay (p.apvts,
                    [this] (int l) { return proc.getGranularData (l); },
                    [this] (int l) -> const granular::GranularDisplayState& { return proc.getGranularDisplay (l); },
@@ -185,6 +196,9 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     smpOnRaw       = proc.apvts.getRawParameterValue ("smp_on");
     smpWarpRaw     = proc.apvts.getRawParameterValue ("smp_warp");
     smpWarpModeRaw = proc.apvts.getRawParameterValue ("smp_wmode");
+    smpSlicerRaw   = proc.apvts.getRawParameterValue ("smp_slicer");
+    smpSlModeRaw   = proc.apvts.getRawParameterValue ("smp_sl_mode");
+    smpSlChokeRaw  = proc.apvts.getRawParameterValue ("smp_sl_choke");
 
     // --- Cabecera DIFFRAKT ---
     for (auto* b : { &layerABtn, &layerBBtn, &saveBtn, &initBtn, &undoBtn, &redoBtn,
@@ -357,6 +371,91 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     smpWarpInfoLabel.setBorderSize (juce::BorderSize<int> (0));
     smpWarpInfoLabel.setInterceptsMouseClicks (false, false);
     addToPage (0, smpWarpInfoLabel);
+
+    smpSlicerBtn.setClickingTogglesState (true);
+    addToPage (0, smpSlicerBtn);
+    smpSlicerAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "smp_slicer", smpSlicerBtn);
+
+    smpSlChokeBtn.setClickingTogglesState (true);
+    addToPage (0, smpSlChokeBtn);
+    smpSlChokeAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "smp_sl_choke", smpSlChokeBtn);
+
+    fillCombo (proc.apvts, smpSlModeBox, "smp_sl_mode");
+    addToPage (0, smpSlModeBox);
+    smpSlModeAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, "smp_sl_mode", smpSlModeBox);
+
+    smpSlResetBtn.setTooltip ("Auto-detect slices from transients");
+    smpSlResetBtn.onClick = [this]
+    {
+        int cnt = 16;
+        if (auto* r = proc.apvts.getRawParameterValue ("smp_sl_count"))
+            cnt = juce::jlimit (SliceTable::kMinSlices, SliceTable::kMaxSlices,
+                                juce::roundToInt (r->load (std::memory_order_relaxed)));
+        proc.rebuildSamplerSlices (cnt);
+    };
+    addToPage (0, smpSlResetBtn);
+
+    smpSlHintLabel.setText ("2x: ADD | R: DEL", juce::dontSendNotification);
+    smpSlHintLabel.setJustificationType (juce::Justification::centred);
+    smpSlHintLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.48f));
+    smpSlHintLabel.setBorderSize (juce::BorderSize<int> (0));
+    smpSlHintLabel.setInterceptsMouseClicks (false, false);
+    addToPage (0, smpSlHintLabel);
+
+    setupKnob (smpSlBase, "BASE", "smp_sl_base", KnobFormat::Discrete, kCyan);
+    smpSlBase.slider.textFromValueFunction = [] (double val)
+    {
+        return slicer::noteNameFromMidi (juce::jlimit (0, 108, juce::roundToInt (val)));
+    };
+    smpSlBase.slider.valueFromTextFunction = [] (const juce::String& str)
+    {
+        const auto t = str.trim().toUpperCase();
+        if (t.isEmpty())
+            return 60.0;
+
+        int pc = -1;
+        switch (t[0])
+        {
+            case 'C': pc = 0;  break;
+            case 'D': pc = 2;  break;
+            case 'E': pc = 4;  break;
+            case 'F': pc = 5;  break;
+            case 'G': pc = 7;  break;
+            case 'A': pc = 9;  break;
+            case 'B': pc = 11; break;
+            default: break;
+        }
+        if (pc >= 0)
+        {
+            int idx = 1;
+            if (idx < t.length() && t[idx] == '#') { ++pc; ++idx; }
+            else if (idx < t.length() && t[idx] == 'B') { --pc; ++idx; }
+            const int oct = t.substring (idx).getIntValue();
+            return (double) juce::jlimit (0, 108, (oct + 2) * 12 + pc);
+        }
+        return (double) juce::jlimit (0, 108, t.getIntValue());
+    };
+    smpSlBase.slider.updateText();
+
+    setupKnob (smpSlCount, "SLICES", "smp_sl_count", KnobFormat::Discrete, kAmber);
+
+    setupKnob (smpSlDecay, "DECAY", "smp_sl_decay", KnobFormat::Percent, kGreen);
+    smpSlDecay.slider.textFromValueFunction = [&s = smpSlDecay.slider] (double val)
+    {
+        if (val >= 0.995)
+            return juce::String ("FULL");
+        const int pct = juce::roundToInt (juce::jlimit (0.0, 1.0, s.valueToProportionOfLength (val)) * 100.0);
+        return juce::String (juce::jlimit (0, 99, pct));
+    };
+    smpSlDecay.slider.valueFromTextFunction = [&s = smpSlDecay.slider] (const juce::String& str)
+    {
+        const auto t = str.trim().toUpperCase();
+        if (t == "FULL" || t == "100")
+            return 1.0;
+        const double pct = juce::jlimit (0.0, 100.0, t.getDoubleValue());
+        return s.proportionOfLengthToValue (pct / 100.0);
+    };
+    smpSlDecay.slider.updateText();
 
     // --- Motor GRANULAR ---
     addToPage (0, granDisplay);
@@ -1069,7 +1168,6 @@ void MiSinteEditor::changeKldSliceCount (int delta)
     }
     syncKldNodeKnobs();
 }
-
 void MiSinteEditor::openFrakmentsEditor()
 {
     frkBig.setBounds (getLocalBounds());
@@ -1782,23 +1880,27 @@ void MiSinteEditor::chooseSpectralFile()
 
 void MiSinteEditor::timerCallback()
 {
-    const int w    = (waveRaw != nullptr)        ? (int) waveRaw->load() : 0;
-    const bool sy  = (syncRaw != nullptr)        && (syncRaw->load() > 0.5f);
-    const int m    = (modeRaw != nullptr)        ? (int) modeRaw->load() : 0;
-    const bool uo  = (unitOnRaw != nullptr)      && (unitOnRaw->load (std::memory_order_relaxed) > 0.5f);
-    const int mm   = (wtMorphRaw != nullptr)     ? (int) wtMorphRaw->load() : 0;
-    const int wm   = (wtWarpRaw != nullptr)      ? juce::roundToInt (wtWarpRaw->load()) : 0;
-    const int nt   = (noiseTypeRaw != nullptr)   ? (int) noiseTypeRaw->load() : 0;
-    const bool no  = (noiseOnRaw != nullptr)     && (noiseOnRaw->load (std::memory_order_relaxed) > 0.5f);
-    const bool so  = (smpOnRaw != nullptr)       && (smpOnRaw->load (std::memory_order_relaxed) > 0.5f);
-    const bool sw  = (smpWarpRaw != nullptr)     && (smpWarpRaw->load (std::memory_order_relaxed) > 0.5f);
-    const int swm  = (smpWarpModeRaw != nullptr) ? (int) smpWarpModeRaw->load (std::memory_order_relaxed) : 2;
-    const bool gs  = (graSyncRaw != nullptr)     && (graSyncRaw->load (std::memory_order_relaxed) > 0.5f);
+    const int w     = (waveRaw != nullptr)        ? (int) waveRaw->load() : 0;
+    const bool sy   = (syncRaw != nullptr)        && (syncRaw->load() > 0.5f);
+    const int m     = (modeRaw != nullptr)        ? (int) modeRaw->load() : 0;
+    const bool uo   = (unitOnRaw != nullptr)      && (unitOnRaw->load (std::memory_order_relaxed) > 0.5f);
+    const int mm    = (wtMorphRaw != nullptr)     ? (int) wtMorphRaw->load() : 0;
+    const int wm    = (wtWarpRaw != nullptr)      ? juce::roundToInt (wtWarpRaw->load()) : 0;
+    const int nt    = (noiseTypeRaw != nullptr)   ? (int) noiseTypeRaw->load() : 0;
+    const bool no   = (noiseOnRaw != nullptr)     && (noiseOnRaw->load (std::memory_order_relaxed) > 0.5f);
+    const bool so   = (smpOnRaw != nullptr)       && (smpOnRaw->load (std::memory_order_relaxed) > 0.5f);
+    const bool sw   = (smpWarpRaw != nullptr)     && (smpWarpRaw->load (std::memory_order_relaxed) > 0.5f);
+    const int swm   = (smpWarpModeRaw != nullptr) ? (int) smpWarpModeRaw->load (std::memory_order_relaxed) : 2;
+    const bool ssl  = (smpSlicerRaw != nullptr)   && (smpSlicerRaw->load (std::memory_order_relaxed) > 0.5f);
+    const int ssm   = (smpSlModeRaw != nullptr)   ? (int) smpSlModeRaw->load (std::memory_order_relaxed) : 0;
+    const bool ssch = (smpSlChokeRaw == nullptr)  || (smpSlChokeRaw->load (std::memory_order_relaxed) > 0.5f);
+    const bool gs   = (graSyncRaw != nullptr)     && (graSyncRaw->load (std::memory_order_relaxed) > 0.5f);
 
     if (! cachedValid || gs != cachedGraSync || w != cachedWave || sy != cachedSync || m != cachedMode
         || uo != cachedUnitOn || mm != cachedWtMorph || wm != cachedWtWarp
         || nt != cachedNoiseType || no != cachedNoiseOn || so != cachedSmpOn
-        || sw != cachedSmpWarp || swm != cachedSmpWarpMode)
+        || sw != cachedSmpWarp || swm != cachedSmpWarpMode
+        || ssl != cachedSmpSlicer || ssm != cachedSmpSlMode || ssch != cachedSmpSlChoke)
     {
         cachedValid = true;
         cachedWave = w;
@@ -1812,6 +1914,9 @@ void MiSinteEditor::timerCallback()
         cachedSmpOn = so;
         cachedSmpWarp = sw;
         cachedSmpWarpMode = swm;
+        cachedSmpSlicer = ssl;
+        cachedSmpSlMode = ssm;
+        cachedSmpSlChoke = ssch;
         cachedGraSync = gs;
         applyEnabledStates();
         repaint();
@@ -1874,6 +1979,8 @@ void MiSinteEditor::timerCallback()
 
     keyboardBar.pbWheel.setVisualValue (proc.getWheelPitch01());
     keyboardBar.mwWheel.setVisualValue (proc.getWheelMod01());
+    proc.syncSamplerSlicesFromParam();
+    proc.reclaimSamplerSlices();
     proc.getArpSystem().reclaimRetiredClips();
 
     if (midiLedAlpha > 0.02f || outMeterLevel > 0.01f)
@@ -1911,11 +2018,19 @@ void MiSinteEditor::applyEnabledStates()
     granDivBox.setEnabled (cachedGraSync);
     granDivBox.setAlpha (cachedGraSync ? 1.0f : 0.4f);
 
-    smpWarpModeBox.setEnabled (cachedSmpWarp);
-    smpWarpModeBox.setAlpha (cachedSmpWarp ? 1.0f : 0.4f);
-    smpSyncBtn.setEnabled (cachedSmpWarp);
-    smpSyncBtn.setAlpha (cachedSmpWarp ? 1.0f : 0.4f);
-    setKnobEnabled (smpFormants, cachedSmpWarp && cachedSmpWarpMode == 2);
+    smpWarpBtn.setEnabled (! cachedSmpSlicer);
+    smpWarpBtn.setAlpha (cachedSmpSlicer ? 0.35f : 1.0f);
+    const bool warpActive = cachedSmpWarp && ! cachedSmpSlicer;
+    smpWarpModeBox.setEnabled (warpActive);
+    smpWarpModeBox.setAlpha (warpActive ? 1.0f : 0.4f);
+    smpSyncBtn.setEnabled (warpActive);
+    smpSyncBtn.setAlpha (warpActive ? 1.0f : 0.4f);
+    setKnobEnabled (smpFormants, warpActive && cachedSmpWarpMode == 2);
+
+    smpSlChokeBtn.setButtonText (cachedSmpSlChoke ? "CHOKE" : "POLY");
+    smpSlChokeBtn.setOnColour (cachedSmpSlChoke ? kCyan : kGreen, juce::Colour (0xff0b181c));
+    smpSlChokeBtn.repaint();
+    setKnobEnabled (smpSlBase, cachedSmpSlicer && cachedSmpSlMode == 1);
     updateSamplerWarpInfo();
 
     wtWarpModeBtn.setButtonText (wavetable::getWarpModeSpec (cachedWtWarp).shortLabel);
@@ -2067,12 +2182,21 @@ void MiSinteEditor::updateOscVisibility()
     setKnobVisible (noiseRate,  onOsc && isNoise);
 
     samplerDisplay.setVisible   (onOsc && isSampler);
-    setKnobVisible (smpStart,    onOsc && isSampler);
-    setKnobVisible (smpFormants, onOsc && isSampler);
+    setKnobVisible (smpStart,    onOsc && isSampler && ! cachedSmpSlicer);
+    setKnobVisible (smpFormants, onOsc && isSampler && ! cachedSmpSlicer);
     smpWarpBtn.setVisible       (onOsc && isSampler);
     smpWarpModeBox.setVisible   (onOsc && isSampler);
     smpSyncBtn.setVisible       (onOsc && isSampler);
-    smpWarpInfoLabel.setVisible (onOsc && isSampler);
+    smpWarpInfoLabel.setVisible (onOsc && isSampler && ! cachedSmpSlicer);
+
+    smpSlicerBtn.setVisible     (onOsc && isSampler);
+    smpSlChokeBtn.setVisible    (onOsc && isSampler && cachedSmpSlicer);
+    smpSlModeBox.setVisible     (onOsc && isSampler && cachedSmpSlicer);
+    smpSlResetBtn.setVisible    (onOsc && isSampler && cachedSmpSlicer);
+    smpSlHintLabel.setVisible   (onOsc && isSampler && cachedSmpSlicer);
+    setKnobVisible (smpSlBase,   onOsc && isSampler && cachedSmpSlicer);
+    setKnobVisible (smpSlCount,  onOsc && isSampler && cachedSmpSlicer);
+    setKnobVisible (smpSlDecay,  onOsc && isSampler && cachedSmpSlicer);
 
     const bool isFmAlgo = isFm && (fmSubTab == 1);
     fmSubOpsBtn.setButtonText   ("OPERATORS");
@@ -2139,7 +2263,6 @@ void MiSinteEditor::updateChordControls()
     loadChordBtn.setVisible (show);
     chordLabel.setVisible (show);
 }
-
 void MiSinteEditor::chooseChordFile()
 {
     chooser = std::make_unique<juce::FileChooser> (
@@ -2922,13 +3045,26 @@ void MiSinteEditor::resized()
 
     // Visor y controles Sampler en columna central
     samplerDisplay.setBounds (S (304), S (140), S (392), S (116));
-    smpWarpBtn.setBounds     (S (304), S (262), S (74),  S (22));
-    smpWarpModeBox.setBounds (S (382), S (262), S (108), S (22));
-    smpSyncBtn.setBounds     (S (494), S (262), S (96),  S (22));
+    smpWarpBtn.setBounds     (S (304), S (262), S (62),  S (22));
+    smpWarpModeBox.setBounds (S (370), S (262), S (86),  S (22));
+    smpSyncBtn.setBounds     (S (460), S (262), S (74),  S (22));
+    smpSlicerBtn.setBounds   (S (538), S (262), S (76),  S (22));
+    smpSlChokeBtn.setBounds  (S (618), S (262), S (78),  S (22));
+
+    // Fila 2 clasica (Slicer OFF)
     placeKnob (smpStart,    306, 288, 64, 46, s);
     placeKnob (smpFormants, 374, 288, 64, 46, s);
     smpWarpInfoLabel.setFont (juce::Font (juce::FontOptions (10.0f * s)));
     smpWarpInfoLabel.setBounds (S (446), S (290), S (250), S (52));
+
+    // Fila 2 Modo Slicer (Slicer ON)
+    smpSlModeBox.setBounds   (S (304), S (292), S (82), S (22));
+    smpSlHintLabel.setFont   (juce::Font (juce::FontOptions (8.5f * s)));
+    smpSlHintLabel.setBounds (S (304), S (316), S (82), S (20));
+    placeKnob (smpSlBase,  392, 286, 66, 36, s);
+    placeKnob (smpSlCount, 464, 286, 66, 36, s);
+    placeKnob (smpSlDecay, 536, 286, 66, 36, s);
+    smpSlResetBtn.setBounds  (S (610), S (292), S (86), S (22));
 
     // Motor FM en columna central
     fmSubOpsBtn.setBounds      (S (304), S (114), S (192), S (18));
