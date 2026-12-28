@@ -153,6 +153,22 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
                                                   juce::roundToInt (r->load (std::memory_order_relaxed)));
                           proc.rebuildSamplerSlices (cnt);
                       }),
+      smpBig (p.apvts,
+              p.getSamplerPlayheadPtr(),
+              p.getSamplerActiveSlicePtr(),
+              &p.getSamplerSliceSlot(),
+              [this] { return proc.getSamplerData(); },
+              [this] (const juce::File& f) { loadSamplerFile (f); },
+              [this] (const SliceTable& t, bool syncCount) { proc.publishSamplerSlices (t, syncCount); },
+              [this]
+              {
+                  int cnt = 16;
+                  if (auto* r = proc.apvts.getRawParameterValue ("smp_sl_count"))
+                      cnt = juce::jlimit (SliceTable::kMinSlices, SliceTable::kMaxSlices,
+                                          juce::roundToInt (r->load (std::memory_order_relaxed)));
+                  proc.rebuildSamplerSlices (cnt);
+              },
+              [this] { closeSamplerEditor(); }),
       granDisplay (p.apvts,
                    [this] (int l) { return proc.getGranularData (l); },
                    [this] (int l) -> const granular::GranularDisplayState& { return proc.getGranularDisplay (l); },
@@ -394,6 +410,12 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
         proc.rebuildSamplerSlices (cnt);
     };
     addToPage (0, smpSlResetBtn);
+
+    smpExpandBtn.setClickingTogglesState (false);
+    smpExpandBtn.setTooltip ("Open large Sampler / Slicer editor");
+    smpExpandBtn.onClick = [this] { openSamplerEditor(); };
+    addToPage (0, smpExpandBtn);
+    addChildComponent (smpBig);
 
     smpSlHintLabel.setText ("2x: ADD | R: DEL", juce::dontSendNotification);
     smpSlHintLabel.setJustificationType (juce::Justification::centred);
@@ -2190,6 +2212,7 @@ void MiSinteEditor::updateOscVisibility()
     smpWarpInfoLabel.setVisible (onOsc && isSampler && ! cachedSmpSlicer);
 
     smpSlicerBtn.setVisible     (onOsc && isSampler);
+    smpExpandBtn.setVisible     (onOsc && isSampler);
     smpSlChokeBtn.setVisible    (onOsc && isSampler && cachedSmpSlicer);
     smpSlModeBox.setVisible     (onOsc && isSampler && cachedSmpSlicer);
     smpSlResetBtn.setVisible    (onOsc && isSampler && cachedSmpSlicer);
@@ -3055,7 +3078,7 @@ void MiSinteEditor::resized()
     placeKnob (smpStart,    306, 288, 64, 46, s);
     placeKnob (smpFormants, 374, 288, 64, 46, s);
     smpWarpInfoLabel.setFont (juce::Font (juce::FontOptions (10.0f * s)));
-    smpWarpInfoLabel.setBounds (S (446), S (290), S (250), S (52));
+    smpWarpInfoLabel.setBounds (S (446), S (290), S (158), S (52));
 
     // Fila 2 Modo Slicer (Slicer ON)
     smpSlModeBox.setBounds   (S (304), S (292), S (82), S (22));
@@ -3065,6 +3088,8 @@ void MiSinteEditor::resized()
     placeKnob (smpSlCount, 464, 286, 66, 36, s);
     placeKnob (smpSlDecay, 536, 286, 66, 36, s);
     smpSlResetBtn.setBounds  (S (610), S (292), S (86), S (22));
+    smpExpandBtn.setBounds   (S (610), S (316), S (86), S (20));
+    smpBig.setBounds         (getLocalBounds());
 
     // Motor FM en columna central
     fmSubOpsBtn.setBounds      (S (304), S (114), S (192), S (18));
@@ -3233,4 +3258,20 @@ void MiSinteEditor::resized()
     keyboardBar.setBounds (0, S (556), getWidth(), getHeight() - S (556));
 
     updateOscVisibility();
+}
+
+void MiSinteEditor::openSamplerEditor()
+{
+    smpBig.setBounds (getLocalBounds());
+    smpBig.refresh();
+    smpBig.setVisible (true);
+    smpBig.toFront (true);
+    smpBig.grabKeyboardFocus();
+}
+
+void MiSinteEditor::closeSamplerEditor()
+{
+    smpBig.setVisible (false);
+    samplerDisplay.repaint();
+    repaint();
 }
