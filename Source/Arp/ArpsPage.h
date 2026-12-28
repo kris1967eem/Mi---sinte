@@ -880,7 +880,7 @@ namespace arp_ui
 
                 if (isHead)
                 {
-                    g.setColour (accent.withAlpha (0.35f));
+                    g.setColour (accent.withAlpha (0.42f));
                     g.fillRect (x, headerArea.getY(), colW, headerArea.getHeight());
                 }
 
@@ -981,12 +981,13 @@ namespace arp_ui
                 const float x = gridArea.getX() + (float) c * colW;
                 const bool isBar  = (c % 16 == 0);
                 const bool isBeat = (c % 4 == 0);
+                const bool isHead = (isPlaying && c == playheadStep);
 
-                if (isPlaying && c == playheadStep)
+                if (isHead)
                 {
                     g.setColour (accent.withAlpha (0.16f));
                     g.fillRect (x, gridArea.getY(), colW, gridArea.getHeight());
-                    g.setColour (accent.brighter (0.3f));
+                    g.setColour (accent.interpolatedWith (juce::Colours::white, 0.45f));
                     g.fillRect (x, gridArea.getY(), colW, 2.5f);
                 }
 
@@ -1001,7 +1002,7 @@ namespace arp_ui
                 if (tr < arpBaseOffset || tr >= arpBaseOffset + kSeqRows)
                 {
                     const float iy = (tr >= arpBaseOffset + kSeqRows) ? (gridArea.getY() + 1.5f) : (gridArea.getBottom() - 4.5f);
-                    g.setColour (accent.withAlpha (0.75f));
+                    g.setColour (isHead ? juce::Colours::white : accent.withAlpha (0.75f));
                     g.fillRect (x + 1.0f, iy, std::max (2.0f, colW - 2.0f), 3.0f);
                     continue;
                 }
@@ -1010,21 +1011,38 @@ namespace arp_ui
                 const float ny = gridArea.getY() + (float) rowFromTop * rowH + 1.5f;
                 const float padX = (numSteps > 32) ? 0.5f : 1.5f;
                 const float tieExtra = (stData.tie && c + 1 < numSteps) ? (colW * 0.25f) : 0.0f;
+                const float corner = (numSteps > 32) ? 1.5f : 3.0f;
                 auto noteRect = juce::Rectangle<float> (x + padX, ny, std::max (3.0f, colW - padX * 2.0f) + tieExtra, rowH - 3.0f);
 
-                const float alpha = 0.50f + 0.48f * std::clamp (stData.velo1, 0.0f, 1.0f);
-                g.setColour (accent.withAlpha (alpha));
-                g.fillRoundedRectangle (noteRect, numSteps > 32 ? 1.5f : 3.0f);
+                if (isHead)
+                {
+                    g.setColour (accent.withAlpha (0.34f));
+                    g.fillRoundedRectangle (noteRect.expanded (2.0f), corner + 1.5f);
 
-                if (stData.slide)
-                {
-                    g.setColour (juce::Colour (0xffffe066));
-                    g.drawRoundedRectangle (noteRect, numSteps > 32 ? 1.5f : 3.0f, 1.6f);
+                    juce::ColourGradient grad (accent.interpolatedWith (juce::Colours::white, 0.68f), noteRect.getX(), noteRect.getY(),
+                                               accent.brighter (0.25f), noteRect.getX(), noteRect.getBottom(), false);
+                    g.setGradientFill (grad);
+                    g.fillRoundedRectangle (noteRect, corner);
+
+                    g.setColour (stData.slide ? juce::Colour (0xfffff2a6) : juce::Colours::white.withAlpha (0.92f));
+                    g.drawRoundedRectangle (noteRect, corner, 1.4f);
                 }
-                else if (numSteps <= 48)
+                else
                 {
-                    g.setColour (accent.brighter (0.35f).withAlpha (0.90f));
-                    g.drawRoundedRectangle (noteRect, numSteps > 32 ? 1.5f : 3.0f, 0.8f);
+                    const float alpha = 0.44f + 0.44f * std::clamp (stData.velo1, 0.0f, 1.0f);
+                    g.setColour (accent.darker (0.12f).withAlpha (alpha));
+                    g.fillRoundedRectangle (noteRect, corner);
+
+                    if (stData.slide)
+                    {
+                        g.setColour (juce::Colour (0xffffe066));
+                        g.drawRoundedRectangle (noteRect, corner, 1.6f);
+                    }
+                    else if (numSteps <= 48)
+                    {
+                        g.setColour (accent.brighter (0.28f).withAlpha (0.78f));
+                        g.drawRoundedRectangle (noteRect, corner, 0.8f);
+                    }
                 }
             }
         }
@@ -1082,9 +1100,9 @@ namespace arp_ui
 
                 if (isPlaying && c == playheadStep)
                 {
-                    g.setColour (accent.withAlpha (0.14f));
+                    g.setColour (accent.withAlpha (0.16f));
                     g.fillRect (x, gridArea.getY(), colW, gridArea.getHeight());
-                    g.setColour (accent.brighter (0.3f));
+                    g.setColour (accent.interpolatedWith (juce::Colours::white, 0.45f));
                     g.fillRect (x, gridArea.getY(), colW, 2.5f);
                 }
 
@@ -1093,6 +1111,7 @@ namespace arp_ui
             }
 
             const float padX = (numSteps > 32) ? 0.5f : 1.5f;
+            const float corner = (numSteps > 32) ? 1.5f : 3.0f;
             for (int c = 0; c < numSteps; ++c)
             {
                 const auto& stData = pattern.steps[(size_t) c];
@@ -1109,11 +1128,12 @@ namespace arp_ui
                     const int maxDrawLen = std::max (1, numSteps - c);
                     const int drawLen = std::clamp (static_cast<int> (slot.lengthSteps), 1, maxDrawLen);
                     const float nw = std::max (3.0f, (float) drawLen * colW - padX * 2.0f) + tieExtra;
+                    const bool noteIsPlaying = isPlaying && playheadStep >= c && playheadStep < c + drawLen;
 
                     if (nn < seqBaseNote || nn >= seqBaseNote + kSeqRows)
                     {
                         const float iy = (nn >= seqBaseNote + kSeqRows) ? (gridArea.getY() + 1.5f) : (gridArea.getBottom() - 4.5f);
-                        g.setColour (accent.withAlpha (0.55f));
+                        g.setColour (noteIsPlaying ? juce::Colours::white : accent.withAlpha (0.55f));
                         g.fillRect (x + padX, iy, nw, 2.5f);
                         continue;
                     }
@@ -1122,26 +1142,42 @@ namespace arp_ui
                     const float ny = gridArea.getY() + (float) rowFromTop * rowH + 1.5f;
                     auto noteRect = juce::Rectangle<float> (x + padX, ny, nw, rowH - 3.0f);
 
-                    const float alpha = 0.52f + 0.46f * std::clamp (stData.velo1, 0.0f, 1.0f);
-                    juce::ColourGradient grad (accent.brighter (0.16f).withAlpha (alpha), noteRect.getX(), noteRect.getY(),
-                                               accent.darker (0.20f).withAlpha (alpha), noteRect.getX(), noteRect.getBottom(), false);
-                    g.setGradientFill (grad);
-                    g.fillRoundedRectangle (noteRect, numSteps > 32 ? 1.5f : 3.0f);
-
-                    if (stData.slide)
+                    if (noteIsPlaying)
                     {
-                        g.setColour (juce::Colour (0xffffe066));
-                        g.drawRoundedRectangle (noteRect, numSteps > 32 ? 1.5f : 3.0f, 1.6f);
+                        g.setColour (accent.withAlpha (0.36f));
+                        g.fillRoundedRectangle (noteRect.expanded (2.0f), corner + 1.5f);
+
+                        juce::ColourGradient grad (accent.interpolatedWith (juce::Colours::white, 0.68f), noteRect.getX(), noteRect.getY(),
+                                                   accent.brighter (0.22f), noteRect.getX(), noteRect.getBottom(), false);
+                        g.setGradientFill (grad);
+                        g.fillRoundedRectangle (noteRect, corner);
+
+                        g.setColour (stData.slide ? juce::Colour (0xfffff2a6) : juce::Colours::white.withAlpha (0.94f));
+                        g.drawRoundedRectangle (noteRect, corner, 1.4f);
                     }
                     else
                     {
-                        g.setColour (accent.brighter (0.45f).withAlpha (0.90f));
-                        g.drawRoundedRectangle (noteRect, numSteps > 32 ? 1.5f : 3.0f, 0.8f);
+                        const float alpha = 0.44f + 0.42f * std::clamp (stData.velo1, 0.0f, 1.0f);
+                        juce::ColourGradient grad (accent.darker (0.04f).withAlpha (alpha), noteRect.getX(), noteRect.getY(),
+                                                   accent.darker (0.32f).withAlpha (alpha), noteRect.getX(), noteRect.getBottom(), false);
+                        g.setGradientFill (grad);
+                        g.fillRoundedRectangle (noteRect, corner);
+
+                        if (stData.slide)
+                        {
+                            g.setColour (juce::Colour (0xffffe066));
+                            g.drawRoundedRectangle (noteRect, corner, 1.6f);
+                        }
+                        else
+                        {
+                            g.setColour (accent.brighter (0.30f).withAlpha (0.78f));
+                            g.drawRoundedRectangle (noteRect, corner, 0.8f);
+                        }
                     }
 
                     if (nw >= 18.0f)
                     {
-                        g.setColour (juce::Colours::white.withAlpha (0.65f));
+                        g.setColour (juce::Colours::white.withAlpha (noteIsPlaying ? 0.95f : 0.55f));
                         g.fillRect (noteRect.getX() + 2.0f, noteRect.getY() + 2.0f, 1.5f, noteRect.getHeight() - 4.0f);
                         g.fillRect (noteRect.getRight() - 3.5f, noteRect.getY() + 2.0f, 1.5f, noteRect.getHeight() - 4.0f);
                     }
@@ -1291,11 +1327,13 @@ namespace arp_ui
             const auto& pattern = engine->getEditableBankFor (isSeq).slots[(size_t) slotIdx];
             const float colW = laneArea.getWidth() / (float) numSteps;
             const float padX = (numSteps > 32) ? 0.5f : 1.5f;
+            const float corner = (numSteps > 32) ? 1.0f : 2.0f;
 
             for (int c = 0; c < numSteps; ++c)
             {
                 const auto& st = pattern.steps[(size_t) c];
                 const float val = std::clamp (lane == 0 ? st.velo1 : st.velo2, 0.0f, 1.0f);
+                const bool isHead = (isPlaying && c == playheadStep);
 
                 auto colRect = juce::Rectangle<float> (
                     laneArea.getX() + (float) c * colW + padX,
@@ -1304,20 +1342,59 @@ namespace arp_ui
                     laneArea.getHeight());
 
                 g.setColour (juce::Colour (0xff10131a));
-                g.fillRoundedRectangle (colRect, numSteps > 32 ? 1.0f : 2.0f);
+                g.fillRoundedRectangle (colRect, corner);
+
+                if (isHead)
+                {
+                    g.setColour (accent.withAlpha (0.20f));
+                    g.fillRoundedRectangle (colRect, corner);
+                    g.setColour (accent.interpolatedWith (juce::Colours::white, 0.50f).withAlpha (0.85f));
+                    g.fillRect (colRect.getX(), colRect.getY(), colRect.getWidth(), 2.0f);
+                }
 
                 const float barH = std::max (2.0f, colRect.getHeight() * val);
                 auto bar = juce::Rectangle<float> (colRect.getX() + (numSteps > 32 ? 0.0f : 1.0f),
                                                    colRect.getBottom() - barH,
                                                    std::max (2.0f, colRect.getWidth() - (numSteps > 32 ? 0.0f : 2.0f)),
                                                    barH);
-                g.setColour (accent.withAlpha (st.active ? 0.88f : 0.28f));
-                g.fillRoundedRectangle (bar, numSteps > 32 ? 1.0f : 2.0f);
 
-                if (isPlaying && c == playheadStep)
+                if (isHead)
                 {
-                    g.setColour (juce::Colours::white.withAlpha (0.85f));
-                    g.drawRoundedRectangle (colRect, numSteps > 32 ? 1.0f : 2.0f, 1.2f);
+                    if (st.active)
+                    {
+                        g.setColour (accent.withAlpha (0.30f));
+                        g.fillRoundedRectangle (bar.expanded (1.0f, 1.0f), corner + 0.8f);
+                    }
+
+                    const float topWhite = st.active ? 0.68f : 0.36f;
+                    const float barAlpha = st.active ? 1.0f  : 0.62f;
+                    juce::ColourGradient grad (accent.interpolatedWith (juce::Colours::white, topWhite).withAlpha (barAlpha),
+                                               bar.getX(), bar.getY(),
+                                               accent.brighter (st.active ? 0.22f : 0.04f).withAlpha (barAlpha),
+                                               bar.getX(), bar.getBottom(), false);
+                    g.setGradientFill (grad);
+                    g.fillRoundedRectangle (bar, corner);
+
+                    if (st.active && bar.getHeight() >= 4.0f)
+                    {
+                        g.setColour (juce::Colours::white.withAlpha (0.88f));
+                        g.fillRect (bar.getX(), bar.getY(), bar.getWidth(), 2.0f);
+                    }
+
+                    g.setColour (accent.interpolatedWith (juce::Colours::white, 0.45f).withAlpha (st.active ? 0.95f : 0.55f));
+                    g.drawRoundedRectangle (bar, corner, 1.1f);
+                }
+                else
+                {
+                    g.setColour (st.active ? accent.darker (0.28f).withAlpha (0.72f)
+                                           : accent.darker (0.45f).withAlpha (0.18f));
+                    g.fillRoundedRectangle (bar, corner);
+
+                    if (st.active && numSteps <= 48 && bar.getHeight() >= 4.0f)
+                    {
+                        g.setColour (accent.withAlpha (0.45f));
+                        g.fillRect (bar.getX(), bar.getY(), bar.getWidth(), 1.0f);
+                    }
                 }
             }
         }
@@ -1411,6 +1488,16 @@ void applyAt (juce::Point<float> pos)
             repaint();
         }
 
+        void setPlayhead (int stepIdx, bool playing)
+        {
+            if (playheadStep != stepIdx || isPlaying != playing)
+            {
+                playheadStep = stepIdx;
+                isPlaying    = playing;
+                repaint();
+            }
+        }
+
         void paint (juce::Graphics& g) override
         {
             const auto bounds = getLocalBounds().toFloat();
@@ -1433,19 +1520,50 @@ void applyAt (juce::Point<float> pos)
             const auto& pattern = engine->getEditableBankFor (isSeq).slots[(size_t) slotIdx];
             const float colW = area.getWidth() / (float) numSteps;
             const float padX = (numSteps > 32) ? 0.5f : 1.5f;
+            const float corner = numSteps > 32 ? 1.0f : 2.5f;
 
             for (int c = 0; c < numSteps; ++c)
             {
                 const auto& st = pattern.steps[(size_t) c];
                 const float x = area.getX() + (float) c * colW + padX;
                 const float w = std::max (2.0f, colW - padX * 2.0f);
+                const bool isHead = (isPlaying && c == playheadStep);
 
-                g.setColour (juce::Colour (0xff12151d));
-                g.fillRoundedRectangle (x, area.getY() + 1.5f, w, halfH - 2.5f, numSteps > 32 ? 1.0f : 2.5f);
+                auto tiePad = juce::Rectangle<float> (x, area.getY() + 1.5f, w, halfH - 2.5f);
+                g.setColour (isHead ? juce::Colour (0xff10131a).interpolatedWith (accent, 0.22f)
+                                    : juce::Colour (0xff10131a));
+                g.fillRoundedRectangle (tiePad, corner);
 
                 auto sldRect = juce::Rectangle<float> (x, area.getY() + halfH + 1.5f, w, halfH - 2.5f);
-                g.setColour (st.slide ? juce::Colour (0xffffd24a) : juce::Colour (0xff12151d));
-                g.fillRoundedRectangle (sldRect, numSteps > 32 ? 1.0f : 2.5f);
+                if (st.slide)
+                {
+                    if (isHead)
+                    {
+                        g.setColour (juce::Colour (0xffffe066).withAlpha (0.30f));
+                        g.fillRoundedRectangle (sldRect.expanded (1.0f, 1.0f), corner + 0.5f);
+                        g.setColour (juce::Colour (0xfffff28c));
+                        g.fillRoundedRectangle (sldRect, corner);
+                        g.setColour (juce::Colours::white.withAlpha (0.90f));
+                        g.drawRoundedRectangle (sldRect, corner, 1.0f);
+                    }
+                    else
+                    {
+                        g.setColour (juce::Colour (0xffd9b036));
+                        g.fillRoundedRectangle (sldRect, corner);
+                    }
+                }
+                else
+                {
+                    g.setColour (isHead ? juce::Colour (0xff10131a).interpolatedWith (accent, 0.16f)
+                                        : juce::Colour (0xff10131a));
+                    g.fillRoundedRectangle (sldRect, corner);
+                }
+
+                if (isHead)
+                {
+                    g.setColour (accent.interpolatedWith (juce::Colours::white, 0.55f).withAlpha (0.85f));
+                    g.fillRect (area.getX() + (float) c * colW, area.getY(), colW, 2.0f);
+                }
             }
 
             int c = 0;
@@ -1464,17 +1582,33 @@ void applyAt (juce::Point<float> pos)
                 const float bx = area.getX() + (float) start * colW + padX;
                 const float bw = (float) (end - start + 1) * colW - padX * 2.0f;
                 auto bar = juce::Rectangle<float> (bx, area.getY() + 1.5f, std::max (4.0f, bw), halfH - 2.5f);
+                const bool barActive = (isPlaying && playheadStep >= start && playheadStep <= end);
 
-                juce::ColourGradient grad (accent.brighter (0.15f), bar.getX(), bar.getY(),
-                                           accent.darker (0.20f), bar.getX(), bar.getBottom(), false);
-                g.setGradientFill (grad);
-                g.fillRoundedRectangle (bar, 3.0f);
-                g.setColour (accent.brighter (0.45f));
-                g.drawRoundedRectangle (bar, 3.0f, 0.9f);
+                if (barActive)
+                {
+                    g.setColour (accent.withAlpha (0.32f));
+                    g.fillRoundedRectangle (bar.expanded (1.0f, 1.0f), 3.5f);
+
+                    juce::ColourGradient grad (accent.interpolatedWith (juce::Colours::white, 0.58f), bar.getX(), bar.getY(),
+                                               accent.brighter (0.20f), bar.getX(), bar.getBottom(), false);
+                    g.setGradientFill (grad);
+                    g.fillRoundedRectangle (bar, 3.0f);
+                    g.setColour (juce::Colours::white.withAlpha (0.90f));
+                    g.drawRoundedRectangle (bar, 3.0f, 1.1f);
+                }
+                else
+                {
+                    juce::ColourGradient grad (accent.darker (0.04f), bar.getX(), bar.getY(),
+                                               accent.darker (0.30f), bar.getX(), bar.getBottom(), false);
+                    g.setGradientFill (grad);
+                    g.fillRoundedRectangle (bar, 3.0f);
+                    g.setColour (accent.brighter (0.28f));
+                    g.drawRoundedRectangle (bar, 3.0f, 0.9f);
+                }
 
                 if (bw >= 10.0f)
                 {
-                    g.setColour (juce::Colours::white.withAlpha (0.85f));
+                    g.setColour (juce::Colours::white.withAlpha (barActive ? 0.95f : 0.72f));
                     g.fillRect (bar.getX() + 2.0f, bar.getY() + 3.0f, 1.8f, bar.getHeight() - 6.0f);
                     g.fillRect (bar.getRight() - 3.8f, bar.getY() + 3.0f, 1.8f, bar.getHeight() - 6.0f);
                 }
@@ -1713,6 +1847,8 @@ void applyAt (juce::Point<float> pos)
         int  slotIdx = 0;
         int  numSteps = 16;
         bool isSeq = false;
+        int  playheadStep = -1;
+        bool isPlaying = false;
         int  dragRow = -1;
         int  lastSlideStep = -1;
         bool slideDragValue = false;
@@ -1986,6 +2122,7 @@ private:
         grid.setPlayhead (step, ph, play);
         velo1Lane.setPlayhead (step, play);
         velo2Lane.setPlayhead (step, play);
+        tieSlideStrip.setPlayhead (step, play);
     }
 
     void selectArp (int idx)
