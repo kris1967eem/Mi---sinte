@@ -343,6 +343,61 @@ namespace arp_ui
             repaint();
         }
 
+        void quantizeClipNotes (double gridPpq, bool quantizeEnd, bool onlySelected)
+        {
+            if (engine == nullptr || gridPpq <= 1.0e-6)
+                return;
+            const auto current = engine->getMidiClipSlot().getMessageOwner();
+            if (current == nullptr || current->noteCount <= 0)
+                return;
+
+            const double len = std::max (0.25, current->loopLengthPpq);
+            std::vector<std::uint8_t> mask (static_cast<size_t> (current->noteCount), onlySelected ? 0 : 1);
+            if (onlySelected)
+            {
+                if (clipSelection.empty())
+                    return;
+                for (int idx : clipSelection)
+                    if (idx >= 0 && idx < current->noteCount)
+                        mask[static_cast<size_t> (idx)] = 1;
+            }
+
+            auto next = current->clone();
+            std::vector<TaggedClipNote> tagged;
+            tagged.reserve (static_cast<size_t> (current->noteCount));
+
+            for (int i = 0; i < current->noteCount; ++i)
+            {
+                auto n = current->notes[static_cast<size_t> (i)];
+                const bool target = (mask[static_cast<size_t> (i)] != 0);
+                if (target)
+                {
+                    const double origDur = std::max (arp_core::kMinClipNoteLenPpq, n.endPpq - n.startPpq);
+                    double newStart = std::round (n.startPpq / gridPpq) * gridPpq;
+
+                    if (! quantizeEnd)
+                    {
+                        newStart = std::clamp (newStart, 0.0, std::max (0.0, len - origDur));
+                        n.startPpq = newStart;
+                        n.endPpq   = std::min (len, newStart + origDur);
+                    }
+                    else
+                    {
+                        newStart = std::clamp (newStart, 0.0, std::max (0.0, len - arp_core::kMinClipNoteLenPpq));
+                        double newEnd = std::round (n.endPpq / gridPpq) * gridPpq;
+                        if (newEnd <= newStart + 1.0e-6)
+                            newEnd = newStart + gridPpq;
+                        newEnd = std::clamp (newEnd, newStart + arp_core::kMinClipNoteLenPpq, len);
+                        n.startPpq = newStart;
+                        n.endPpq   = newEnd;
+                    }
+                }
+                tagged.push_back ({ n, isClipNoteSelected (i) });
+            }
+
+            publishTaggedClip (std::move (next), tagged);
+        }
+
         bool isInterestedInFileDrag (const juce::StringArray& files) override
         {
             for (const auto& f : files)
@@ -420,13 +475,13 @@ namespace arp_ui
                 }
                 if (kc == juce::KeyPress::leftKey)
                 {
-                    const double step = mods.isAltDown() ? arp_core::kMinClipNoteLenPpq : arp_core::kClipSnapPpq;
+                    const double step = mods.isAltDown() ? 0.03125 : arp_core::kClipSnapPpq;
                     nudgeSelectedClipNotes (-step, 0);
                     return true;
                 }
                 if (kc == juce::KeyPress::rightKey)
                 {
-                    const double step = mods.isAltDown() ? arp_core::kMinClipNoteLenPpq : arp_core::kClipSnapPpq;
+                    const double step = mods.isAltDown() ? 0.03125 : arp_core::kClipSnapPpq;
                     nudgeSelectedClipNotes (step, 0);
                     return true;
                 }
@@ -898,7 +953,6 @@ private:
             clipDragMask.clear();
             clipDragLastDeltaPpq  = 0.0;
             clipDragLastDeltaSemi = 0;
-            clipDragFreeTiming    = false;
             rulerDragging         = false;
         }
 
@@ -910,10 +964,11 @@ private:
             return 4.0;
         }
 
-        double snapClipPpq (double rawPpq, bool freeTiming) const noexcept
+        double snapClipPpq (double rawPpq, bool snapToSixteenth) const noexcept
         {
-            const double grid = freeTiming ? arp_core::kMinClipNoteLenPpq : arp_core::kClipSnapPpq;
-            return std::round (rawPpq / grid) * grid;
+            if (! snapToSixteenth)
+                return rawPpq; // movimiento 100% libre por defecto
+            return std::round (rawPpq / arp_core::kClipSnapPpq) * arp_core::kClipSnapPpq;
         }
 
         int getClipMidiNoteAtY (float py, juce::Rectangle<float> gridArea) const noexcept
@@ -984,6 +1039,99 @@ private:
             if (onClipEdited)
                 onClipEdited();
             repaint();
+        }
+
+        void showClipContextMenu (bool onNote)
+        {
+            const auto clip = (engine != nullptr) ? engine->getMidiClipSlot().getMessageOwner() : nullptr;
+            const bool hasNotes = (clip != nullptr && clip->noteCount > 0);
+            const bool hasSel   = ! clipSelection.empty();
+
+            juce::PopupMenu menu;
+
+            if (onNote && hasSel)
+            {
+                juce::PopupMenu qStart;
+                qStart.addItem (101, "1/4  (Beat)");
+                qStart.addItem (102, "1/8");
+                qStart.addItem (103, "1/16 (Step)");
+                qStart.addItem (104, "1/32");
+                qStart.addSeparator();
+                qStart.addItem (105, "1/8 T (Triplet)");
+                qStart.addItem (106, "1/16 T (Triplet)");
+                menu.addSubMenu ("Quantize Start", qStart);
+
+                juce::PopupMenu qBoth;
+                qBoth.addItem (201, "1/4  (Beat)");
+                qBoth.addItem (202, "1/8");
+                qBoth.addItem (203, "1/16 (Step)");
+                qBoth.addItem (204, "1/32");
+                qBoth.addSeparator();
+                qBoth.addItem (205, "1/8 T (Triplet)");
+                qBoth.addItem (206, "1/16 T (Triplet)");
+                menu.addSubMenu ("Quantize Start + End", qBoth);
+
+                menu.addSeparator();
+                menu.addItem (301, "Copy  (Ctrl+C)");
+                menu.addItem (302, "Paste (Ctrl+V)", ! clipClipboard.empty());
+                menu.addItem (303, "Select All (Ctrl+A)", hasNotes);
+                menu.addSeparator();
+                menu.addItem (304, "Delete (Del)");
+            }
+            else
+            {
+                if (hasNotes)
+                {
+                    juce::PopupMenu qAll;
+                    qAll.addItem (111, "1/4  (Beat)");
+                    qAll.addItem (112, "1/8");
+                    qAll.addItem (113, "1/16 (Step)");
+                    qAll.addItem (114, "1/32");
+                    qAll.addSeparator();
+                    qAll.addItem (115, "1/8 T (Triplet)");
+                    qAll.addItem (116, "1/16 T (Triplet)");
+                    menu.addSubMenu ("Quantize All Notes (Start)", qAll);
+                    menu.addSeparator();
+                }
+                menu.addItem (302, "Paste (Ctrl+V)", ! clipClipboard.empty());
+                menu.addItem (303, "Select All (Ctrl+A)", hasNotes);
+            }
+
+            juce::Component::SafePointer<ArpGridCanvas> safe (this);
+            menu.showMenuAsync (juce::PopupMenu::Options(), [safe] (int result)
+            {
+                if (safe == nullptr || result == 0)
+                    return;
+
+                auto gridForCode = [] (int code) -> double
+                {
+                    switch (code)
+                    {
+                        case 1: return 1.0;
+                        case 2: return 0.5;
+                        case 3: return 0.25;
+                        case 4: return 0.125;
+                        case 5: return 1.0 / 3.0;
+                        case 6: return 1.0 / 6.0;
+                        default: return 0.25;
+                    }
+                };
+
+                if (result >= 101 && result <= 106)
+                    safe->quantizeClipNotes (gridForCode (result - 100), false, true);
+                else if (result >= 111 && result <= 116)
+                    safe->quantizeClipNotes (gridForCode (result - 110), false, false);
+                else if (result >= 201 && result <= 206)
+                    safe->quantizeClipNotes (gridForCode (result - 200), true, true);
+                else if (result == 301)
+                    safe->copySelectedClipNotes();
+                else if (result == 302)
+                    safe->pasteClipNotes();
+                else if (result == 303)
+                    safe->selectAllClipNotes();
+                else if (result == 304)
+                    safe->deleteSelectedClipNotes();
+            });
         }
 
         void nudgeSelectedClipNotes (double deltaPpq, int deltaSemi)
@@ -1149,10 +1297,17 @@ private:
             ClipHitZone zone = ClipHitZone::None;
             const bool hitNote = findClipNoteHit (e.position, gridArea, hitIdx, zone);
 
+            // Clic derecho -> menu contextual con Quantize, Copy, Paste, Select All y Delete
             if (e.mods.isRightButtonDown())
             {
-                if (hitNote)
-                    deleteClipNoteAtIndex (hitIdx);
+                if (hitNote && ! isClipNoteSelected (hitIdx))
+                {
+                    clipSelection.clear();
+                    clipSelection.push_back (hitIdx);
+                    notifyClipSelectionChanged();
+                    repaint();
+                }
+                showClipContextMenu (hitNote);
                 return;
             }
 
@@ -1199,16 +1354,16 @@ private:
                 return;
             }
 
-            // Clic en espacio vacio -> crear nueva nota (y crear clip de 1 compas si no habia)
+            // Clic en espacio vacio -> crear nueva nota en posicion exacta (Alt = snap 1/16)
             auto next = (clip != nullptr)
                             ? clip->clone()
                             : arp_core::MidiClipData::createEmpty (4.0, "Custom Clip");
 
             const double len = std::max (0.25, next->loopLengthPpq);
-            const bool freeTiming = e.mods.isAltDown();
-            const double gridStep = freeTiming ? arp_core::kMinClipNoteLenPpq : arp_core::kClipSnapPpq;
             const double rawPpq = getClipPpqAtX (e.position.x, gridArea, len);
-            double startPpq = std::floor (rawPpq / gridStep) * gridStep;
+            double startPpq = e.mods.isAltDown()
+                                  ? (std::floor (rawPpq / arp_core::kClipSnapPpq) * arp_core::kClipSnapPpq)
+                                  : rawPpq;
             startPpq = std::clamp (startPpq, 0.0, std::max (0.0, len - arp_core::kMinClipNoteLenPpq));
             const double endPpq = std::min (len, startPpq + std::max (arp_core::kMinClipNoteLenPpq, clipDefaultLenPpq));
             const int midiNote = getClipMidiNoteAtY (e.position.y, gridArea);
@@ -1275,11 +1430,11 @@ private:
                 return;
 
             const double lenPpq = std::max (0.25, clipDragSnapshot->loopLengthPpq);
-            const bool freeTiming = e.mods.isAltDown();
-            clipDragFreeTiming = freeTiming;
+            // Movimiento/redimensionado 100% libre por defecto; mantener Alt ajusta a 1/16
+            const bool snapToSixteenth = e.mods.isAltDown();
 
             const double curPpq = getClipPpqAtX (e.position.x, gridArea, lenPpq);
-            const double deltaPpq = snapClipPpq (curPpq - clipDragStartPpq, freeTiming);
+            const double deltaPpq = snapClipPpq (curPpq - clipDragStartPpq, snapToSixteenth);
 
             if (clipDragMode == ClipDragMode::Move)
             {
@@ -1626,6 +1781,7 @@ private:
             g.drawText ("^", juce::Rectangle<float> (gutterArea.getX(), gutterArea.getY() - 13.0f * s, gutterArea.getWidth(), 11.0f * s),
                         juce::Justification::centred, false);
         }
+
 void paintArp (juce::Graphics& g,
                        juce::Rectangle<float> gridArea,
                        juce::Rectangle<float> gutterArea,
@@ -2125,7 +2281,6 @@ void paintArp (juce::Graphics& g,
         int    clipDragStartNote = 60;
         double clipDragLastDeltaPpq = 0.0;
         int    clipDragLastDeltaSemi = 0;
-        bool   clipDragFreeTiming = false;
         juce::Point<float> marqueeStart, marqueeEnd;
     };
 
@@ -2292,8 +2447,7 @@ void paintArp (juce::Graphics& g,
             const float norm = (px - area.getX()) / std::max (1.0f, area.getWidth());
             return std::clamp ((int) std::floor (norm * (float) numSteps), 0, numSteps - 1);
         }
-
-        void applyAt (juce::Point<float> pos)
+void applyAt (juce::Point<float> pos)
         {
             if (engine == nullptr)
                 return;
@@ -2719,6 +2873,7 @@ void paintArp (juce::Graphics& g,
         juce::Colour accent { 0xff36d8e6 };
     };
 } // namespace arp_ui
+
 // =============================================================================
 //  Pagina completa ARPs (page == 5, 1000 x 478)
 // =============================================================================
