@@ -191,6 +191,12 @@ private:
     int lastAutoSliceCount = 16;
     bool suppressNextAutoReslice = false;
 
+    // Voz dedicada ligera para audicion al pinchar sobre una slice (cero mutex)
+    SamplerParams auditionParams;
+    SamplerVoiceEngine auditionVoice;
+    uint32_t lastAuditionTriggerSeq = 0u;
+    uint32_t lastAuditionStopSeq = 0u;
+
     std::array<std::shared_ptr<const SamplerData>, diffrakt::kNumLayers> granularData;
     std::array<juce::String, diffrakt::kNumLayers> granularPath;
     std::array<granular::GranularDisplayState, diffrakt::kNumLayers> granDisplays;
@@ -243,15 +249,14 @@ private:
     std::array<juce::AudioBuffer<float>, kNumRoutingUnits> unitBusBuffers;
     juce::AudioBuffer<float> fxSendBuffer;
     std::bitset<128> heldKeys;
-    std::array<std::array<float, 10>, kNumRoutingUnits> unitShare {};   // reparto de cada efecto entre unidades
+    std::array<std::array<float, 10>, kNumRoutingUnits> unitShare {};
     std::array<std::array<std::atomic<float>*, 10>, kNumRoutingUnits> unitFxRaws {};
-    std::array<std::array<std::atomic<float>*, 10>, kNumRoutingUnits> unitFxAmtRaws {};   // mix por efecto
-    std::array<std::array<float, 10>, kNumRoutingUnits> unitAmt {};   // mix del bloque anterior (rampas)
+    std::array<std::array<std::atomic<float>*, 10>, kNumRoutingUnits> unitFxAmtRaws {};
+    std::array<std::array<float, 10>, kNumRoutingUnits> unitAmt {};
     std::array<float, 10> fxReturn {};
     std::array<std::atomic<float>*, kNumRoutingUnits> unitOnRaws {};
     std::array<std::atomic<float>*, kNumRoutingUnits> unitPanRaws {};
-    std::array<std::array<float, 4>, kNumRoutingUnits> unitPanGains {};   // LL, LR, RL, RR del bloque anterior
-
+    std::array<std::array<float, 4>, kNumRoutingUnits> unitPanGains {};
 
     std::array<std::atomic<float>, 8192> lfoTables;
     std::array<juce::String, kNumLfos> lfoWaveName;
