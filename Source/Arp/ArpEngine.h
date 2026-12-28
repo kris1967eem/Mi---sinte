@@ -516,7 +516,7 @@ namespace arp_core
                 }
 
                 processPlaybackClip (clip, blockStart, blockEnd, blockSpan, numSamples,
-                                     useHostPpq, lastKeyTranspose, outEvents, outCount);
+                                     useHostPpq, lastKeyTranspose + 12, outEvents, outCount);
                 lastBlockEnd = blockEnd;
                 activeAtomic.store (true, std::memory_order_relaxed);
                 smoothModOutputs (numSamples);
