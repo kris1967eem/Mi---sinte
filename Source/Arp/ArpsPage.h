@@ -17,7 +17,7 @@ namespace arp_ui
     inline constexpr int kGutterW    = 66;
     inline constexpr int kArpMinTr   = -24;
     inline constexpr int kArpMaxTr   = 24;
-    inline constexpr int kArpRefNote = 48; // C3 = 0 ARP (misma referencia que SEQ)
+    inline constexpr int kArpRefNote = 48; // C3 = 0 ARP
 
     inline juce::String noteName (int midiNote)
     {
@@ -208,8 +208,8 @@ namespace arp_ui
 
                 if (autoScrollDir != 0)
                 {
-                    const float edgeY = (autoScrollDir > 0) ? gridArea.getY() : (gridArea.getBottom() - 3.0f);
                     g.setColour (accent.withAlpha (0.85f));
+                    const float edgeY = (autoScrollDir > 0) ? gridArea.getY() : (gridArea.getBottom() - 3.0f);
                     g.fillRect (gridArea.getX(), edgeY, gridArea.getWidth(), 3.0f);
                 }
             }
@@ -293,8 +293,6 @@ namespace arp_ui
             if (engine == nullptr || isPlayback)
                 return;
 
-            lastDragPos = e.position;
-
             const auto gutterArea = getGutterArea();
             if (gutterArea.contains (e.position))
             {
@@ -330,6 +328,7 @@ namespace arp_ui
                 arpDragMoved   = false;
                 arpWasExisting = sameExisting;
                 arpLastStep    = stepIdx;
+                lastDragStep   = stepIdx;
                 arpDragging    = true;
 
                 if (! sameExisting)
@@ -395,11 +394,8 @@ namespace arp_ui
             if (engine == nullptr || isPlayback)
                 return;
 
-            lastDragPos = e.position;
-
             if (rulerDragging)
             {
-                stopAutoScroll();
                 const auto gutterArea = getGutterArea();
                 const float rowH = std::max (6.0f, gutterArea.getHeight() / (float) kSeqRows);
                 const int deltaRows = juce::roundToInt ((e.position.y - rulerDragStartY) / rowH);
@@ -432,20 +428,11 @@ namespace arp_ui
             if (! isSeq && arpDragging)
             {
                 const int stepIdx = getStepAtX (e.position.x, gridArea);
+                lastDragStep = stepIdx;
+                updateAutoScroll (e.position.y, gridArea);
+
                 const int tr = getTransposeAtY (e.position.y, gridArea);
-                if (stepIdx >= 0 && stepIdx < numSteps)
-                {
-                    auto& step = engine->getEditableBankFor (false).slots[(size_t) slotIdx].steps[(size_t) stepIdx];
-                    if (stepIdx != arpLastStep || ! step.active || step.arpTranspose != tr)
-                    {
-                        step.active       = true;
-                        step.arpTranspose = static_cast<std::int8_t> (std::clamp (tr, kArpMinTr, kArpMaxTr));
-                        arpLastStep  = stepIdx;
-                        arpDragMoved = true;
-                        commit();
-                    }
-                }
-                updateAutoScrollFromPos (e.position, gridArea, e.getDistanceFromDragStart() >= 4);
+                applyArpDragStep (stepIdx, tr);
                 return;
             }
 
@@ -493,9 +480,9 @@ namespace arp_ui
 
                 if (seqDragMode == SeqDragMode::MoveOrDelete)
                 {
+                    updateAutoScroll (e.position.y, gridArea);
                     const int newNote = getMidiNoteAtY (e.position.y, gridArea);
-                    moveDraggedSeqNoteTo (newNote);
-                    updateAutoScrollFromPos (e.position, gridArea, e.getDistanceFromDragStart() >= 4);
+                    applySeqMoveNote (newNote);
                 }
             }
         }
@@ -528,6 +515,7 @@ namespace arp_ui
             arpDragMoved   = false;
             arpWasExisting = false;
             arpLastStep    = -1;
+            lastDragStep   = -1;
 
             seqDragMode    = SeqDragMode::None;
             seqAnchorStart = -1;
@@ -575,90 +563,6 @@ namespace arp_ui
         enum class SeqHitZone  { None, LeftEdge, Body, RightEdge };
         enum class SeqDragMode { None, MoveOrDelete, ResizeLeft, ResizeRight };
 
-        void moveDraggedSeqNoteTo (int newNote)
-        {
-            if (engine == nullptr || seqAnchorStart < 0 || seqAnchorStart >= numSteps)
-                return;
-            newNote = std::clamp (newNote, 0, 127);
-            if (newNote == seqDragNote)
-                return;
-
-            auto& pattern = engine->getEditableBankFor (true).slots[(size_t) slotIdx];
-            auto& st = pattern.steps[(size_t) seqAnchorStart];
-            const int vel = st.getNoteVelocity (seqDragNote);
-            st.removeNote (seqDragNote);
-            st.addNote (newNote, vel, seqCurrentLen);
-            seqDragNote  = newNote;
-            seqDragMoved = true;
-            commit();
-        }
-
-        void updateAutoScrollFromPos (juce::Point<float> pos,
-                                      juce::Rectangle<float> gridArea,
-                                      bool allowEdgeScroll)
-        {
-            if (! allowEdgeScroll || isPlayback || engine == nullptr)
-            {
-                stopAutoScroll();
-                return;
-            }
-
-            const float rowH = std::max (6.0f, gridArea.getHeight() / (float) kSeqRows);
-            const float topZone    = gridArea.getY() + rowH * 0.45f;
-            const float bottomZone = gridArea.getBottom() - rowH * 0.45f;
-
-            int dir = 0;
-            float overflow = 0.0f;
-
-            if (pos.y < topZone)
-            {
-                dir = 1;
-                overflow = std::max (0.0f, gridArea.getY() - pos.y);
-            }
-            else if (pos.y > bottomZone)
-            {
-                dir = -1;
-                overflow = std::max (0.0f, pos.y - gridArea.getBottom());
-            }
-
-            if (dir == 0)
-            {
-                stopAutoScroll();
-                return;
-            }
-
-            const bool canScroll = isSeq
-                ? ((dir > 0 && seqBaseNote < 127 - kSeqRows) || (dir < 0 && seqBaseNote > 0))
-                : ((dir > 0 && arpBaseOffset < kArpMaxTr - kSeqRows + 1) || (dir < 0 && arpBaseOffset > kArpMinTr));
-
-            if (! canScroll)
-            {
-                stopAutoScroll();
-                return;
-            }
-
-            const int targetIntervalMs = (overflow > 18.0f) ? 45 : 100;
-            if (autoScrollDir != dir)
-            {
-                autoScrollDir = dir;
-                repaint();
-            }
-
-            if (! isTimerRunning() || getTimerInterval() != targetIntervalMs)
-                startTimer (targetIntervalMs);
-        }
-
-        void stopAutoScroll()
-        {
-            if (isTimerRunning())
-                stopTimer();
-            if (autoScrollDir != 0)
-            {
-                autoScrollDir = 0;
-                repaint();
-            }
-        }
-
         void timerCallback() override
         {
             if (engine == nullptr || isPlayback || autoScrollDir == 0)
@@ -667,69 +571,110 @@ namespace arp_ui
                 return;
             }
 
-            if (isSeq)
+            if (isSeq && seqDragMode == SeqDragMode::MoveOrDelete && seqDragNote >= 0)
             {
-                if (seqDragMode != SeqDragMode::MoveOrDelete || seqDragNote < 0
-                    || seqAnchorStart < 0 || seqAnchorStart >= numSteps)
-                {
+                const int prevBase = seqBaseNote;
+                shiftScaleBy (autoScrollDir);
+                const int edgeNote = (autoScrollDir > 0)
+                                         ? std::clamp (seqBaseNote + kSeqRows - 1, 0, 127)
+                                         : std::clamp (seqBaseNote, 0, 127);
+                applySeqMoveNote (edgeNote);
+                if (seqBaseNote == prevBase && seqDragNote == edgeNote)
                     stopAutoScroll();
-                    return;
-                }
-
-                const int nextBase = std::clamp (seqBaseNote + autoScrollDir, 0, 127 - kSeqRows);
-                if (nextBase == seqBaseNote)
-                {
-                    stopAutoScroll();
-                    return;
-                }
-
-                seqBaseNote = nextBase;
-                if (onSeqBaseNoteChanged)
-                    onSeqBaseNoteChanged (seqBaseNote);
-
-                const int targetNote = (autoScrollDir > 0) ? (seqBaseNote + kSeqRows - 1) : seqBaseNote;
-                if (targetNote != seqDragNote)
-                    moveDraggedSeqNoteTo (targetNote);
-                else
-                    repaint();
                 return;
             }
 
-            if (! arpDragging)
+            if (! isSeq && arpDragging && lastDragStep >= 0 && lastDragStep < numSteps)
+            {
+                const int prevBase = arpBaseOffset;
+                shiftScaleBy (autoScrollDir);
+                const int edgeTr = (autoScrollDir > 0)
+                                       ? std::clamp (arpBaseOffset + kSeqRows - 1, kArpMinTr, kArpMaxTr)
+                                       : std::clamp (arpBaseOffset, kArpMinTr, kArpMaxTr);
+                applyArpDragStep (lastDragStep, edgeTr);
+                if (arpBaseOffset == prevBase)
+                    stopAutoScroll();
+                return;
+            }
+
+            stopAutoScroll();
+        }
+
+        void updateAutoScroll (float mouseY, juce::Rectangle<float> gridArea)
+        {
+            const float edgeMargin = 4.0f;
+            int dir = 0;
+            float overflow = 0.0f;
+
+            if (mouseY < gridArea.getY() + edgeMargin)
+            {
+                dir = 1;
+                overflow = (gridArea.getY() + edgeMargin) - mouseY;
+            }
+            else if (mouseY > gridArea.getBottom() - edgeMargin)
+            {
+                dir = -1;
+                overflow = mouseY - (gridArea.getBottom() - edgeMargin);
+            }
+
+            if (dir == 0)
             {
                 stopAutoScroll();
                 return;
             }
 
-            const int nextBase = std::clamp (arpBaseOffset + autoScrollDir, kArpMinTr, kArpMaxTr - kSeqRows + 1);
-            if (nextBase == arpBaseOffset)
+            const int interval = (overflow > 18.0f) ? 45 : 100;
+            if (dir != autoScrollDir || interval != autoScrollIntervalMs || ! isTimerRunning())
             {
-                stopAutoScroll();
-                return;
+                autoScrollDir = dir;
+                autoScrollIntervalMs = interval;
+                startTimer (interval);
+                repaint();
             }
+        }
 
-            arpBaseOffset = nextBase;
-            if (onArpBaseOffsetChanged)
-                onArpBaseOffsetChanged (arpBaseOffset);
-
-            const auto gridArea = getGridArea();
-            const int stepIdx = getStepAtX (lastDragPos.x, gridArea);
-            const int targetTr = (autoScrollDir > 0)
-                ? std::clamp (arpBaseOffset + kSeqRows - 1, kArpMinTr, kArpMaxTr)
-                : std::clamp (arpBaseOffset, kArpMinTr, kArpMaxTr);
-
-            if (stepIdx >= 0 && stepIdx < numSteps)
+        void stopAutoScroll()
+        {
+            if (isTimerRunning())
+                stopTimer();
+            if (autoScrollDir != 0 || autoScrollIntervalMs != 0)
             {
-                auto& step = engine->getEditableBankFor (false).slots[(size_t) slotIdx].steps[(size_t) stepIdx];
+                autoScrollDir = 0;
+                autoScrollIntervalMs = 0;
+                repaint();
+            }
+        }
+
+        void applyArpDragStep (int stepIdx, int tr)
+        {
+            if (engine == nullptr || stepIdx < 0 || stepIdx >= numSteps)
+                return;
+            const int clampedTr = std::clamp (tr, kArpMinTr, kArpMaxTr);
+            auto& step = engine->getEditableBankFor (false).slots[(size_t) slotIdx].steps[(size_t) stepIdx];
+            if (stepIdx != arpLastStep || ! step.active || step.arpTranspose != clampedTr)
+            {
                 step.active       = true;
-                step.arpTranspose = static_cast<std::int8_t> (targetTr);
-                arpLastStep       = stepIdx;
-                arpDragMoved      = true;
+                step.arpTranspose = static_cast<std::int8_t> (clampedTr);
+                arpLastStep  = stepIdx;
+                arpDragMoved = true;
                 commit();
             }
-            else
+        }
+
+        void applySeqMoveNote (int newNote)
+        {
+            if (engine == nullptr || seqAnchorStart < 0 || seqAnchorStart >= numSteps || seqDragNote < 0)
+                return;
+            const int clamped = std::clamp (newNote, 0, 127);
+            if (clamped != seqDragNote)
             {
-                repaint();
+                auto& st = engine->getEditableBankFor (true).slots[(size_t) slotIdx].steps[(size_t) seqAnchorStart];
+                const int vel = st.getNoteVelocity (seqDragNote);
+                st.removeNote (seqDragNote);
+                st.addNote (clamped, vel, seqCurrentLen);
+                seqDragNote  = clamped;
+                seqDragMoved = true;
+                commit();
             }
         }
 
@@ -902,11 +847,11 @@ namespace arp_ui
         {
             if (hoverRuler)
             {
-                g.setColour (accent.withAlpha (0.45f));
+                g.setColour (accent.withAlpha (0.40f));
                 g.drawRoundedRectangle (gutterArea.expanded (1.0f), 3.0f, 1.3f);
             }
-            g.setFont (juce::Font (juce::FontOptions (9.0f * s, juce::Font::bold)));
-            g.setColour (accent.withAlpha (hoverRuler ? 1.0f : 0.65f));
+            g.setFont (juce::Font (juce::FontOptions (8.5f * s, juce::Font::bold)));
+            g.setColour (accent.withAlpha (hoverRuler ? 0.98f : 0.62f));
             g.drawText ("^", juce::Rectangle<float> (gutterArea.getX(), gutterArea.getY() - 13.0f * s, gutterArea.getWidth(), 11.0f * s),
                         juce::Justification::centred, false);
         }
@@ -922,11 +867,11 @@ namespace arp_ui
 
             for (int r = 0; r < kSeqRows; ++r)
             {
-                const int st       = arpBaseOffset + (kSeqRows - 1 - r);
-                const int midiNote = kArpRefNote + st;
-                const bool blk     = isBlackKey (midiNote);
-                const bool isC     = (midiNote % 12 == 0);
-                const bool isRoot  = (st == 0);
+                const int st = arpBaseOffset + (kSeqRows - 1 - r);
+                const int midiNote = std::clamp (kArpRefNote + st, 0, 127);
+                const bool blk = isBlackKey (midiNote);
+                const bool isC = (midiNote % 12 == 0);
+                const bool isRoot = (st == 0);
                 const float y = gridArea.getY() + (float) r * rowH;
 
                 g.setColour (isRoot ? accent.withAlpha (0.14f)
@@ -934,48 +879,43 @@ namespace arp_ui
                 g.fillRect (gridArea.getX(), y, gridArea.getWidth(), rowH);
 
                 auto keyRect = juce::Rectangle<float> (gutterArea.getX(), y + 0.5f, gutterArea.getWidth() - 1.0f, rowH - 1.0f);
-                g.setColour (isRoot ? accent.withAlpha (0.38f)
-                                    : (isC ? accent.withAlpha (0.20f)
-                                           : (blk ? juce::Colour (0xff141821) : juce::Colour (0xff2b3344))));
+                g.setColour (isRoot ? accent.withAlpha (0.34f)
+                                    : (blk ? juce::Colour (0xff12151c)
+                                           : (isC ? accent.withAlpha (0.24f) : juce::Colour (0xff252b38))));
                 g.fillRoundedRectangle (keyRect, 2.0f);
 
-                if (isRoot)
+                if (isRoot || isC)
                 {
-                    g.setColour (accent.withAlpha (0.85f));
-                    g.drawRoundedRectangle (keyRect, 2.0f, 1.1f);
-                }
-                else if (isC)
-                {
-                    g.setColour (accent.withAlpha (0.55f));
-                    g.drawRoundedRectangle (keyRect, 2.0f, 0.9f);
+                    g.setColour (accent.withAlpha (isRoot ? 0.65f : 0.40f));
+                    g.drawRoundedRectangle (keyRect.reduced (0.3f), 2.0f, 0.8f);
                 }
                 else if (blk)
                 {
-                    g.setColour (juce::Colour (0xff252c3a));
-                    g.drawRoundedRectangle (keyRect, 2.0f, 0.8f);
+                    g.setColour (juce::Colour (0xff232936));
+                    g.drawRoundedRectangle (keyRect.reduced (0.3f), 2.0f, 0.6f);
                 }
 
-                const auto textRect = keyRect.reduced (4.0f, 0.0f);
                 if (isRoot)
                 {
-                    g.setFont (juce::Font (juce::FontOptions (8.8f * s, juce::Font::bold)));
-                    g.setColour (accent.interpolatedWith (juce::Colours::white, 0.45f).withAlpha (0.90f));
-                    g.drawText ("0", textRect, juce::Justification::centredLeft, false);
+                    g.setFont (juce::Font (juce::FontOptions (7.8f * s, juce::Font::bold)));
+                    g.setColour (accent.brighter (0.50f));
+                    g.drawText ("0", keyRect.reduced (3.0f, 0.0f), juce::Justification::centredLeft, false);
                 }
 
-                g.setFont (juce::Font (juce::FontOptions (blk ? 10.0f * s : 10.8f * s, blk ? juce::Font::plain : juce::Font::bold)));
-                g.setColour (isRoot ? accent.interpolatedWith (juce::Colours::white, 0.50f)
-                                    : (isC ? accent.interpolatedWith (juce::Colours::white, 0.35f)
-                                           : juce::Colours::white.withAlpha (blk ? 0.72f : 0.94f)));
-                g.drawText (noteName (midiNote), textRect, juce::Justification::centredRight, false);
+                g.setFont (juce::Font (juce::FontOptions (8.8f * s, (isRoot || isC) ? juce::Font::bold : juce::Font::plain)));
+                g.setColour (isRoot ? accent.brighter (0.45f)
+                                    : (isC ? accent.brighter (0.32f)
+                                           : juce::Colours::white.withAlpha (blk ? 0.48f : 0.80f)));
+                g.drawText (noteName (midiNote), keyRect.reduced (3.0f, 0.0f), juce::Justification::centredRight, false);
 
-                g.setColour (isRoot ? accent.withAlpha (0.45f)
-                                    : (isC ? accent.withAlpha (0.26f) : juce::Colour (0xff232936)));
+                g.setColour (isRoot ? accent.withAlpha (0.40f)
+                                    : (isC ? accent.withAlpha (0.28f) : juce::Colour (0xff232936)));
                 g.drawHorizontalLine (juce::roundToInt (y), gridArea.getX(), gridArea.getRight());
             }
 
             paintRulerBorderHints (g, gutterArea, s);
 
+            const float corner = numSteps > 32 ? 1.5f : 3.0f;
             for (int c = 0; c < numSteps; ++c)
             {
                 const float x = gridArea.getX() + (float) c * colW;
@@ -987,7 +927,7 @@ namespace arp_ui
                 {
                     g.setColour (accent.withAlpha (0.16f));
                     g.fillRect (x, gridArea.getY(), colW, gridArea.getHeight());
-                    g.setColour (accent.interpolatedWith (juce::Colours::white, 0.45f));
+                    g.setColour (accent.brighter (0.35f));
                     g.fillRect (x, gridArea.getY(), colW, 2.5f);
                 }
 
@@ -1002,7 +942,7 @@ namespace arp_ui
                 if (tr < arpBaseOffset || tr >= arpBaseOffset + kSeqRows)
                 {
                     const float iy = (tr >= arpBaseOffset + kSeqRows) ? (gridArea.getY() + 1.5f) : (gridArea.getBottom() - 4.5f);
-                    g.setColour (isHead ? juce::Colours::white : accent.withAlpha (0.75f));
+                    g.setColour (isHead ? juce::Colours::white : accent.withAlpha (0.78f));
                     g.fillRect (x + 1.0f, iy, std::max (2.0f, colW - 2.0f), 3.0f);
                     continue;
                 }
@@ -1011,13 +951,12 @@ namespace arp_ui
                 const float ny = gridArea.getY() + (float) rowFromTop * rowH + 1.5f;
                 const float padX = (numSteps > 32) ? 0.5f : 1.5f;
                 const float tieExtra = (stData.tie && c + 1 < numSteps) ? (colW * 0.25f) : 0.0f;
-                const float corner = (numSteps > 32) ? 1.5f : 3.0f;
                 auto noteRect = juce::Rectangle<float> (x + padX, ny, std::max (3.0f, colW - padX * 2.0f) + tieExtra, rowH - 3.0f);
 
                 if (isHead)
                 {
-                    g.setColour (accent.withAlpha (0.34f));
-                    g.fillRoundedRectangle (noteRect.expanded (2.0f), corner + 1.5f);
+                    g.setColour (accent.withAlpha (0.35f));
+                    g.fillRoundedRectangle (noteRect.expanded (2.0f), corner + 1.0f);
 
                     juce::ColourGradient grad (accent.interpolatedWith (juce::Colours::white, 0.68f), noteRect.getX(), noteRect.getY(),
                                                accent.brighter (0.25f), noteRect.getX(), noteRect.getBottom(), false);
@@ -1029,8 +968,10 @@ namespace arp_ui
                 }
                 else
                 {
-                    const float alpha = 0.44f + 0.44f * std::clamp (stData.velo1, 0.0f, 1.0f);
-                    g.setColour (accent.darker (0.12f).withAlpha (alpha));
+                    const float veloAlpha = 0.44f + 0.44f * std::clamp (stData.velo1, 0.0f, 1.0f);
+                    juce::ColourGradient grad (accent.darker (0.04f).withAlpha (veloAlpha), noteRect.getX(), noteRect.getY(),
+                                               accent.darker (0.30f).withAlpha (veloAlpha), noteRect.getX(), noteRect.getBottom(), false);
+                    g.setGradientFill (grad);
                     g.fillRoundedRectangle (noteRect, corner);
 
                     if (stData.slide)
@@ -1040,7 +981,7 @@ namespace arp_ui
                     }
                     else if (numSteps <= 48)
                     {
-                        g.setColour (accent.brighter (0.28f).withAlpha (0.78f));
+                        g.setColour (accent.brighter (0.30f).withAlpha (0.85f));
                         g.drawRoundedRectangle (noteRect, corner, 0.8f);
                     }
                 }
@@ -1067,24 +1008,23 @@ namespace arp_ui
                 g.fillRect (gridArea.getX(), y, gridArea.getWidth(), rowH);
 
                 auto keyRect = juce::Rectangle<float> (gutterArea.getX(), y + 0.5f, gutterArea.getWidth() - 1.0f, rowH - 1.0f);
-                g.setColour (blk ? juce::Colour (0xff141821) : (isC ? accent.withAlpha (0.34f) : juce::Colour (0xff2b3344)));
+                g.setColour (blk ? juce::Colour (0xff12151c) : (isC ? accent.withAlpha (0.24f) : juce::Colour (0xff252b38)));
                 g.fillRoundedRectangle (keyRect, 2.0f);
 
                 if (isC)
                 {
-                    g.setColour (accent.withAlpha (0.75f));
-                    g.drawRoundedRectangle (keyRect, 2.0f, 1.0f);
+                    g.setColour (accent.withAlpha (0.40f));
+                    g.drawRoundedRectangle (keyRect.reduced (0.3f), 2.0f, 0.8f);
                 }
                 else if (blk)
                 {
-                    g.setColour (juce::Colour (0xff252c3a));
-                    g.drawRoundedRectangle (keyRect, 2.0f, 0.8f);
+                    g.setColour (juce::Colour (0xff232936));
+                    g.drawRoundedRectangle (keyRect.reduced (0.3f), 2.0f, 0.6f);
                 }
 
-                g.setFont (juce::Font (juce::FontOptions (blk ? 10.0f * s : 10.8f * s, blk ? juce::Font::plain : juce::Font::bold)));
-                g.setColour (isC ? accent.interpolatedWith (juce::Colours::white, 0.45f)
-                                 : juce::Colours::white.withAlpha (blk ? 0.72f : 0.94f));
-                g.drawText (noteName (midiNote), keyRect.reduced (4.0f, 0.0f), juce::Justification::centredRight, false);
+                g.setFont (juce::Font (juce::FontOptions (8.8f * s, isC ? juce::Font::bold : juce::Font::plain)));
+                g.setColour (isC ? accent.brighter (0.32f) : juce::Colours::white.withAlpha (blk ? 0.48f : 0.80f));
+                g.drawText (noteName (midiNote), keyRect.reduced (3.0f, 0.0f), juce::Justification::centredRight, false);
 
                 g.setColour (isC ? accent.withAlpha (0.28f) : juce::Colour (0xff232936));
                 g.drawHorizontalLine (juce::roundToInt (y), gridArea.getX(), gridArea.getRight());
@@ -1102,7 +1042,7 @@ namespace arp_ui
                 {
                     g.setColour (accent.withAlpha (0.16f));
                     g.fillRect (x, gridArea.getY(), colW, gridArea.getHeight());
-                    g.setColour (accent.interpolatedWith (juce::Colours::white, 0.45f));
+                    g.setColour (accent.brighter (0.35f));
                     g.fillRect (x, gridArea.getY(), colW, 2.5f);
                 }
 
@@ -1111,7 +1051,7 @@ namespace arp_ui
             }
 
             const float padX = (numSteps > 32) ? 0.5f : 1.5f;
-            const float corner = (numSteps > 32) ? 1.5f : 3.0f;
+            const float corner = numSteps > 32 ? 1.5f : 3.0f;
             for (int c = 0; c < numSteps; ++c)
             {
                 const auto& stData = pattern.steps[(size_t) c];
@@ -1128,12 +1068,12 @@ namespace arp_ui
                     const int maxDrawLen = std::max (1, numSteps - c);
                     const int drawLen = std::clamp (static_cast<int> (slot.lengthSteps), 1, maxDrawLen);
                     const float nw = std::max (3.0f, (float) drawLen * colW - padX * 2.0f) + tieExtra;
-                    const bool noteIsPlaying = isPlaying && playheadStep >= c && playheadStep < c + drawLen;
+                    const bool noteIsPlaying = (isPlaying && playheadStep >= c && playheadStep < c + drawLen);
 
                     if (nn < seqBaseNote || nn >= seqBaseNote + kSeqRows)
                     {
                         const float iy = (nn >= seqBaseNote + kSeqRows) ? (gridArea.getY() + 1.5f) : (gridArea.getBottom() - 4.5f);
-                        g.setColour (noteIsPlaying ? juce::Colours::white : accent.withAlpha (0.55f));
+                        g.setColour (noteIsPlaying ? juce::Colours::white : accent.withAlpha (0.78f));
                         g.fillRect (x + padX, iy, nw, 2.5f);
                         continue;
                     }
@@ -1145,21 +1085,21 @@ namespace arp_ui
                     if (noteIsPlaying)
                     {
                         g.setColour (accent.withAlpha (0.36f));
-                        g.fillRoundedRectangle (noteRect.expanded (2.0f), corner + 1.5f);
+                        g.fillRoundedRectangle (noteRect.expanded (2.0f), corner + 1.0f);
 
                         juce::ColourGradient grad (accent.interpolatedWith (juce::Colours::white, 0.68f), noteRect.getX(), noteRect.getY(),
-                                                   accent.brighter (0.22f), noteRect.getX(), noteRect.getBottom(), false);
+                                                   accent.brighter (0.25f), noteRect.getX(), noteRect.getBottom(), false);
                         g.setGradientFill (grad);
                         g.fillRoundedRectangle (noteRect, corner);
 
-                        g.setColour (stData.slide ? juce::Colour (0xfffff2a6) : juce::Colours::white.withAlpha (0.94f));
+                        g.setColour (stData.slide ? juce::Colour (0xfffff2a6) : juce::Colours::white.withAlpha (0.92f));
                         g.drawRoundedRectangle (noteRect, corner, 1.4f);
                     }
                     else
                     {
-                        const float alpha = 0.44f + 0.42f * std::clamp (stData.velo1, 0.0f, 1.0f);
-                        juce::ColourGradient grad (accent.darker (0.04f).withAlpha (alpha), noteRect.getX(), noteRect.getY(),
-                                                   accent.darker (0.32f).withAlpha (alpha), noteRect.getX(), noteRect.getBottom(), false);
+                        const float veloAlpha = 0.44f + 0.44f * std::clamp (stData.velo1, 0.0f, 1.0f);
+                        juce::ColourGradient grad (accent.darker (0.04f).withAlpha (veloAlpha), noteRect.getX(), noteRect.getY(),
+                                                   accent.darker (0.30f).withAlpha (veloAlpha), noteRect.getX(), noteRect.getBottom(), false);
                         g.setGradientFill (grad);
                         g.fillRoundedRectangle (noteRect, corner);
 
@@ -1170,14 +1110,14 @@ namespace arp_ui
                         }
                         else
                         {
-                            g.setColour (accent.brighter (0.30f).withAlpha (0.78f));
+                            g.setColour (accent.brighter (0.30f).withAlpha (0.85f));
                             g.drawRoundedRectangle (noteRect, corner, 0.8f);
                         }
                     }
 
                     if (nw >= 18.0f)
                     {
-                        g.setColour (juce::Colours::white.withAlpha (noteIsPlaying ? 0.95f : 0.55f));
+                        g.setColour (juce::Colours::white.withAlpha (noteIsPlaying ? 0.95f : 0.65f));
                         g.fillRect (noteRect.getX() + 2.0f, noteRect.getY() + 2.0f, 1.5f, noteRect.getHeight() - 4.0f);
                         g.fillRect (noteRect.getRight() - 3.5f, noteRect.getY() + 2.0f, 1.5f, noteRect.getHeight() - 4.0f);
                     }
@@ -1190,8 +1130,8 @@ namespace arp_ui
                             juce::Rectangle<float> gutterArea,
                             float s)
         {
-            g.setColour (accent.withAlpha (0.85f));
-            g.setFont (juce::Font (juce::FontOptions (10.0f * s, juce::Font::bold)));
+            g.setColour (accent.withAlpha (0.88f));
+            g.setFont (juce::Font (juce::FontOptions (10.5f * s, juce::Font::bold)));
             g.drawText ("MIDI\nCLIP", gutterArea, juce::Justification::centred);
 
             const auto clip = engine->getMidiClipSlot().getMessageOwner();
@@ -1260,6 +1200,10 @@ namespace arp_ui
         float rulerDragStartY = 0.0f;
         int   rulerDragStartVal = 0;
 
+        int  autoScrollDir = 0;
+        int  autoScrollIntervalMs = 0;
+        int  lastDragStep = -1;
+
         bool arpDragging = false;
         bool arpDragMoved = false;
         bool arpWasExisting = false;
@@ -1271,9 +1215,6 @@ namespace arp_ui
         int  seqCurrentLen = 1;
         int  seqFixedEnd = -1;
         bool seqDragMoved = false;
-
-        int autoScrollDir = 0;
-        juce::Point<float> lastDragPos;
     };
 
     // =========================================================================
@@ -1317,8 +1258,8 @@ namespace arp_ui
             const auto laneArea = getLaneArea();
             const auto gutterArea = bounds.withWidth (gutterW).reduced (2.0f, 2.0f);
 
-            g.setColour (accent.withAlpha (0.95f));
-            g.setFont (juce::Font (juce::FontOptions (9.8f * s, juce::Font::bold)));
+            g.setColour (accent.withAlpha (0.92f));
+            g.setFont (juce::Font (juce::FontOptions (9.6f * s, juce::Font::bold)));
             g.drawText (title, gutterArea, juce::Justification::centred);
 
             if (engine == nullptr)
@@ -1327,12 +1268,13 @@ namespace arp_ui
             const auto& pattern = engine->getEditableBankFor (isSeq).slots[(size_t) slotIdx];
             const float colW = laneArea.getWidth() / (float) numSteps;
             const float padX = (numSteps > 32) ? 0.5f : 1.5f;
-            const float corner = (numSteps > 32) ? 1.0f : 2.0f;
+            const float corner = numSteps > 32 ? 1.0f : 2.0f;
 
             for (int c = 0; c < numSteps; ++c)
             {
                 const auto& st = pattern.steps[(size_t) c];
                 const float val = std::clamp (lane == 0 ? st.velo1 : st.velo2, 0.0f, 1.0f);
+                const bool barLit = isSeq || st.active;
                 const bool isHead = (isPlaying && c == playheadStep);
 
                 auto colRect = juce::Rectangle<float> (
@@ -1348,7 +1290,7 @@ namespace arp_ui
                 {
                     g.setColour (accent.withAlpha (0.20f));
                     g.fillRoundedRectangle (colRect, corner);
-                    g.setColour (accent.interpolatedWith (juce::Colours::white, 0.50f).withAlpha (0.85f));
+                    g.setColour (accent.interpolatedWith (juce::Colours::white, 0.55f).withAlpha (0.90f));
                     g.fillRect (colRect.getX(), colRect.getY(), colRect.getWidth(), 2.0f);
                 }
 
@@ -1360,40 +1302,41 @@ namespace arp_ui
 
                 if (isHead)
                 {
-                    if (st.active)
+                    if (barLit)
                     {
                         g.setColour (accent.withAlpha (0.30f));
-                        g.fillRoundedRectangle (bar.expanded (1.0f, 1.0f), corner + 0.8f);
+                        g.fillRoundedRectangle (bar.expanded (1.5f, 1.0f), corner + 0.5f);
+
+                        juce::ColourGradient grad (accent.interpolatedWith (juce::Colours::white, 0.68f), bar.getX(), bar.getY(),
+                                                   accent.interpolatedWith (juce::Colours::white, 0.36f), bar.getX(), bar.getBottom(), false);
+                        g.setGradientFill (grad);
+                        g.fillRoundedRectangle (bar, corner);
+
+                        g.setColour (juce::Colours::white.withAlpha (0.95f));
+                        g.fillRect (bar.getX(), bar.getY(), bar.getWidth(), std::min (2.0f, bar.getHeight()));
+
+                        g.setColour (juce::Colours::white.withAlpha (0.92f));
+                        g.drawRoundedRectangle (bar, corner, 1.1f);
                     }
-
-                    const float topWhite = st.active ? 0.68f : 0.36f;
-                    const float barAlpha = st.active ? 1.0f  : 0.62f;
-                    juce::ColourGradient grad (accent.interpolatedWith (juce::Colours::white, topWhite).withAlpha (barAlpha),
-                                               bar.getX(), bar.getY(),
-                                               accent.brighter (st.active ? 0.22f : 0.04f).withAlpha (barAlpha),
-                                               bar.getX(), bar.getBottom(), false);
-                    g.setGradientFill (grad);
-                    g.fillRoundedRectangle (bar, corner);
-
-                    if (st.active && bar.getHeight() >= 4.0f)
+                    else
                     {
-                        g.setColour (juce::Colours::white.withAlpha (0.88f));
-                        g.fillRect (bar.getX(), bar.getY(), bar.getWidth(), 2.0f);
+                        g.setColour (accent.withAlpha (0.45f));
+                        g.fillRoundedRectangle (bar, corner);
                     }
-
-                    g.setColour (accent.interpolatedWith (juce::Colours::white, 0.45f).withAlpha (st.active ? 0.95f : 0.55f));
-                    g.drawRoundedRectangle (bar, corner, 1.1f);
                 }
                 else
                 {
-                    g.setColour (st.active ? accent.darker (0.28f).withAlpha (0.72f)
-                                           : accent.darker (0.45f).withAlpha (0.18f));
-                    g.fillRoundedRectangle (bar, corner);
-
-                    if (st.active && numSteps <= 48 && bar.getHeight() >= 4.0f)
+                    if (barLit)
                     {
-                        g.setColour (accent.withAlpha (0.45f));
-                        g.fillRect (bar.getX(), bar.getY(), bar.getWidth(), 1.0f);
+                        g.setColour (accent.darker (0.28f).withAlpha (0.72f));
+                        g.fillRoundedRectangle (bar, corner);
+                        g.setColour (accent.brighter (0.15f).withAlpha (0.65f));
+                        g.fillRect (bar.getX(), bar.getY(), bar.getWidth(), std::min (1.0f, bar.getHeight()));
+                    }
+                    else
+                    {
+                        g.setColour (accent.darker (0.35f).withAlpha (0.24f));
+                        g.fillRoundedRectangle (bar, corner);
                     }
                 }
             }
