@@ -4,8 +4,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <vector>
 #include "ArpSystem.h"
 #include "ArpTypes.h"
 
@@ -17,7 +19,7 @@ namespace arp_ui
     inline constexpr int kGutterW    = 66;
     inline constexpr int kArpMinTr   = -24;
     inline constexpr int kArpMaxTr   = 24;
-    inline constexpr int kArpRefNote = 48; // C3 = 0 ARP
+    inline constexpr int kArpRefNote = 60; // C3 = MIDI 60 (Ableton Live) = 0 ARP
 
     inline juce::String noteName (int midiNote)
     {
@@ -25,7 +27,7 @@ namespace arp_ui
             "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
         };
         const int clamped = std::clamp (midiNote, 0, 127);
-        const int oct = (clamped / 12) - 1;
+        const int oct = (clamped / 12) - 2; // Ableton Live: MIDI 60 = C3
         return juce::String (kNames[clamped % 12]) + juce::String (oct);
     }
 
@@ -100,12 +102,20 @@ namespace arp_ui
                                 private juce::Timer
     {
     public:
+        ArpGridCanvas()
+        {
+            setWantsKeyboardFocus (true);
+        }
+
         ~ArpGridCanvas() override { stopTimer(); }
 
         std::function<void()> onPatternEdited;
+        std::function<void()> onClipEdited;
+        std::function<void()> onClipSelectionChanged;
         std::function<void (const juce::File&)> onMidiFileDropped;
         std::function<void (int)> onSeqBaseNoteChanged;
         std::function<void (int)> onArpBaseOffsetChanged;
+        std::function<void (int)> onClipBaseNoteChanged;
 
         void setContext (arp_core::ArpEngine* eng,
                          int slotIndex,
@@ -114,8 +124,11 @@ namespace arp_ui
                          bool playbackMode,
                          int seqBaseNoteIn,
                          int arpBaseOffsetIn,
+                         int clipBaseNoteIn,
                          juce::Colour col)
         {
+            const bool engineChanged = (engine != eng);
+            const bool modeChanged   = (isPlayback != playbackMode);
             engine        = eng;
             slotIdx       = std::clamp (slotIndex, 0, arp_core::kNumPatternSlots - 1);
             numSteps      = std::clamp (totalSteps, 1, arp_core::kMaxSteps);
@@ -123,7 +136,14 @@ namespace arp_ui
             isPlayback    = playbackMode;
             seqBaseNote   = std::clamp (seqBaseNoteIn, 0, 127 - kSeqRows);
             arpBaseOffset = std::clamp (arpBaseOffsetIn, kArpMinTr, kArpMaxTr - kSeqRows + 1);
+            clipBaseNote  = std::clamp (clipBaseNoteIn, 0, 127 - kSeqRows);
             accent        = col;
+
+            if (engineChanged || (modeChanged && ! isPlayback))
+            {
+                clipSelection.clear();
+                resetClipDragState();
+            }
             repaint();
         }
 
@@ -145,6 +165,182 @@ namespace arp_ui
                 dragHover = shouldShow;
                 repaint();
             }
+        }
+
+        void clearClipSelection()
+        {
+            clipSelection.clear();
+            resetClipDragState();
+            notifyClipSelectionChanged();
+            repaint();
+        }
+
+        void centerClipView()
+        {
+            if (engine == nullptr)
+                return;
+            const auto clip = engine->getMidiClipSlot().getMessageOwner();
+            if (clip == nullptr || clip->noteCount <= 0)
+                return;
+            int mn = 60, mx = 60;
+            clip->getPitchBounds (mn, mx);
+            const int target = std::clamp ((mn + mx - kSeqRows) / 2, 0, 127 - kSeqRows);
+            if (target != clipBaseNote)
+            {
+                clipBaseNote = target;
+                if (onClipBaseNoteChanged)
+                    onClipBaseNoteChanged (clipBaseNote);
+            }
+            repaint();
+        }
+
+        bool hasClipSelection() const noexcept { return ! clipSelection.empty(); }
+        bool hasClipClipboard() const noexcept { return ! clipClipboard.empty(); }
+
+        void selectAllClipNotes()
+        {
+            if (engine == nullptr)
+                return;
+            const auto clip = engine->getMidiClipSlot().getMessageOwner();
+            clipSelection.clear();
+            if (clip != nullptr)
+            {
+                for (int i = 0; i < clip->noteCount; ++i)
+                    clipSelection.push_back (i);
+            }
+            notifyClipSelectionChanged();
+            repaint();
+        }
+
+        void copySelectedClipNotes()
+        {
+            if (engine == nullptr || clipSelection.empty())
+                return;
+            const auto clip = engine->getMidiClipSlot().getMessageOwner();
+            if (clip == nullptr || clip->noteCount <= 0)
+                return;
+
+            double minStart = 1.0e12;
+            double maxEnd   = 0.0;
+            std::vector<arp_core::MidiClipNote> temp;
+            temp.reserve (clipSelection.size());
+
+            for (int idx : clipSelection)
+            {
+                if (idx >= 0 && idx < clip->noteCount)
+                {
+                    const auto& n = clip->notes[static_cast<size_t> (idx)];
+                    minStart = std::min (minStart, n.startPpq);
+                    maxEnd   = std::max (maxEnd, n.endPpq);
+                    temp.push_back (n);
+                }
+            }
+            if (temp.empty())
+                return;
+
+            clipClipboard.clear();
+            clipClipboard.reserve (temp.size());
+            for (auto n : temp)
+            {
+                n.startPpq -= minStart;
+                n.endPpq   -= minStart;
+                clipClipboard.push_back (n);
+            }
+            clipClipboardSpan = std::max (arp_core::kMinClipNoteLenPpq, maxEnd - minStart);
+            notifyClipSelectionChanged();
+        }
+
+        void pasteClipNotes()
+        {
+            if (engine == nullptr || clipClipboard.empty())
+                return;
+
+            const auto current = engine->getMidiClipSlot().getMessageOwner();
+            auto next = (current != nullptr)
+                            ? current->clone()
+                            : arp_core::MidiClipData::createEmpty (4.0, "Custom Clip");
+
+            double pasteOrigin = 0.0;
+            if (current != nullptr && current->noteCount > 0)
+            {
+                if (! clipSelection.empty())
+                {
+                    double maxSelEnd = 0.0;
+                    for (int idx : clipSelection)
+                        if (idx >= 0 && idx < current->noteCount)
+                            maxSelEnd = std::max (maxSelEnd, current->notes[static_cast<size_t> (idx)].endPpq);
+                    pasteOrigin = std::ceil (maxSelEnd / arp_core::kClipSnapPpq) * arp_core::kClipSnapPpq;
+                }
+                else
+                {
+                    double maxAllEnd = 0.0;
+                    for (int i = 0; i < current->noteCount; ++i)
+                        maxAllEnd = std::max (maxAllEnd, current->notes[static_cast<size_t> (i)].endPpq);
+                    pasteOrigin = std::ceil (maxAllEnd / arp_core::kClipSnapPpq) * arp_core::kClipSnapPpq;
+                }
+            }
+
+            if (pasteOrigin + clipClipboardSpan > arp_core::kMaxClipLoopPpq)
+                pasteOrigin = std::max (0.0, arp_core::kMaxClipLoopPpq - clipClipboardSpan);
+
+            const double requiredEnd = pasteOrigin + clipClipboardSpan;
+            if (requiredEnd > next->loopLengthPpq)
+                next->loopLengthPpq = std::clamp (std::ceil (requiredEnd), 1.0, arp_core::kMaxClipLoopPpq);
+
+            std::vector<TaggedClipNote> tagged;
+            tagged.reserve (static_cast<size_t> (next->noteCount) + clipClipboard.size());
+            for (int i = 0; i < next->noteCount; ++i)
+                tagged.push_back ({ next->notes[static_cast<size_t> (i)], false });
+
+            for (const auto& srcNote : clipClipboard)
+            {
+                if (static_cast<int> (tagged.size()) >= arp_core::kMaxClipNotes)
+                    break;
+                arp_core::MidiClipNote pasted = srcNote;
+                pasted.startPpq = std::max (0.0, pasteOrigin + srcNote.startPpq);
+                pasted.endPpq   = std::max (pasted.startPpq + arp_core::kMinClipNoteLenPpq,
+                                            pasteOrigin + srcNote.endPpq);
+                pasted.endPpq   = std::min (pasted.endPpq, next->loopLengthPpq);
+                if (pasted.endPpq <= pasted.startPpq + 1.0e-6)
+                    continue;
+                tagged.push_back ({ pasted, true });
+            }
+
+            publishTaggedClip (std::move (next), tagged);
+        }
+
+        void deleteSelectedClipNotes()
+        {
+            if (engine == nullptr || clipSelection.empty())
+                return;
+            const auto current = engine->getMidiClipSlot().getMessageOwner();
+            if (current == nullptr || current->noteCount <= 0)
+                return;
+
+            std::vector<std::uint8_t> removeMask (static_cast<size_t> (current->noteCount), 0);
+            for (int idx : clipSelection)
+                if (idx >= 0 && idx < current->noteCount)
+                    removeMask[static_cast<size_t> (idx)] = 1;
+
+            auto next = current->clone();
+            int write = 0;
+            for (int i = 0; i < current->noteCount; ++i)
+            {
+                if (removeMask[static_cast<size_t> (i)] == 0)
+                    next->notes[static_cast<size_t> (write++)] = current->notes[static_cast<size_t> (i)];
+            }
+            next->noteCount = write;
+            clipSelection.clear();
+
+            if (next->noteCount == 0)
+                engine->clearMidiClip();
+            else
+                engine->publishMidiClip (std::move (next));
+
+            notifyClipSelectionChanged();
+            if (onClipEdited)
+                onClipEdited();
+            repaint();
         }
 
         bool isInterestedInFileDrag (const juce::StringArray& files) override
@@ -177,6 +373,68 @@ namespace arp_ui
             }
         }
 
+        bool keyPressed (const juce::KeyPress& key) override
+        {
+            if (! isPlayback || engine == nullptr)
+                return false;
+
+            const auto mods = key.getModifiers();
+            const int kc = key.getKeyCode();
+
+            if (kc == juce::KeyPress::deleteKey || kc == juce::KeyPress::backspaceKey)
+            {
+                deleteSelectedClipNotes();
+                return true;
+            }
+
+            if (mods.isCommandDown())
+            {
+                if (kc == 'c' || kc == 'C')
+                {
+                    copySelectedClipNotes();
+                    return true;
+                }
+                if (kc == 'v' || kc == 'V')
+                {
+                    pasteClipNotes();
+                    return true;
+                }
+                if (kc == 'a' || kc == 'A')
+                {
+                    selectAllClipNotes();
+                    return true;
+                }
+            }
+
+            if (! clipSelection.empty())
+            {
+                if (kc == juce::KeyPress::upKey)
+                {
+                    nudgeSelectedClipNotes (0.0, mods.isShiftDown() ? 12 : 1);
+                    return true;
+                }
+                if (kc == juce::KeyPress::downKey)
+                {
+                    nudgeSelectedClipNotes (0.0, mods.isShiftDown() ? -12 : -1);
+                    return true;
+                }
+                if (kc == juce::KeyPress::leftKey)
+                {
+                    const double step = mods.isAltDown() ? arp_core::kMinClipNoteLenPpq : arp_core::kClipSnapPpq;
+                    nudgeSelectedClipNotes (-step, 0);
+                    return true;
+                }
+                if (kc == juce::KeyPress::rightKey)
+                {
+                    const double step = mods.isAltDown() ? arp_core::kMinClipNoteLenPpq : arp_core::kClipSnapPpq;
+                    nudgeSelectedClipNotes (step, 0);
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         void paint (juce::Graphics& g) override
         {
             const auto bounds = getLocalBounds().toFloat();
@@ -195,8 +453,7 @@ namespace arp_ui
 
             if (isPlayback)
             {
-                paintPlayback (g, bounds.withTrimmedLeft (gutterW).reduced (4.0f, 4.0f),
-                               bounds.withWidth (gutterW).reduced (2.0f, 4.0f), s);
+                paintPlayback (g, headerArea, gridArea, gutterArea, s);
             }
             else
             {
@@ -205,13 +462,13 @@ namespace arp_ui
                     paintSeq (g, gridArea, gutterArea, s);
                 else
                     paintArp (g, gridArea, gutterArea, s);
+            }
 
-                if (autoScrollDir != 0)
-                {
-                    g.setColour (accent.withAlpha (0.85f));
-                    const float edgeY = (autoScrollDir > 0) ? gridArea.getY() : (gridArea.getBottom() - 3.0f);
-                    g.fillRect (gridArea.getX(), edgeY, gridArea.getWidth(), 3.0f);
-                }
+            if (autoScrollDir != 0)
+            {
+                g.setColour (accent.withAlpha (0.85f));
+                const float edgeY = (autoScrollDir > 0) ? gridArea.getY() : (gridArea.getBottom() - 3.0f);
+                g.fillRect (gridArea.getX(), edgeY, gridArea.getWidth(), 3.0f);
             }
 
             if (dragHover)
@@ -228,7 +485,7 @@ namespace arp_ui
 
         void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
         {
-            if (isPlayback || std::abs (wheel.deltaY) < 0.001f)
+            if (std::abs (wheel.deltaY) < 0.001f)
                 return;
 
             const int step = e.mods.isShiftDown() ? 12 : (std::abs (wheel.deltaY) > 0.3f ? 2 : 1);
@@ -238,7 +495,7 @@ namespace arp_ui
 
         void mouseMove (const juce::MouseEvent& e) override
         {
-            if (isPlayback || engine == nullptr)
+            if (engine == nullptr)
             {
                 setMouseCursor (juce::MouseCursor::NormalCursor);
                 return;
@@ -258,21 +515,33 @@ namespace arp_ui
                 return;
             }
 
-            if (isSeq)
+            const auto gridArea = getGridArea();
+            if (isPlayback)
             {
-                const auto gridArea = getGridArea();
                 if (gridArea.contains (e.position))
                 {
-                    int hitStart = -1, hitNote = -1, hitLen = 1;
-                    SeqHitZone zone = SeqHitZone::None;
-                    if (findSeqNoteHit (e.position, gridArea, hitStart, hitNote, hitLen, zone))
+                    int hitIdx = -1;
+                    ClipHitZone zone = ClipHitZone::None;
+                    if (findClipNoteHit (e.position, gridArea, hitIdx, zone)
+                        && (zone == ClipHitZone::LeftEdge || zone == ClipHitZone::RightEdge))
                     {
-                        if (zone == SeqHitZone::LeftEdge || zone == SeqHitZone::RightEdge)
-                        {
-                            setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
-                            return;
-                        }
+                        setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+                        return;
                     }
+                }
+                setMouseCursor (juce::MouseCursor::NormalCursor);
+                return;
+            }
+
+            if (isSeq && gridArea.contains (e.position))
+            {
+                int hitStart = -1, hitNote = -1, hitLen = 1;
+                SeqHitZone zone = SeqHitZone::None;
+                if (findSeqNoteHit (e.position, gridArea, hitStart, hitNote, hitLen, zone)
+                    && (zone == SeqHitZone::LeftEdge || zone == SeqHitZone::RightEdge))
+                {
+                    setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+                    return;
                 }
             }
 
@@ -290,7 +559,9 @@ namespace arp_ui
 
         void mouseDown (const juce::MouseEvent& e) override
         {
-            if (engine == nullptr || isPlayback)
+            grabKeyboardFocus();
+
+            if (engine == nullptr)
                 return;
 
             const auto gutterArea = getGutterArea();
@@ -298,13 +569,19 @@ namespace arp_ui
             {
                 rulerDragging     = true;
                 rulerDragStartY   = e.position.y;
-                rulerDragStartVal = isSeq ? seqBaseNote : arpBaseOffset;
+                rulerDragStartVal = isPlayback ? clipBaseNote : (isSeq ? seqBaseNote : arpBaseOffset);
                 return;
             }
 
             const auto gridArea = getGridArea();
             if (! gridArea.contains (e.position))
                 return;
+
+            if (isPlayback)
+            {
+                handleClipMouseDown (e, gridArea);
+                return;
+            }
 
             const int stepIdx = getStepAtX (e.position.x, gridArea);
             if (stepIdx < 0 || stepIdx >= numSteps)
@@ -391,7 +668,7 @@ namespace arp_ui
 
         void mouseDrag (const juce::MouseEvent& e) override
         {
-            if (engine == nullptr || isPlayback)
+            if (engine == nullptr)
                 return;
 
             if (rulerDragging)
@@ -400,7 +677,17 @@ namespace arp_ui
                 const float rowH = std::max (6.0f, gutterArea.getHeight() / (float) kSeqRows);
                 const int deltaRows = juce::roundToInt ((e.position.y - rulerDragStartY) / rowH);
                 const int target = rulerDragStartVal + deltaRows;
-                if (isSeq)
+                if (isPlayback)
+                {
+                    const int clamped = std::clamp (target, 0, 127 - kSeqRows);
+                    if (clamped != clipBaseNote)
+                    {
+                        clipBaseNote = clamped;
+                        if (onClipBaseNoteChanged) onClipBaseNoteChanged (clipBaseNote);
+                        repaint();
+                    }
+                }
+                else if (isSeq)
                 {
                     const int clamped = std::clamp (target, 0, 127 - kSeqRows);
                     if (clamped != seqBaseNote)
@@ -424,6 +711,12 @@ namespace arp_ui
             }
 
             const auto gridArea = getGridArea();
+
+            if (isPlayback)
+            {
+                handleClipMouseDrag (e, gridArea);
+                return;
+            }
 
             if (! isSeq && arpDragging)
             {
@@ -491,6 +784,13 @@ namespace arp_ui
         {
             stopAutoScroll();
 
+            if (isPlayback)
+            {
+                resetClipDragState();
+                repaint();
+                return;
+            }
+
             if (engine != nullptr)
             {
                 if (! isSeq && arpDragging && arpWasExisting && ! arpDragMoved && arpLastStep >= 0 && arpLastStep < numSteps)
@@ -527,12 +827,27 @@ namespace arp_ui
 
         void mouseDoubleClick (const juce::MouseEvent& e) override
         {
-            if (engine == nullptr || isPlayback)
+            if (engine == nullptr)
                 return;
 
             const auto gridArea = getGridArea();
             if (! gridArea.contains (e.position))
                 return;
+
+            if (isPlayback)
+            {
+                // Evita borrar al instante una nota recien creada por doble clic en espacio vacio
+                if (juce::Time::getMillisecondCounter() - lastClipCreatedMs < 350)
+                    return;
+
+                int hitIdx = -1;
+                ClipHitZone zone = ClipHitZone::None;
+                if (findClipNoteHit (e.position, gridArea, hitIdx, zone))
+                {
+                    deleteClipNoteAtIndex (hitIdx);
+                }
+                return;
+            }
 
             auto& pattern = engine->getEditableBankFor (isSeq).slots[(size_t) slotIdx];
 
@@ -558,16 +873,462 @@ namespace arp_ui
                 commit();
             }
         }
+private:
+        enum class SeqHitZone   { None, LeftEdge, Body, RightEdge };
+        enum class SeqDragMode  { None, MoveOrDelete, ResizeLeft, ResizeRight };
+        enum class ClipHitZone  { None, LeftEdge, Body, RightEdge };
+        enum class ClipDragMode { None, Move, ResizeLeft, ResizeRight, Marquee };
 
-    private:
-        enum class SeqHitZone  { None, LeftEdge, Body, RightEdge };
-        enum class SeqDragMode { None, MoveOrDelete, ResizeLeft, ResizeRight };
+        struct TaggedClipNote
+        {
+            arp_core::MidiClipNote note;
+            bool selected = false;
+        };
+
+        void notifyClipSelectionChanged()
+        {
+            if (onClipSelectionChanged)
+                onClipSelectionChanged();
+        }
+
+        void resetClipDragState()
+        {
+            clipDragMode = ClipDragMode::None;
+            clipDragSnapshot.reset();
+            clipDragMask.clear();
+            clipDragLastDeltaPpq  = 0.0;
+            clipDragLastDeltaSemi = 0;
+            clipDragFreeTiming    = false;
+            rulerDragging         = false;
+        }
+
+        double getClipLoopLen() const noexcept
+        {
+            if (engine != nullptr)
+                if (const auto clip = engine->getMidiClipSlot().getMessageOwner())
+                    return std::max (0.25, clip->loopLengthPpq);
+            return 4.0;
+        }
+
+        double snapClipPpq (double rawPpq, bool freeTiming) const noexcept
+        {
+            const double grid = freeTiming ? arp_core::kMinClipNoteLenPpq : arp_core::kClipSnapPpq;
+            return std::round (rawPpq / grid) * grid;
+        }
+
+        int getClipMidiNoteAtY (float py, juce::Rectangle<float> gridArea) const noexcept
+        {
+            const float norm = (py - gridArea.getY()) / std::max (1.0f, gridArea.getHeight());
+            const int rowFromTop = std::clamp ((int) std::floor (norm * (float) kSeqRows), 0, kSeqRows - 1);
+            return std::clamp (clipBaseNote + (kSeqRows - 1 - rowFromTop), 0, 127);
+        }
+
+        double getClipPpqAtX (float px, juce::Rectangle<float> gridArea, double lenPpq) const noexcept
+        {
+            const double norm = std::clamp ((double) (px - gridArea.getX()) / std::max (1.0, (double) gridArea.getWidth()), 0.0, 1.0);
+            return norm * lenPpq;
+        }
+
+        bool isClipNoteSelected (int idx) const noexcept
+        {
+            for (int s : clipSelection)
+                if (s == idx)
+                    return true;
+            return false;
+        }
+
+        void publishTaggedClip (std::shared_ptr<arp_core::MidiClipData> next,
+                                std::vector<TaggedClipNote>& tagged)
+        {
+            std::sort (tagged.begin(), tagged.end(),
+                       [] (const TaggedClipNote& a, const TaggedClipNote& b)
+                       {
+                           return (a.note.startPpq < b.note.startPpq)
+                               || (a.note.startPpq == b.note.startPpq && a.note.note < b.note.note);
+                       });
+
+            const int count = std::min (static_cast<int> (tagged.size()), arp_core::kMaxClipNotes);
+            next->noteCount = count;
+            clipSelection.clear();
+            for (int i = 0; i < count; ++i)
+            {
+                next->notes[static_cast<size_t> (i)] = tagged[static_cast<size_t> (i)].note;
+                if (tagged[static_cast<size_t> (i)].selected)
+                    clipSelection.push_back (i);
+            }
+
+            engine->publishMidiClip (std::move (next));
+            notifyClipSelectionChanged();
+            if (onClipEdited)
+                onClipEdited();
+            repaint();
+        }
+
+        void deleteClipNoteAtIndex (int index)
+        {
+            if (engine == nullptr)
+                return;
+            const auto current = engine->getMidiClipSlot().getMessageOwner();
+            if (current == nullptr || index < 0 || index >= current->noteCount)
+                return;
+
+            auto next = current->clone();
+            next->removeNote (index);
+            clipSelection.clear();
+            if (next->noteCount == 0)
+                engine->clearMidiClip();
+            else
+                engine->publishMidiClip (std::move (next));
+
+            notifyClipSelectionChanged();
+            if (onClipEdited)
+                onClipEdited();
+            repaint();
+        }
+
+        void nudgeSelectedClipNotes (double deltaPpq, int deltaSemi)
+        {
+            if (engine == nullptr || clipSelection.empty())
+                return;
+            const auto current = engine->getMidiClipSlot().getMessageOwner();
+            if (current == nullptr || current->noteCount <= 0)
+                return;
+
+            std::vector<std::uint8_t> mask (static_cast<size_t> (current->noteCount), 0);
+            for (int idx : clipSelection)
+                if (idx >= 0 && idx < current->noteCount)
+                    mask[static_cast<size_t> (idx)] = 1;
+
+            applyClipTransform (current, mask, ClipDragMode::Move, deltaPpq, deltaSemi);
+        }
+
+        void applyClipTransform (const std::shared_ptr<const arp_core::MidiClipData>& baseClip,
+                                 const std::vector<std::uint8_t>& mask,
+                                 ClipDragMode mode,
+                                 double rawDeltaPpq,
+                                 int rawDeltaSemi)
+        {
+            if (baseClip == nullptr || engine == nullptr)
+                return;
+
+            const double len = std::max (0.25, baseClip->loopLengthPpq);
+            double deltaPpq = rawDeltaPpq;
+            int deltaSemi = rawDeltaSemi;
+
+            if (mode == ClipDragMode::Move)
+            {
+                double minStart = len;
+                double maxEnd   = 0.0;
+                int minNote = 127;
+                int maxNote = 0;
+                bool any = false;
+                for (int i = 0; i < baseClip->noteCount; ++i)
+                {
+                    if (i < static_cast<int> (mask.size()) && mask[static_cast<size_t> (i)] != 0)
+                    {
+                        const auto& n = baseClip->notes[static_cast<size_t> (i)];
+                        minStart = std::min (minStart, n.startPpq);
+                        maxEnd   = std::max (maxEnd, n.endPpq);
+                        minNote  = std::min (minNote, static_cast<int> (n.note));
+                        maxNote  = std::max (maxNote, static_cast<int> (n.note));
+                        any = true;
+                    }
+                }
+                if (! any)
+                    return;
+
+                deltaPpq  = std::clamp (deltaPpq, -minStart, len - maxEnd);
+                deltaSemi = std::clamp (deltaSemi, -minNote, 127 - maxNote);
+            }
+
+            auto next = baseClip->clone();
+            std::vector<TaggedClipNote> tagged;
+            tagged.reserve (static_cast<size_t> (baseClip->noteCount));
+
+            for (int i = 0; i < baseClip->noteCount; ++i)
+            {
+                auto n = baseClip->notes[static_cast<size_t> (i)];
+                const bool sel = (i < static_cast<int> (mask.size()) && mask[static_cast<size_t> (i)] != 0);
+                if (sel)
+                {
+                    if (mode == ClipDragMode::Move)
+                    {
+                        n.startPpq = std::max (0.0, n.startPpq + deltaPpq);
+                        n.endPpq   = std::min (len, std::max (n.startPpq + arp_core::kMinClipNoteLenPpq, n.endPpq + deltaPpq));
+                        n.note     = static_cast<std::uint8_t> (std::clamp (static_cast<int> (n.note) + deltaSemi, 0, 127));
+                    }
+                    else if (mode == ClipDragMode::ResizeRight)
+                    {
+                        const double newEnd = std::clamp (n.endPpq + deltaPpq, n.startPpq + arp_core::kMinClipNoteLenPpq, len);
+                        n.endPpq = newEnd;
+                        clipDefaultLenPpq = std::clamp (newEnd - n.startPpq, arp_core::kMinClipNoteLenPpq, 4.0);
+                    }
+                    else if (mode == ClipDragMode::ResizeLeft)
+                    {
+                        const double newStart = std::clamp (n.startPpq + deltaPpq, 0.0, n.endPpq - arp_core::kMinClipNoteLenPpq);
+                        n.startPpq = newStart;
+                        clipDefaultLenPpq = std::clamp (n.endPpq - newStart, arp_core::kMinClipNoteLenPpq, 4.0);
+                    }
+                }
+                tagged.push_back ({ n, sel });
+            }
+
+            publishTaggedClip (std::move (next), tagged);
+        }
+
+        void beginClipDrag (ClipDragMode mode,
+                            const std::shared_ptr<const arp_core::MidiClipData>& clip,
+                            juce::Point<float> pos,
+                            juce::Rectangle<float> gridArea)
+        {
+            if (clip == nullptr)
+                return;
+            clipDragMode          = mode;
+            clipDragSnapshot      = clip->clone();
+            clipDragStartPpq      = getClipPpqAtX (pos.x, gridArea, std::max (0.25, clip->loopLengthPpq));
+            clipDragStartNote     = getClipMidiNoteAtY (pos.y, gridArea);
+            clipDragLastDeltaPpq  = 0.0;
+            clipDragLastDeltaSemi = 0;
+            clipDragMask.assign (static_cast<size_t> (clip->noteCount), 0);
+            for (int idx : clipSelection)
+                if (idx >= 0 && idx < clip->noteCount)
+                    clipDragMask[static_cast<size_t> (idx)] = 1;
+        }
+
+        bool findClipNoteHit (juce::Point<float> pos,
+                              juce::Rectangle<float> gridArea,
+                              int& outIndex,
+                              ClipHitZone& outZone) const noexcept
+        {
+            if (engine == nullptr)
+                return false;
+            const auto clip = engine->getMidiClipSlot().getMessageOwner();
+            if (clip == nullptr || clip->noteCount <= 0)
+                return false;
+
+            const double lenPpq = std::max (0.25, clip->loopLengthPpq);
+            const float rowH = gridArea.getHeight() / (float) kSeqRows;
+
+            for (int i = clip->noteCount - 1; i >= 0; --i)
+            {
+                const auto& n = clip->notes[static_cast<size_t> (i)];
+                const int nn = static_cast<int> (n.note);
+                if (nn < clipBaseNote || nn >= clipBaseNote + kSeqRows)
+                    continue;
+
+                const float x1 = gridArea.getX() + gridArea.getWidth() * static_cast<float> (n.startPpq / lenPpq);
+                const float x2 = gridArea.getX() + gridArea.getWidth() * static_cast<float> (n.endPpq / lenPpq);
+                const float nw = std::max (5.0f, x2 - x1 - 1.0f);
+                const int rowFromTop = (kSeqRows - 1) - (nn - clipBaseNote);
+                const float ny = gridArea.getY() + static_cast<float> (rowFromTop) * rowH + 1.0f;
+                auto rect = juce::Rectangle<float> (x1, ny, nw, rowH - 2.0f);
+
+                if (rect.contains (pos))
+                {
+                    outIndex = i;
+                    const float edge = std::clamp (nw * 0.28f, 4.0f, 9.0f);
+                    if (nw >= 10.0f && pos.x >= rect.getRight() - edge)
+                        outZone = ClipHitZone::RightEdge;
+                    else if (nw >= 10.0f && pos.x <= rect.getX() + edge)
+                        outZone = ClipHitZone::LeftEdge;
+                    else
+                        outZone = ClipHitZone::Body;
+                    return true;
+                }
+            }
+            outIndex = -1;
+            outZone  = ClipHitZone::None;
+            return false;
+        }
+
+        void handleClipMouseDown (const juce::MouseEvent& e, juce::Rectangle<float> gridArea)
+        {
+            const auto clip = engine->getMidiClipSlot().getMessageOwner();
+
+            int hitIdx = -1;
+            ClipHitZone zone = ClipHitZone::None;
+            const bool hitNote = findClipNoteHit (e.position, gridArea, hitIdx, zone);
+
+            if (e.mods.isRightButtonDown())
+            {
+                if (hitNote)
+                    deleteClipNoteAtIndex (hitIdx);
+                return;
+            }
+
+            if (hitNote && clip != nullptr)
+            {
+                if (e.mods.isShiftDown())
+                {
+                    auto it = std::find (clipSelection.begin(), clipSelection.end(), hitIdx);
+                    if (it != clipSelection.end())
+                        clipSelection.erase (it);
+                    else
+                        clipSelection.push_back (hitIdx);
+                    notifyClipSelectionChanged();
+                    repaint();
+                    return;
+                }
+
+                if (! isClipNoteSelected (hitIdx))
+                {
+                    clipSelection.clear();
+                    clipSelection.push_back (hitIdx);
+                    notifyClipSelectionChanged();
+                }
+
+                const ClipDragMode mode = (zone == ClipHitZone::RightEdge)
+                                              ? ClipDragMode::ResizeRight
+                                              : ((zone == ClipHitZone::LeftEdge)
+                                                     ? ClipDragMode::ResizeLeft
+                                                     : ClipDragMode::Move);
+                beginClipDrag (mode, clip, e.position, gridArea);
+                repaint();
+                return;
+            }
+
+            // Clic en espacio vacio + Shift -> caja de seleccion (marquee)
+            if (e.mods.isShiftDown())
+            {
+                clipSelection.clear();
+                clipDragMode  = ClipDragMode::Marquee;
+                marqueeStart  = e.position;
+                marqueeEnd    = e.position;
+                notifyClipSelectionChanged();
+                repaint();
+                return;
+            }
+
+            // Clic en espacio vacio -> crear nueva nota (y crear clip de 1 compas si no habia)
+            auto next = (clip != nullptr)
+                            ? clip->clone()
+                            : arp_core::MidiClipData::createEmpty (4.0, "Custom Clip");
+
+            const double len = std::max (0.25, next->loopLengthPpq);
+            const bool freeTiming = e.mods.isAltDown();
+            const double gridStep = freeTiming ? arp_core::kMinClipNoteLenPpq : arp_core::kClipSnapPpq;
+            const double rawPpq = getClipPpqAtX (e.position.x, gridArea, len);
+            double startPpq = std::floor (rawPpq / gridStep) * gridStep;
+            startPpq = std::clamp (startPpq, 0.0, std::max (0.0, len - arp_core::kMinClipNoteLenPpq));
+            const double endPpq = std::min (len, startPpq + std::max (arp_core::kMinClipNoteLenPpq, clipDefaultLenPpq));
+            const int midiNote = getClipMidiNoteAtY (e.position.y, gridArea);
+
+            const int insertedIdx = next->addNote (startPpq, endPpq, midiNote, 0.85f);
+            if (insertedIdx < 0)
+                return;
+
+            lastClipCreatedMs = juce::Time::getMillisecondCounter();
+            std::shared_ptr<const arp_core::MidiClipData> published = next;
+            engine->publishMidiClip (published);
+
+            clipSelection.clear();
+            clipSelection.push_back (insertedIdx);
+            beginClipDrag (ClipDragMode::ResizeRight, published, e.position, gridArea);
+            clipDragStartPpq = endPpq; // permite arrastrar el borde derecho desde el primer pixel
+            notifyClipSelectionChanged();
+            if (onClipEdited)
+                onClipEdited();
+            repaint();
+        }
+
+        void handleClipMouseDrag (const juce::MouseEvent& e, juce::Rectangle<float> gridArea)
+        {
+            if (clipDragMode == ClipDragMode::None)
+                return;
+
+            if (clipDragMode == ClipDragMode::Marquee)
+            {
+                marqueeEnd = e.position;
+                const auto clip = engine->getMidiClipSlot().getMessageOwner();
+                clipSelection.clear();
+                if (clip != nullptr && clip->noteCount > 0)
+                {
+                    const auto box = juce::Rectangle<float>::leftTopRightBottom (
+                        std::min (marqueeStart.x, marqueeEnd.x),
+                        std::min (marqueeStart.y, marqueeEnd.y),
+                        std::max (marqueeStart.x, marqueeEnd.x),
+                        std::max (marqueeStart.y, marqueeEnd.y));
+                    const double lenPpq = std::max (0.25, clip->loopLengthPpq);
+                    const float rowH = gridArea.getHeight() / (float) kSeqRows;
+
+                    for (int i = 0; i < clip->noteCount; ++i)
+                    {
+                        const auto& n = clip->notes[static_cast<size_t> (i)];
+                        const int nn = static_cast<int> (n.note);
+                        if (nn < clipBaseNote || nn >= clipBaseNote + kSeqRows)
+                            continue;
+                        const float x1 = gridArea.getX() + gridArea.getWidth() * static_cast<float> (n.startPpq / lenPpq);
+                        const float x2 = gridArea.getX() + gridArea.getWidth() * static_cast<float> (n.endPpq / lenPpq);
+                        const int rowFromTop = (kSeqRows - 1) - (nn - clipBaseNote);
+                        const float ny = gridArea.getY() + static_cast<float> (rowFromTop) * rowH + 1.0f;
+                        auto rect = juce::Rectangle<float> (x1, ny, std::max (4.0f, x2 - x1 - 1.0f), rowH - 2.0f);
+                        if (rect.intersects (box))
+                            clipSelection.push_back (i);
+                    }
+                }
+                notifyClipSelectionChanged();
+                repaint();
+                return;
+            }
+
+            if (clipDragSnapshot == nullptr)
+                return;
+
+            const double lenPpq = std::max (0.25, clipDragSnapshot->loopLengthPpq);
+            const bool freeTiming = e.mods.isAltDown();
+            clipDragFreeTiming = freeTiming;
+
+            const double curPpq = getClipPpqAtX (e.position.x, gridArea, lenPpq);
+            const double deltaPpq = snapClipPpq (curPpq - clipDragStartPpq, freeTiming);
+
+            if (clipDragMode == ClipDragMode::Move)
+            {
+                updateAutoScroll (e.position.y, gridArea);
+                const int curNote = getClipMidiNoteAtY (e.position.y, gridArea);
+                const int deltaSemi = curNote - clipDragStartNote;
+                if (std::abs (deltaPpq - clipDragLastDeltaPpq) > 1.0e-6 || deltaSemi != clipDragLastDeltaSemi)
+                {
+                    clipDragLastDeltaPpq  = deltaPpq;
+                    clipDragLastDeltaSemi = deltaSemi;
+                    applyClipTransform (clipDragSnapshot, clipDragMask, ClipDragMode::Move, deltaPpq, deltaSemi);
+                }
+                return;
+            }
+
+            stopAutoScroll();
+            if (std::abs (deltaPpq - clipDragLastDeltaPpq) > 1.0e-6)
+            {
+                clipDragLastDeltaPpq = deltaPpq;
+                applyClipTransform (clipDragSnapshot, clipDragMask, clipDragMode, deltaPpq, 0);
+            }
+        }
 
         void timerCallback() override
         {
-            if (engine == nullptr || isPlayback || autoScrollDir == 0)
+            if (engine == nullptr || autoScrollDir == 0)
             {
                 stopAutoScroll();
+                return;
+            }
+
+            if (isPlayback && clipDragMode == ClipDragMode::Move && clipDragSnapshot != nullptr)
+            {
+                const int prevBase = clipBaseNote;
+                shiftScaleBy (autoScrollDir);
+                if (clipBaseNote == prevBase)
+                {
+                    stopAutoScroll();
+                    return;
+                }
+                const int edgeNote = (autoScrollDir > 0)
+                                         ? std::clamp (clipBaseNote + kSeqRows - 1, 0, 127)
+                                         : std::clamp (clipBaseNote, 0, 127);
+                const int deltaSemi = edgeNote - clipDragStartNote;
+                if (deltaSemi != clipDragLastDeltaSemi)
+                {
+                    clipDragLastDeltaSemi = deltaSemi;
+                    applyClipTransform (clipDragSnapshot, clipDragMask, ClipDragMode::Move, clipDragLastDeltaPpq, deltaSemi);
+                }
                 return;
             }
 
@@ -584,7 +1345,7 @@ namespace arp_ui
                 return;
             }
 
-            if (! isSeq && arpDragging && lastDragStep >= 0 && lastDragStep < numSteps)
+            if (! isSeq && ! isPlayback && arpDragging && lastDragStep >= 0 && lastDragStep < numSteps)
             {
                 const int prevBase = arpBaseOffset;
                 shiftScaleBy (autoScrollDir);
@@ -737,7 +1498,17 @@ namespace arp_ui
 
         void shiftScaleBy (int delta)
         {
-            if (isSeq)
+            if (isPlayback)
+            {
+                const int next = std::clamp (clipBaseNote + delta, 0, 127 - kSeqRows);
+                if (next != clipBaseNote)
+                {
+                    clipBaseNote = next;
+                    if (onClipBaseNoteChanged) onClipBaseNoteChanged (clipBaseNote);
+                    repaint();
+                }
+            }
+            else if (isSeq)
             {
                 const int next = std::clamp (seqBaseNote + delta, 0, 127 - kSeqRows);
                 if (next != seqBaseNote)
@@ -855,8 +1626,7 @@ namespace arp_ui
             g.drawText ("^", juce::Rectangle<float> (gutterArea.getX(), gutterArea.getY() - 13.0f * s, gutterArea.getWidth(), 11.0f * s),
                         juce::Justification::centred, false);
         }
-
-        void paintArp (juce::Graphics& g,
+void paintArp (juce::Graphics& g,
                        juce::Rectangle<float> gridArea,
                        juce::Rectangle<float> gutterArea,
                        float s)
@@ -1126,58 +1896,182 @@ namespace arp_ui
         }
 
         void paintPlayback (juce::Graphics& g,
+                            juce::Rectangle<float> headerArea,
                             juce::Rectangle<float> gridArea,
                             juce::Rectangle<float> gutterArea,
                             float s)
         {
-            g.setColour (accent.withAlpha (0.88f));
-            g.setFont (juce::Font (juce::FontOptions (10.5f * s, juce::Font::bold)));
-            g.drawText ("MIDI\nCLIP", gutterArea, juce::Justification::centred);
-
             const auto clip = engine->getMidiClipSlot().getMessageOwner();
+            const double lenPpq = (clip != nullptr) ? std::max (0.25, clip->loopLengthPpq) : 4.0;
+            const float rowH = gridArea.getHeight() / (float) kSeqRows;
+
+            // Piano roll izquierdo (notacion Ableton Live: C3 = MIDI 60)
+            for (int r = 0; r < kSeqRows; ++r)
+            {
+                const int midiNote = clipBaseNote + (kSeqRows - 1 - r);
+                const bool blk = isBlackKey (midiNote);
+                const bool isC = (midiNote % 12 == 0);
+                const bool isRoot = (midiNote == kArpRefNote);
+                const float y = gridArea.getY() + (float) r * rowH;
+
+                g.setColour (isRoot ? accent.withAlpha (0.10f)
+                                    : (blk ? juce::Colour (0xff10131a) : juce::Colour (0xff171c26)));
+                g.fillRect (gridArea.getX(), y, gridArea.getWidth(), rowH);
+
+                auto keyRect = juce::Rectangle<float> (gutterArea.getX(), y + 0.5f, gutterArea.getWidth() - 1.0f, rowH - 1.0f);
+                g.setColour (isRoot ? accent.withAlpha (0.32f)
+                                    : (blk ? juce::Colour (0xff12151c)
+                                           : (isC ? accent.withAlpha (0.22f) : juce::Colour (0xff252b38))));
+                g.fillRoundedRectangle (keyRect, 2.0f);
+
+                if (isRoot || isC)
+                {
+                    g.setColour (accent.withAlpha (isRoot ? 0.65f : 0.40f));
+                    g.drawRoundedRectangle (keyRect.reduced (0.3f), 2.0f, 0.8f);
+                }
+                else if (blk)
+                {
+                    g.setColour (juce::Colour (0xff232936));
+                    g.drawRoundedRectangle (keyRect.reduced (0.3f), 2.0f, 0.6f);
+                }
+
+                g.setFont (juce::Font (juce::FontOptions (8.8f * s, (isRoot || isC) ? juce::Font::bold : juce::Font::plain)));
+                g.setColour (isRoot ? accent.brighter (0.45f)
+                                    : (isC ? accent.brighter (0.32f)
+                                           : juce::Colours::white.withAlpha (blk ? 0.48f : 0.80f)));
+                g.drawText (noteName (midiNote), keyRect.reduced (3.0f, 0.0f), juce::Justification::centredRight, false);
+
+                g.setColour (isRoot ? accent.withAlpha (0.36f)
+                                    : (isC ? accent.withAlpha (0.26f) : juce::Colour (0xff232936)));
+                g.drawHorizontalLine (juce::roundToInt (y), gridArea.getX(), gridArea.getRight());
+            }
+
+            paintRulerBorderHints (g, gutterArea, s);
+
+            // Cabecera de pulsos (beats) y rejilla vertical
+            const int numBeats = (int) std::ceil (lenPpq);
+            const float beatW = gridArea.getWidth() / (float) lenPpq;
+            const float subW = beatW * (float) arp_core::kClipSnapPpq;
+            const bool drawSixteenths = (subW >= 7.0f);
+            const int labelEvery = (beatW >= 24.0f) ? 1 : ((beatW >= 12.0f) ? 2 : 4);
+
+            if (drawSixteenths)
+            {
+                const int totalSubs = (int) std::ceil (lenPpq / arp_core::kClipSnapPpq);
+                g.setColour (juce::Colour (0xff1a1f2b));
+                for (int sub = 1; sub < totalSubs; ++sub)
+                {
+                    if (sub % 4 == 0)
+                        continue;
+                    const float sx = gridArea.getX() + gridArea.getWidth() * (float) (((double) sub * arp_core::kClipSnapPpq) / lenPpq);
+                    g.drawVerticalLine (juce::roundToInt (sx), gridArea.getY(), gridArea.getBottom());
+                }
+            }
+
+            g.setFont (juce::Font (juce::FontOptions (8.4f * s, juce::Font::bold)));
+            for (int b = 0; b < numBeats; ++b)
+            {
+                const float bx = gridArea.getX() + gridArea.getWidth() * (float) ((double) b / lenPpq);
+                const bool isBar = (b % 4 == 0);
+                g.setColour (isBar ? juce::Colour (0xff49556f) : juce::Colour (0xff2f3748));
+                g.drawVerticalLine (juce::roundToInt (bx), gridArea.getY(), gridArea.getBottom());
+
+                if (b % labelEvery == 0)
+                {
+                    g.setColour (isBar ? accent.brighter (0.25f) : juce::Colours::white.withAlpha (0.55f));
+                    g.drawText (juce::String (b + 1),
+                                juce::Rectangle<float> (bx + 2.0f, headerArea.getY(), std::max (20.0f, beatW), headerArea.getHeight()),
+                                juce::Justification::centredLeft, false);
+                }
+            }
+
             if (clip == nullptr || clip->noteCount == 0)
             {
-                g.setColour (juce::Colours::white.withAlpha (0.45f));
-                g.setFont (juce::Font (juce::FontOptions (13.0f * s, juce::Font::bold)));
-                g.drawText ("Drag & drop a .MID file here (or click LOAD .MID)",
+                g.setColour (juce::Colours::white.withAlpha (0.48f));
+                g.setFont (juce::Font (juce::FontOptions (12.0f * s, juce::Font::bold)));
+                g.drawText ("Drop .MID, click LOAD .MID, or click to add notes",
                             gridArea, juce::Justification::centred);
                 return;
             }
 
-            int minNote = 127, maxNote = 0;
-            for (int i = 0; i < clip->noteCount; ++i)
-            {
-                minNote = std::min (minNote, (int) clip->notes[(size_t) i].note);
-                maxNote = std::max (maxNote, (int) clip->notes[(size_t) i].note);
-            }
-            const int pitchSpan = std::max (12, (maxNote - minNote) + 2);
-            const double lenPpq = std::max (0.25, clip->loopLengthPpq);
-
-            const int numBeats = (int) std::ceil (lenPpq);
-            for (int b = 0; b <= numBeats; ++b)
-            {
-                const float bx = gridArea.getX() + gridArea.getWidth() * (float) ((double) b / lenPpq);
-                g.setColour ((b % 4 == 0) ? juce::Colour (0xff384154) : juce::Colour (0xff232936));
-                g.drawVerticalLine (juce::roundToInt (bx), gridArea.getY(), gridArea.getBottom());
-            }
+            const double playPpq = (double) std::clamp (playheadPhase, 0.0f, 1.0f) * lenPpq;
 
             for (int i = 0; i < clip->noteCount; ++i)
             {
-                const auto& n = clip->notes[(size_t) i];
+                const auto& n = clip->notes[static_cast<size_t> (i)];
                 const float x1 = gridArea.getX() + gridArea.getWidth() * (float) (n.startPpq / lenPpq);
                 const float x2 = gridArea.getX() + gridArea.getWidth() * (float) (n.endPpq / lenPpq);
-                const float normY = (float) (n.note - minNote + 1) / (float) pitchSpan;
-                const float nh = std::max (4.0f, gridArea.getHeight() / (float) pitchSpan - 1.0f);
-                const float ny = gridArea.getBottom() - normY * gridArea.getHeight();
-                auto nr = juce::Rectangle<float> (x1, ny, std::max (3.0f, x2 - x1 - 1.0f), nh);
-                g.setColour (accent.withAlpha (0.45f + 0.50f * n.velocity));
-                g.fillRoundedRectangle (nr, 2.0f);
+                const float nw = std::max (4.0f, x2 - x1 - 1.0f);
+                const bool selected = isClipNoteSelected (i);
+                const bool sounding = isPlaying && playPpq >= n.startPpq && playPpq < n.endPpq;
+                const int nn = static_cast<int> (n.note);
+
+                if (nn < clipBaseNote || nn >= clipBaseNote + kSeqRows)
+                {
+                    const float iy = (nn >= clipBaseNote + kSeqRows) ? (gridArea.getY() + 1.5f) : (gridArea.getBottom() - 4.5f);
+                    g.setColour (selected ? juce::Colours::white : accent.withAlpha (sounding ? 0.95f : 0.72f));
+                    g.fillRect (x1, iy, nw, 3.0f);
+                    continue;
+                }
+
+                const int rowFromTop = (kSeqRows - 1) - (nn - clipBaseNote);
+                const float ny = gridArea.getY() + (float) rowFromTop * rowH + 1.5f;
+                auto nr = juce::Rectangle<float> (x1, ny, nw, rowH - 3.0f);
+
+                if (selected || sounding)
+                {
+                    g.setColour (accent.withAlpha (selected ? 0.38f : 0.28f));
+                    g.fillRoundedRectangle (nr.expanded (1.5f), 3.0f);
+
+                    juce::ColourGradient grad (
+                        accent.interpolatedWith (juce::Colours::white, selected ? 0.62f : 0.45f), nr.getX(), nr.getY(),
+                        accent.brighter (0.18f), nr.getX(), nr.getBottom(), false);
+                    g.setGradientFill (grad);
+                    g.fillRoundedRectangle (nr, 2.5f);
+
+                    g.setColour (selected ? juce::Colours::white : juce::Colours::white.withAlpha (0.85f));
+                    g.drawRoundedRectangle (nr, 2.5f, selected ? 1.8f : 1.1f);
+                }
+                else
+                {
+                    const float veloAlpha = 0.46f + 0.46f * std::clamp (n.velocity, 0.0f, 1.0f);
+                    juce::ColourGradient grad (
+                        accent.darker (0.04f).withAlpha (veloAlpha), nr.getX(), nr.getY(),
+                        accent.darker (0.30f).withAlpha (veloAlpha), nr.getX(), nr.getBottom(), false);
+                    g.setGradientFill (grad);
+                    g.fillRoundedRectangle (nr, 2.5f);
+
+                    g.setColour (accent.brighter (0.30f).withAlpha (0.85f));
+                    g.drawRoundedRectangle (nr, 2.5f, 0.8f);
+                }
+
+                if (nw >= 16.0f)
+                {
+                    g.setColour (juce::Colours::white.withAlpha (selected ? 0.95f : 0.60f));
+                    g.fillRect (nr.getX() + 2.0f, nr.getY() + 2.0f, 1.4f, nr.getHeight() - 4.0f);
+                    g.fillRect (nr.getRight() - 3.4f, nr.getY() + 2.0f, 1.4f, nr.getHeight() - 4.0f);
+                }
+            }
+
+            if (clipDragMode == ClipDragMode::Marquee)
+            {
+                const auto box = juce::Rectangle<float>::leftTopRightBottom (
+                    std::min (marqueeStart.x, marqueeEnd.x),
+                    std::min (marqueeStart.y, marqueeEnd.y),
+                    std::max (marqueeStart.x, marqueeEnd.x),
+                    std::max (marqueeStart.y, marqueeEnd.y));
+                g.setColour (accent.withAlpha (0.18f));
+                g.fillRect (box);
+                g.setColour (juce::Colours::white.withAlpha (0.85f));
+                g.drawRect (box, 1.0f);
             }
 
             if (isPlaying)
             {
                 const float px = gridArea.getX() + gridArea.getWidth() * std::clamp (playheadPhase, 0.0f, 1.0f);
-                g.setColour (juce::Colours::white.withAlpha (0.90f));
+                g.setColour (accent.withAlpha (0.32f));
+                g.fillRect (px - 3.0f, gridArea.getY(), 6.0f, gridArea.getHeight());
+                g.setColour (juce::Colours::white.withAlpha (0.94f));
                 g.fillRect (px - 1.0f, gridArea.getY(), 2.0f, gridArea.getHeight());
             }
         }
@@ -1185,8 +2079,9 @@ namespace arp_ui
         arp_core::ArpEngine* engine = nullptr;
         int   slotIdx = 0;
         int   numSteps = 16;
-        int   seqBaseNote = 48;
+        int   seqBaseNote = 52;
         int   arpBaseOffset = -7;
+        int   clipBaseNote = 52;
         int   playheadStep = -1;
         float playheadPhase = 0.0f;
         bool  isSeq = false;
@@ -1215,6 +2110,23 @@ namespace arp_ui
         int  seqCurrentLen = 1;
         int  seqFixedEnd = -1;
         bool seqDragMoved = false;
+
+        // Estado de edicion del clip MIDI en modo Playback
+        std::vector<int> clipSelection;
+        std::vector<arp_core::MidiClipNote> clipClipboard;
+        double clipClipboardSpan = 0.0;
+        double clipDefaultLenPpq = 0.25;
+        juce::uint32 lastClipCreatedMs = 0;
+
+        ClipDragMode clipDragMode = ClipDragMode::None;
+        std::shared_ptr<arp_core::MidiClipData> clipDragSnapshot;
+        std::vector<std::uint8_t> clipDragMask;
+        double clipDragStartPpq = 0.0;
+        int    clipDragStartNote = 60;
+        double clipDragLastDeltaPpq = 0.0;
+        int    clipDragLastDeltaSemi = 0;
+        bool   clipDragFreeTiming = false;
+        juce::Point<float> marqueeStart, marqueeEnd;
     };
 
     // =========================================================================
@@ -1380,7 +2292,8 @@ namespace arp_ui
             const float norm = (px - area.getX()) / std::max (1.0f, area.getWidth());
             return std::clamp ((int) std::floor (norm * (float) numSteps), 0, numSteps - 1);
         }
-void applyAt (juce::Point<float> pos)
+
+        void applyAt (juce::Point<float> pos)
         {
             if (engine == nullptr)
                 return;
@@ -1806,7 +2719,6 @@ void applyAt (juce::Point<float> pos)
         juce::Colour accent { 0xff36d8e6 };
     };
 } // namespace arp_ui
-
 // =============================================================================
 //  Pagina completa ARPs (page == 5, 1000 x 478)
 // =============================================================================
@@ -1911,19 +2823,27 @@ public:
             addAndMakeVisible (lenBtn[i]);
         }
 
-        rotLeftBtn.setButtonText  ("<");
-        rotRightBtn.setButtonText (">");
-        euclidBtn.setButtonText   ("EUCLID");
-        rndBtn.setButtonText      ("RND");
-        clearBtn.setButtonText    ("CLR");
-        octDownBtn.setButtonText  ("OCT-");
-        octUpBtn.setButtonText    ("OCT+");
-        loadMidBtn.setButtonText  ("LOAD .MID");
-        clearMidBtn.setButtonText ("X");
+        rotLeftBtn.setButtonText   ("<");
+        rotRightBtn.setButtonText  (">");
+        euclidBtn.setButtonText    ("EUCLID");
+        rndBtn.setButtonText       ("RND");
+        clipCopyBtn.setButtonText  ("COPY");
+        clipPasteBtn.setButtonText ("PASTE");
+        clipDelBtn.setButtonText   ("DEL");
+        clearBtn.setButtonText     ("CLR");
+        octDownBtn.setButtonText   ("OCT-");
+        octUpBtn.setButtonText     ("OCT+");
+        loadMidBtn.setButtonText   ("LOAD .MID");
+        clearMidBtn.setButtonText  ("X");
 
-        for (auto* b : { &rotLeftBtn, &rotRightBtn, &euclidBtn, &rndBtn, &clearBtn,
+        for (auto* b : { &rotLeftBtn, &rotRightBtn, &euclidBtn, &rndBtn,
+                         &clipCopyBtn, &clipPasteBtn, &clipDelBtn, &clearBtn,
                          &octDownBtn, &octUpBtn, &loadMidBtn, &clearMidBtn })
             addAndMakeVisible (*b);
+
+        clipCopyBtn.onClick  = [this] { grid.copySelectedClipNotes(); updateClipEditButtons(); };
+        clipPasteBtn.onClick = [this] { grid.pasteClipNotes(); updateClipLabel(); updateClipEditButtons(); };
+        clipDelBtn.onClick   = [this] { grid.deleteSelectedClipNotes(); updateClipLabel(); updateClipEditButtons(); };
 
         rotLeftBtn.onClick = [this]
         {
@@ -1946,14 +2866,27 @@ public:
         clearBtn.onClick  = [this]
         {
             const bool isSeq = (engineMode == 1);
+            const bool isPlayback = isSeq && (playModeIdx == static_cast<int> (arp_core::PlayMode::Playback));
             auto& eng = arpSystem.getEngine (activeArp);
+            if (isPlayback)
+            {
+                eng.clearMidiClip();
+                grid.clearClipSelection();
+                updateClipLabel();
+                refreshContext();
+                return;
+            }
             eng.getEditableBankFor (isSeq).slots[(size_t) activeSlot].clearAll();
             eng.commitBankFor (isSeq);
             refreshContext();
         };
         octDownBtn.onClick = [this]
         {
-            if (engineMode == 1)
+            const bool isSeq = (engineMode == 1);
+            const bool isPlayback = isSeq && (playModeIdx == static_cast<int> (arp_core::PlayMode::Playback));
+            if (isPlayback)
+                clipBaseNote = std::max (0, clipBaseNote - 12);
+            else if (isSeq)
                 seqBaseNote = std::max (0, seqBaseNote - 12);
             else
                 arpBaseOffset = std::max (arp_ui::kArpMinTr, arpBaseOffset - 12);
@@ -1961,7 +2894,11 @@ public:
         };
         octUpBtn.onClick = [this]
         {
-            if (engineMode == 1)
+            const bool isSeq = (engineMode == 1);
+            const bool isPlayback = isSeq && (playModeIdx == static_cast<int> (arp_core::PlayMode::Playback));
+            if (isPlayback)
+                clipBaseNote = std::min (127 - arp_ui::kSeqRows, clipBaseNote + 12);
+            else if (isSeq)
                 seqBaseNote = std::min (127 - arp_ui::kSeqRows, seqBaseNote + 12);
             else
                 arpBaseOffset = std::min (arp_ui::kArpMaxTr - arp_ui::kSeqRows + 1, arpBaseOffset + 12);
@@ -1970,6 +2907,7 @@ public:
         loadMidBtn.onClick  = [this] { chooseMidiFile(); };
         clearMidBtn.onClick = [this]
         {
+            grid.clearClipSelection();
             arpSystem.getEngine (activeArp).clearMidiClip();
             if (playModeIdx == static_cast<int> (arp_core::PlayMode::Playback))
             {
@@ -1990,8 +2928,11 @@ public:
 
         grid.onPatternEdited          = [this] { velo1Lane.repaint(); velo2Lane.repaint(); tieSlideStrip.repaint(); };
         grid.onMidiFileDropped        = [this] (const juce::File& f) { loadMidiFile (f); };
+        grid.onClipEdited             = [this] { updateClipLabel(); updateClipEditButtons(); };
+        grid.onClipSelectionChanged   = [this] { updateClipEditButtons(); };
         grid.onSeqBaseNoteChanged     = [this] (int n) { seqBaseNote = n; };
         grid.onArpBaseOffsetChanged   = [this] (int o) { arpBaseOffset = o; };
+        grid.onClipBaseNoteChanged    = [this] (int n) { clipBaseNote = n; };
         velo1Lane.onPatternEdited     = [this] { grid.repaint(); };
         velo2Lane.onPatternEdited     = [this] { grid.repaint(); };
         tieSlideStrip.onPatternEdited = [this] { grid.repaint(); };
@@ -2061,11 +3002,14 @@ public:
         for (int i = 0; i < 4; ++i)
             lenBtn[i].setBounds (S (276 + i * 36), S (94), S (33), S (22));
 
-        rotLeftBtn.setBounds  (S (432), S (94), S (26), S (22));
-        rotRightBtn.setBounds (S (461), S (94), S (26), S (22));
-        euclidBtn.setBounds   (S (491), S (94), S (58), S (22));
-        rndBtn.setBounds      (S (553), S (94), S (44), S (22));
-        clearBtn.setBounds    (S (601), S (94), S (44), S (22));
+        rotLeftBtn.setBounds   (S (432), S (94), S (26), S (22));
+        rotRightBtn.setBounds  (S (461), S (94), S (26), S (22));
+        euclidBtn.setBounds    (S (491), S (94), S (58), S (22));
+        rndBtn.setBounds       (S (553), S (94), S (44), S (22));
+        clipCopyBtn.setBounds  (S (432), S (94), S (50), S (22));
+        clipPasteBtn.setBounds (S (486), S (94), S (54), S (22));
+        clipDelBtn.setBounds   (S (544), S (94), S (48), S (22));
+        clearBtn.setBounds     (S (601), S (94), S (44), S (22));
         octDownBtn.setBounds  (S (655), S (94), S (42), S (22));
         octUpBtn.setBounds    (S (700), S (94), S (42), S (22));
 
@@ -2083,6 +3027,9 @@ public:
 private:
     void timerCallback() override
     {
+        for (int i = 0; i < arp_core::kNumArps; ++i)
+            arpSystem.getEngine (i).reclaimMidiClips();
+
         if (! isVisible())
             return;
 
@@ -2115,7 +3062,8 @@ private:
         arp_ui::styleButton (syncBtn, accent, true);
         arp_ui::styleButton (presetsBtn, accent, false);
 
-        for (auto* b : { &rotLeftBtn, &rotRightBtn, &euclidBtn, &rndBtn, &clearBtn,
+        for (auto* b : { &rotLeftBtn, &rotRightBtn, &euclidBtn, &rndBtn,
+                         &clipCopyBtn, &clipPasteBtn, &clipDelBtn, &clearBtn,
                          &octDownBtn, &octUpBtn, &loadMidBtn, &clearMidBtn })
             arp_ui::styleButton (*b, accent, false);
 
@@ -2328,16 +3276,37 @@ private:
 
         syncModeBox();
 
+        rotLeftBtn.setVisible   (! isPlayback);
+        rotRightBtn.setVisible  (! isPlayback);
+        euclidBtn.setVisible    (! isPlayback);
+        rndBtn.setVisible       (! isPlayback);
+        clipCopyBtn.setVisible  (isPlayback);
+        clipPasteBtn.setVisible (isPlayback);
+        clipDelBtn.setVisible   (isPlayback);
+
+        for (int i = 0; i < arp_core::kNumPatternSlots; ++i)
+        {
+            slotBtn[i].setEnabled (! isPlayback);
+            slotBtn[i].setAlpha   (! isPlayback ? 1.0f : 0.35f);
+        }
+        for (int i = 0; i < 4; ++i)
+        {
+            lenBtn[i].setEnabled (! isPlayback);
+            lenBtn[i].setAlpha   (! isPlayback ? 1.0f : 0.35f);
+        }
+
         loadMidBtn.setVisible    (isSeq);
         clearMidBtn.setVisible   (isSeq);
         clipNameLabel.setVisible (isSeq);
 
-        octDownBtn.setEnabled (! isPlayback);
-        octUpBtn.setEnabled   (! isPlayback);
-        octDownBtn.setAlpha     (! isPlayback ? 1.0f : 0.35f);
-        octUpBtn.setAlpha       (! isPlayback ? 1.0f : 0.35f);
+        octDownBtn.setEnabled (true);
+        octUpBtn.setEnabled   (true);
+        octDownBtn.setAlpha     (1.0f);
+        octUpBtn.setAlpha       (1.0f);
 
-        grid.setContext (&eng, activeSlot, numSteps, isSeq, isPlayback, seqBaseNote, arpBaseOffset, accent);
+        updateClipEditButtons();
+
+        grid.setContext (&eng, activeSlot, numSteps, isSeq, isPlayback, seqBaseNote, arpBaseOffset, clipBaseNote, accent);
         velo1Lane.setContext (&eng, activeSlot, numSteps, isSeq, accent);
         velo2Lane.setContext (&eng, activeSlot, numSteps, isSeq, accent2);
         tieSlideStrip.setContext (&eng, activeSlot, numSteps, isSeq, accent);
@@ -2373,6 +3342,19 @@ private:
         }
     }
 
+    void updateClipEditButtons()
+    {
+        const bool hasSel  = grid.hasClipSelection();
+        const bool hasClip = grid.hasClipClipboard();
+
+        clipCopyBtn.setEnabled  (hasSel);
+        clipCopyBtn.setAlpha    (hasSel ? 1.0f : 0.38f);
+        clipDelBtn.setEnabled   (hasSel);
+        clipDelBtn.setAlpha     (hasSel ? 1.0f : 0.38f);
+        clipPasteBtn.setEnabled (hasClip);
+        clipPasteBtn.setAlpha   (hasClip ? 1.0f : 0.38f);
+    }
+
     void updateClipLabel()
     {
         const auto name = arpSystem.getEngine (activeArp).getMidiClipName();
@@ -2383,6 +3365,14 @@ private:
     {
         if (! arpSystem.getEngine (activeArp).loadMidiClip (file))
             return;
+
+        grid.clearClipSelection();
+        if (const auto clip = arpSystem.getEngine (activeArp).getMidiClipSlot().getMessageOwner())
+        {
+            int mn = 60, mx = 60;
+            clip->getPitchBounds (mn, mx);
+            clipBaseNote = std::clamp ((mn + mx - arp_ui::kSeqRows) / 2, 0, 127 - arp_ui::kSeqRows);
+        }
 
         const auto p = arp_core::arpPrefix (activeArp);
         if (auto* ep = apvts.getParameter (p + "engine"))
@@ -2634,8 +3624,9 @@ private:
     int  modeBoxEngineMode = -1;
     int  modeBoxArpIdx     = -1;
     bool updatingModeBox   = false;
-    int  seqBaseNote       = 48;
+    int  seqBaseNote       = 52;
     int  arpBaseOffset     = -7;
+    int  clipBaseNote      = 52;
     bool syncEnabled       = true;
 
     juce::TextButton tabBtn[arp_core::kNumArps];
@@ -2649,6 +3640,7 @@ private:
     juce::TextButton slotBtn[arp_core::kNumPatternSlots];
     juce::TextButton lenBtn[4];
     juce::TextButton rotLeftBtn, rotRightBtn, euclidBtn, rndBtn, clearBtn;
+    juce::TextButton clipCopyBtn, clipPasteBtn, clipDelBtn;
     juce::TextButton octDownBtn, octUpBtn, loadMidBtn, clearMidBtn;
     juce::Label      clipNameLabel;
 
