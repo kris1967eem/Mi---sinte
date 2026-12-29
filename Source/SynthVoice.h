@@ -480,6 +480,34 @@ public:
     int getOwnerStream() const noexcept { return ownerStream; }
     int getCurrentlyPlayingChannel() const noexcept { return ownerChannel; }
 
+    int getNoteId() const noexcept { return noteId; }
+
+    bool isUnitActiveForDisplay (int layer, int osc) const noexcept
+    {
+        if (layer < 0 || layer >= diffrakt::kNumLayers || osc < 0 || osc >= diffrakt::kNumOscKinds)
+            return false;
+        return units[(size_t) layer][(size_t) osc].activeInNote;
+    }
+
+    bool isSamplerActiveForDisplay() const noexcept { return samplerEngine.isActive(); }
+
+    void clearDisplayOwnership() noexcept
+    {
+        for (auto& row : unitDispOwner)
+            row.fill (false);
+        samplerDispOwner = false;
+        msegDispOwner = false;
+    }
+
+    void setUnitDisplayOwner (int layer, int osc, bool owner) noexcept
+    {
+        if (layer >= 0 && layer < diffrakt::kNumLayers && osc >= 0 && osc < diffrakt::kNumOscKinds)
+            unitDispOwner[(size_t) layer][(size_t) osc] = owner;
+    }
+
+    void setSamplerDisplayOwner (bool owner) noexcept { samplerDispOwner = owner; }
+    void setMsegDisplayOwner (bool owner) noexcept { msegDispOwner = owner; }
+
     void setNextArpMeta (float velo2, float slideOverrideSec) noexcept
     {
         arpVelo2 = juce::jlimit (0.0f, 1.0f, velo2);
@@ -576,8 +604,7 @@ public:
         level = velocity * 0.2f;
 
         const double last = (double) params.lastNote->load();
-        params.lastNote->store ((float) midiNote);
-        noteId = params.noteCounter->fetch_add (1, std::memory_order_relaxed) + 1;
+        bool anyActive = false;
 
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
         {
@@ -591,6 +618,8 @@ public:
                 const bool isOn = isImplemented && routeMatches && (up.on != nullptr) && (up.on->load (std::memory_order_relaxed) > 0.5f);
 
                 rt.activeInNote = isOn;
+                if (isOn)
+                    anyActive = true;
                 rt.filter.reset();
 
                 if (! isOn)
@@ -670,9 +699,24 @@ public:
         const bool smpRouteMatches = matchesStream (params.samplerArpRoute, ownerStream);
         const bool smpOn = smpRouteMatches && (params.sampler.on != nullptr) && (params.sampler.on->load (std::memory_order_relaxed) > 0.5f);
         if (smpOn)
+        {
+            anyActive = true;
             samplerEngine.startNote (midiNote, velocity, params.sampler);
+        }
         else
+        {
             samplerEngine.reset();
+        }
+
+        if (anyActive)
+        {
+            params.lastNote->store ((float) midiNote);
+            noteId = params.noteCounter->fetch_add (1, std::memory_order_relaxed) + 1;
+        }
+        else
+        {
+            noteId = 0;
+        }
 
         msegVelocity = velocity;
         msegNote = midiNote;
@@ -781,8 +825,6 @@ public:
             c.poly = params.lfoPoly[l]->load() > 0.5f;
         }
 
-        const bool isNewestNote = (noteId == params.noteCounter->load (std::memory_order_relaxed));
-
         for (int blockOff = 0; blockOff < numSamples; blockOff += kLfoControlRate)
         {
             const int chunk = juce::jmin (kLfoControlRate, numSamples - blockOff);
@@ -820,6 +862,8 @@ public:
                             continue;
 
                         rt.activeInNote = true;
+                        if (noteId == 0)
+                            noteId = params.noteCounter->fetch_add (1, std::memory_order_relaxed) + 1;
                         rt.glideNote = targetNote;
                         rt.filter.reset();
                         const int nUni = juce::jlimit (1, kMaxUnison, (up.unison != nullptr) ? (int) up.unison->load() : 1);
@@ -878,7 +922,7 @@ public:
                     }
 
                     renderUnitChunk (up, rt, layer, osc, out, startSample + blockOff, chunk, sr,
-                                     isNewestNote && (blockOff + chunk >= numSamples));
+                                     unitDispOwner[(size_t) layer][(size_t) osc] && (blockOff + chunk >= numSamples));
                 }
             }
 
@@ -891,7 +935,7 @@ public:
                                       ? *params.samplerBusBuffer
                                       : out;
                 samplerEngine.renderChunk (params.sampler, targetBuf, startSample + blockOff, chunk,
-                                           isNewestNote && (blockOff + chunk >= numSamples));
+                                           samplerDispOwner && (blockOff + chunk >= numSamples));
             }
         }
 
@@ -1100,7 +1144,7 @@ private:
         if (params.msegEngine != nullptr)
         {
             const auto& engine = *params.msegEngine;
-            const bool newest = noteId == params.noteCounter->load (std::memory_order_relaxed);
+            const bool newest = msegDispOwner;
 
             for (int n = 0; n < mseg::kNumMsegs; ++n)
             {
@@ -1308,7 +1352,7 @@ private:
                     wt.setIncrement (static_cast<float> (rt.dt[u]), sr);
             }
 
-            if (up.dispWt != nullptr && noteId == params.noteCounter->load (std::memory_order_relaxed))
+            if (up.dispWt != nullptr && unitDispOwner[(size_t) layer][(size_t) osc])
             {
                 up.dispWt->pos.store (effWtPos, std::memory_order_relaxed);
                 up.dispWt->warp.store (effWtWarp, std::memory_order_relaxed);
@@ -1500,7 +1544,7 @@ private:
                     rt.filter.setCustomMorph (morphEff);
                     rt.filter.setParams (filterType, fc, resoEff);
 
-                    if (up.dispFilter != nullptr && noteId == params.noteCounter->load (std::memory_order_relaxed))
+                    if (up.dispFilter != nullptr && unitDispOwner[(size_t) layer][(size_t) osc])
                     {
                         up.dispFilter->cutoff.store ((float) fc, std::memory_order_relaxed);
                         up.dispFilter->reso.store ((float) resoEff, std::memory_order_relaxed);
@@ -1540,7 +1584,7 @@ private:
                 rt.filter.setCustomMorph (morphEff);
                 rt.filter.setParams (filterType, fc, resoEff);
 
-                if (up.dispFilter != nullptr && noteId == params.noteCounter->load (std::memory_order_relaxed))
+                if (up.dispFilter != nullptr && unitDispOwner[(size_t) layer][(size_t) osc])
                 {
                     up.dispFilter->cutoff.store ((float) fc, std::memory_order_relaxed);
                     up.dispFilter->reso.store ((float) resoEff, std::memory_order_relaxed);
@@ -1797,6 +1841,10 @@ private:
     float bendSemitones = 0.0f;
     float level = 0.0f;
     int noteId = 0;
+
+    std::array<std::array<bool, diffrakt::kNumOscKinds>, diffrakt::kNumLayers> unitDispOwner {};
+    bool samplerDispOwner = false;
+    bool msegDispOwner = false;
 
     int ownerStream = 0;
     int ownerChannel = 1;
