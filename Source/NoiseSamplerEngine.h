@@ -73,7 +73,6 @@ namespace ns_dsp
             return;
         }
 
-        // Windowed-sinc (Blackman) anti-aliasing cuando se reproduce mas rapido (inc > 1.05)
         const double effInc = std::min (inc, 8.0);
         const double cutoff = std::clamp (0.45 / effInc, 0.04, 0.45);
         const int halfWidth = std::clamp (static_cast<int> (std::ceil (2.5 * std::min (effInc, 4.0))), 4, 10);
@@ -91,7 +90,7 @@ namespace ns_dsp
             if (ad >= span)
                 continue;
 
-            const double norm = (d / span + 1.0) * 0.5; // [0..1]
+            const double norm = (d / span + 1.0) * 0.5;
             const double win = 0.42 - 0.5 * std::cos (2.0 * kPi * norm)
                                + 0.08 * std::cos (4.0 * kPi * norm);
 
@@ -192,7 +191,7 @@ namespace ns_dsp
     inline void computeStereoPanMatrix (float pan, float& gLL, float& gLR, float& gRL, float& gRR) noexcept
     {
         const float p = std::clamp (pan, -1.0f, 1.0f);
-        const float angle = (p + 1.0f) * 0.7853981633974483f; // (p + 1) * pi / 4
+        const float angle = (p + 1.0f) * 0.7853981633974483f;
         constexpr float kSqrt2 = 1.4142135623730951f;
         const float cL = std::cos (angle) * kSqrt2;
         const float cR = std::sin (angle) * kSqrt2;
@@ -559,12 +558,10 @@ struct SamplerData
     double sampleRate = 44100.0;
     juce::String name;
 
-    // Analisis de tempo y duracion para el modo WARP y la rejilla visual
     float detectedBpm = 0.0f;
     int detectedBeats = 0;
     double lengthSec = 0.0;
 
-    // Transitorios precalculados fuera del hilo de audio para el modo SLICER
     std::vector<TransientCandidate> transients;
 
     std::array<float, kPeakBuckets> peaksMin {};
@@ -573,8 +570,8 @@ struct SamplerData
 
 struct SliceMeta
 {
-    float tuneSemis = 0.0f; // -12..+12 semitonos enteros
-    float pan       = 0.0f; // -1.0 (L100) .. +1.0 (R100)
+    float tuneSemis = 0.0f;
+    float pan       = 0.0f;
 };
 
 struct SliceTable
@@ -583,7 +580,6 @@ struct SliceTable
     static constexpr int kMaxSlices  = 64;
     static constexpr int kMaxMarkers = kMaxSlices + 1;
 
-    // Marcadores normalizados [0.0..1.0], estrictamente crecientes: markers[0]=0, markers[count]=1
     std::array<float, kMaxMarkers> markers {};
     std::array<SliceMeta, kMaxSlices> meta {};
     int count = 0;
@@ -602,36 +598,32 @@ struct SliceTable
     }
 };
 
-// Cola lock-free de audicion (UI -> hilo de audio)
 class SliceAuditionQueue
 {
 public:
-    void requestSlice (int sliceIdx) const noexcept
+    mutable std::atomic<int> sliceIndex { -1 };
+    mutable std::atomic<float> velocity { 0.85f };
+    mutable std::atomic<uint32_t> triggerSeq { 0u };
+    mutable std::atomic<uint32_t> stopSeq { 0u };
+
+    void requestSlice (int idx, float vel = 0.85f) const noexcept
     {
-        pending.store (std::max (0, sliceIdx), std::memory_order_release);
+        sliceIndex.store (std::max (0, idx), std::memory_order_relaxed);
+        velocity.store (std::clamp (vel, 0.05f, 1.0f), std::memory_order_relaxed);
+        triggerSeq.fetch_add (1u, std::memory_order_release);
     }
 
     void requestStop() const noexcept
     {
-        pending.store (-2, std::memory_order_release);
-    }
-
-    // Devuelve >= 0 para reproducir slice, -2 para parar, -1 si no hay peticion pendiente
-    int consume() const noexcept
-    {
-        return pending.exchange (-1, std::memory_order_acq_rel);
+        stopSeq.fetch_add (1u, std::memory_order_release);
     }
 
     void clear() const noexcept
     {
-        pending.store (-1, std::memory_order_relaxed);
+        sliceIndex.store (-1, std::memory_order_relaxed);
     }
-
-private:
-    mutable std::atomic<int> pending { -1 };
 };
 
-// Publicador lock-free para cortes del Slicer (patron inmutable + reclaim desde timer UI)
 class SliceSlot
 {
 public:
@@ -648,7 +640,6 @@ public:
     SliceSlot (const SliceSlot&) = delete;
     SliceSlot& operator= (const SliceSlot&) = delete;
 
-    // Solo desde UI / carga (nunca desde el hilo de audio)
     void publish (std::unique_ptr<const SliceTable> next)
     {
         const SliceTable* raw = next.release();
@@ -658,7 +649,6 @@ public:
             gcQueue.push_back ({ old, 0 });
     }
 
-    // Seguro y wait-free en el hilo de audio (cero locks, cero allocations)
     const SliceTable* load() const noexcept
     {
         return active.load (std::memory_order_acquire);
@@ -673,7 +663,6 @@ public:
         return true;
     }
 
-    // Llamar periodicamente desde timerCallback() de la UI
     void reclaim()
     {
         const juce::ScopedLock sl (gcLock);
@@ -695,7 +684,7 @@ public:
     mutable SliceAuditionQueue audition;
     mutable std::atomic<int> selectedSlice { -1 };
     mutable std::atomic<bool> snapZeroCrossing { true };
-    mutable std::atomic<int> pitchMode { 0 }; // 0 = STRETCH, 1 = LOCK, 2 = REPITCH
+    mutable std::atomic<int> pitchMode { 0 };
     mutable std::atomic<float> auditionPlayhead01 { -1.0f };
     mutable std::atomic<int> auditionActiveSlice { -1 };
     mutable std::atomic<uint32_t> lastNoteSeq { 0u };
@@ -719,7 +708,7 @@ namespace slicer
     {
         static const char* const kNames[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
         const int clamped = std::clamp (midiNote, 0, 127);
-        const int oct = (clamped / 12) - 2; // Convencion interna: MIDI 60 = C3
+        const int oct = (clamped / 12) - 2;
         return juce::String (kNames[clamped % 12]) + juce::String (oct);
     }
 
@@ -782,7 +771,7 @@ namespace slicer
 
         const int len = data->numSamples;
         const int center = std::clamp (static_cast<int> (std::round (pos01 * static_cast<float> (len - 1))), 1, len - 2);
-        const int searchByMs = std::max (8, static_cast<int> (std::round (data->sampleRate * 0.006))); // +/-6 ms
+        const int searchByMs = std::max (8, static_cast<int> (std::round (data->sampleRate * 0.006)));
         const int searchByNorm = std::max (8, static_cast<int> (std::round (maxDelta01 * static_cast<float> (len - 1))));
         const int radius = std::min (searchByMs, searchByNorm);
 
@@ -829,8 +818,8 @@ namespace slicer
             return;
 
         const double sr = data.sampleRate;
-        const int hop = std::max (32, static_cast<int> (std::round (sr * 0.0025))); // ~2.5 ms
-        const int win = std::max (hop * 2, static_cast<int> (std::round (sr * 0.005))); // ~5 ms
+        const int hop = std::max (32, static_cast<int> (std::round (sr * 0.0025)));
+        const int win = std::max (hop * 2, static_cast<int> (std::round (sr * 0.005)));
         const int numFrames = (len - win) / hop;
         if (numFrames < 4)
             return;
@@ -1198,13 +1187,12 @@ struct SamplerParams
     std::atomic<float>* bpmSync   = nullptr;
     std::atomic<float>* hostBpm   = nullptr;
 
-    // Parametros del modo SLICER
     std::atomic<float>* slicerOn    = nullptr;
-    std::atomic<float>* slicerMode  = nullptr; // 0 = Sync, 1 = Keys
-    std::atomic<float>* slicerCount = nullptr; // 2..64
-    std::atomic<float>* slicerDecay = nullptr; // 0..1 (1 = FULL)
-    std::atomic<float>* slicerBase  = nullptr; // MIDI 0..108 (defecto 60 = C3)
-    std::atomic<float>* slicerChoke = nullptr; // >0.5 = Choke, sino Poly
+    std::atomic<float>* slicerMode  = nullptr;
+    std::atomic<float>* slicerCount = nullptr;
+    std::atomic<float>* slicerDecay = nullptr;
+    std::atomic<float>* slicerBase  = nullptr;
+    std::atomic<float>* slicerChoke = nullptr;
     const SliceSlot*    sliceSlot   = nullptr;
     std::atomic<uint32_t>* slicerVoiceGen = nullptr;
     std::atomic<int>*   dispActiveSlice   = nullptr;
@@ -1234,7 +1222,6 @@ struct SamplerParams
 
     bool isAudition = false;
 };
-
 class SamplerVoiceEngine
 {
 public:
@@ -1414,7 +1401,6 @@ public:
             return;
         }
 
-        // Modo Sampler clasico
         sliceModeActive = false;
         sliceChoking = false;
         slicerStretchActive = false;
@@ -1498,14 +1484,12 @@ public:
                 return;
             }
 
-            // Audicion UI: corte suave de 3 ms si se suelta el clic
             if (p.isAudition)
             {
                 sliceChoking = true;
                 return;
             }
 
-            // Notas MIDI normales en Slicer: respetar 1-SHOT en Keys; en el resto usar ampEnv/filtEnv RELEASE
             const bool oneShot = (p.oneShot != nullptr) && (p.oneShot->load (std::memory_order_relaxed) > 0.5f);
             if (slicePlayMode == 1 && oneShot)
                 return;
@@ -1898,7 +1882,6 @@ private:
         if (data == nullptr || data->numSamples < 8 || seekBufL.empty())
             return;
 
-        // Establecer pitch y formantes ANTES de outputSeek para evitar el subidon inicial
         stretch.setTransposeSemitones (static_cast<float> (initSemis));
         stretch.setFormantBase (0.0f);
         stretch.setFormantSemitones (static_cast<float> (initSemis * (1.0 - initFormAmt)), true);
@@ -1913,7 +1896,6 @@ private:
         const int preRoll = std::min (stretchInLatency, seekLen);
         const double dirSign = reverse ? -1.0 : 1.0;
 
-        // Zero-pad fuera de [0, maxIdx] (no envolver el final ruidoso del loop hacia el ataque)
         for (int k = 0; k < preRoll; ++k)
         {
             const double idx = startSamplePos - dirSign * static_cast<double> (preRoll - k);
@@ -2015,7 +1997,7 @@ private:
         const bool fullDecay = (decay01 >= 0.995);
         const double decayTauSec = fullDecay ? 1.0e6 : (0.008 * std::pow (2.5 / 0.008, decay01));
         const double invSr = 1.0 / std::max (1.0, hostSr);
-        const double noteOnRampStep = 1.0 / std::max (16.0, hostSr * 0.003); // 3 ms raised-cosine anti-burst
+        const double noteOnRampStep = 1.0 / std::max (16.0, hostSr * 0.003);
         const double microFadeOutStep = 1.0 / std::max (16.0, hostSr * 0.003);
 
         int offset = 0;
@@ -2151,7 +2133,6 @@ private:
                                      ? std::clamp (p.sliceSlot->pitchMode.load (std::memory_order_relaxed), 0, 2)
                                      : 0;
 
-        // Sync + STRETCH (0) / LOCK (1): streaming continuo con SignalsmithStretch
         if (slicePlayMode == 0 && curPitchMode != 2 && table != nullptr && sliceCount >= SliceTable::kMinSlices)
         {
             renderSlicerStretchSync (p, table, curPitchMode, vol, gainLin, oct, semi, fine, dir,
@@ -2221,7 +2202,6 @@ private:
             float sL = 0.0f, sR = 0.0f;
             ns_dsp::readSampleHQ (pos, curInc, src0, src1, data->numSamples, sL, sR);
 
-            // Fade en el borde de salida real (en PING-PONG Keys no apagar en la ida porque rebota)
             double edgeFade = 1.0;
             if (slicePlayMode == 1)
             {
@@ -2246,7 +2226,6 @@ private:
             float mixL = sL * fadeInRC * static_cast<float> (edgeFade * decayGain);
             float mixR = sR * fadeInRC * static_cast<float> (edgeFade * decayGain);
 
-            // Crossfade dual de 2.5 ms en transiciones REPITCH
             if (repitchFadeSlot.active && repitchXfade < 1.0)
             {
                 float oldL = 0.0f, oldR = 0.0f;
@@ -2269,7 +2248,6 @@ private:
                 }
             }
 
-            // Avanzar posicion
             pos += movingForward ? curInc : -curInc;
             const bool reachedEnd = movingForward ? (pos >= sliceEndSample) : (pos <= sliceStartSample);
 
@@ -2296,26 +2274,16 @@ private:
                         if (movingForward)
                         {
                             if (activeSliceIdx + 1 < sliceCount)
-                            {
                                 ++activeSliceIdx;
-                            }
                             else
-                            {
-                                // Llego al final del ultimo slice: rebota hacia atras
                                 movingForward = false;
-                            }
                         }
                         else
                         {
                             if (activeSliceIdx > 0)
-                            {
                                 --activeSliceIdx;
-                            }
                             else
-                            {
-                                // Llego al principio del primer slice: rebota hacia delante
                                 movingForward = true;
-                            }
                         }
                     }
                     else
@@ -2334,7 +2302,6 @@ private:
                 }
                 else
                 {
-                    // Modo Keys / Audicion
                     if (dir == 2 && movingForward)
                     {
                         pos = std::clamp (sliceEndSample - (pos - sliceEndSample), sliceStartSample, sliceEndSample);
@@ -2611,4 +2578,153 @@ private:
     }
 
     void primeProStretch (double speedRate, int dir, double sIdx, double lStart, double lEnd,
-                          double maxIdx, bool loopOn, bool one
+                          double maxIdx, bool loopOn, bool oneShot) noexcept
+    {
+        stretch.reset();
+        stretchInAccum = 0.0;
+        stretchInputEnded = false;
+        stretchTailRemaining = 0;
+
+        if (data == nullptr || data->numSamples < 8 || seekBufL.empty())
+            return;
+
+        int seekLen = stretch.outputSeekLength (static_cast<float> (speedRate));
+        seekLen = std::clamp (seekLen, 0, static_cast<int> (seekBufL.size()));
+        if (seekLen <= 0)
+            return;
+
+        const float* src0 = data->ch0.data();
+        const float* src1 = (data->numChannels > 1) ? data->ch1.data() : src0;
+        const int preRoll = std::min (stretchInLatency, seekLen);
+        const double dirSign = (dir == 1) ? -1.0 : 1.0;
+
+        for (int k = 0; k < preRoll; ++k)
+        {
+            const double idx = pos - dirSign * static_cast<double> (preRoll - k);
+            if (idx >= 0.0 && idx <= maxIdx)
+                readInterpolated (idx, src0, src1, seekBufL[static_cast<size_t> (k)], seekBufR[static_cast<size_t> (k)]);
+            else
+                seekBufL[static_cast<size_t> (k)] = seekBufR[static_cast<size_t> (k)] = 0.0f;
+        }
+
+        for (int k = preRoll; k < seekLen; ++k)
+        {
+            if (! stretchInputEnded)
+            {
+                readInterpolated (pos, src0, src1, seekBufL[static_cast<size_t> (k)], seekBufR[static_cast<size_t> (k)]);
+                if (stepSamplePos (pos, 1.0, movingForward, dir, loopOn, oneShot, sIdx, lStart, lEnd, maxIdx))
+                {
+                    stretchInputEnded = true;
+                    stretchTailRemaining = stretch.outputLatency() + 64;
+                }
+            }
+            else
+            {
+                seekBufL[static_cast<size_t> (k)] = seekBufR[static_cast<size_t> (k)] = 0.0f;
+            }
+        }
+
+        float* seekPtrs[2] = { seekBufL.data(), seekBufR.data() };
+        stretch.outputSeek (seekPtrs, seekLen);
+    }
+
+    int renderProSubChunk (int sub, double speedRate, double semis, double formAmt,
+                           int dir, bool loopOn, bool oneShot,
+                           double sIdx, double lStart, double lEnd, double maxIdx,
+                           const float* src0, const float* src1, bool& finishedAfterChunk) noexcept
+    {
+        finishedAfterChunk = false;
+
+        stretch.setTransposeSemitones (static_cast<float> (semis));
+        stretch.setFormantBase (0.0f);
+        stretch.setFormantSemitones (static_cast<float> (semis * (1.0 - formAmt)), true);
+
+        stretchInAccum += static_cast<double> (sub) * speedRate;
+        const int inCount = std::clamp (static_cast<int> (std::floor (stretchInAccum)), 0, kMaxWarpIn);
+        stretchInAccum -= static_cast<double> (inCount);
+
+        for (int k = 0; k < inCount; ++k)
+        {
+            if (! stretchInputEnded)
+            {
+                readInterpolated (pos, src0, src1, inBufL[static_cast<size_t> (k)], inBufR[static_cast<size_t> (k)]);
+                if (stepSamplePos (pos, 1.0, movingForward, dir, loopOn, oneShot, sIdx, lStart, lEnd, maxIdx))
+                {
+                    stretchInputEnded = true;
+                    stretchTailRemaining = stretch.outputLatency() + 64;
+                }
+            }
+            else
+            {
+                inBufL[static_cast<size_t> (k)] = 0.0f;
+                inBufR[static_cast<size_t> (k)] = 0.0f;
+            }
+        }
+
+        float* inPtrs[2]  = { inBufL.data(), inBufR.data() };
+        float* outPtrs[2] = { outBufL.data(), outBufR.data() };
+        stretch.process (inPtrs, inCount, outPtrs, sub);
+
+        if (stretchInputEnded)
+        {
+            stretchTailRemaining -= sub;
+            if (stretchTailRemaining <= 0)
+                finishedAfterChunk = true;
+        }
+
+        return sub;
+    }
+
+    std::shared_ptr<const SamplerData> data;
+    double hostSr = 44100.0;
+    double preparedSr = 0.0;
+    double pos = 0.0;
+    int baseNote = 60;
+    float velGain = 0.0f;
+    ns_dsp::Env ampEnv, filtEnv;
+    CreativeFilter filter;
+    bool active = false;
+    bool movingForward = true;
+
+    bool sliceModeActive = false;
+    int slicePlayMode = 0;
+    int activeSliceIdx = -1;
+    int prevReportedSlice = -1;
+    double sliceStartSample = 0.0;
+    double sliceEndSample = 0.0;
+    double sliceElapsedSec = 0.0;
+    bool sliceChoking = false;
+    double sliceFadeGain = 1.0;
+    double sliceFadeInGain = 0.0;
+    uint32_t mySliceGen = 0u;
+    uint32_t myNoteSeq = 0u;
+
+    bool slicerStretchActive = false;
+    int slicerStretchMode = 0;
+    int slicerLoopDir = 0;
+    bool slicerLoopForward = true;
+    double slicerStretchPos = 0.0;
+    double slicerNoteOnGain = 0.0;
+    double slicerLastPitchSemis = 0.0;
+    double slicerLastFormAmt = 0.0;
+
+    RepitchSlot repitchFadeSlot;
+    double repitchXfade = 1.0;
+
+    bool wasWarpActive = false;
+    int lastWarpMode = -1;
+
+    double grainPhase = 0.0;
+    double grainReadA = 0.0;
+    double grainReadB = 0.0;
+
+    signalsmith::stretch::SignalsmithStretch<float> stretch;
+    int stretchInLatency = 0;
+    double stretchInAccum = 0.0;
+    bool stretchInputEnded = false;
+    int stretchTailRemaining = 0;
+    std::vector<float> inBufL, inBufR, outBufL, outBufR, seekBufL, seekBufR;
+
+    float panSmooth = 0.0f;
+    float panGLL = 1.0f, panGLR = 0.0f, panGRL = 0.0f, panGRR = 1.0f;
+};
