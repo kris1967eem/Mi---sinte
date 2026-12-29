@@ -115,6 +115,70 @@ namespace arp_core
             if (numSamples <= 0)
                 return;
             const juce::ScopedLock sl (lock);
+
+            // Asigna la propiedad de dibujo a la voz realmente activa y mas reciente
+            // para cada oscilador, para el sampler y para los MSEG en modo POLY.
+            std::array<std::array<int, diffrakt::kNumOscKinds>, diffrakt::kNumLayers> bestUnitId {};
+            std::array<std::array<SynthVoice*, diffrakt::kNumOscKinds>, diffrakt::kNumLayers> bestUnitVoice {};
+            int bestSmpId = 0;
+            SynthVoice* bestSmpVoice = nullptr;
+            int bestMsegId = 0;
+            SynthVoice* bestMsegVoice = nullptr;
+
+            for (auto* v : voices)
+            {
+                auto* sv = dynamic_cast<SynthVoice*> (v);
+                if (sv == nullptr || ! sv->isVoiceActive())
+                    continue;
+
+                sv->clearDisplayOwnership();
+                const int id = sv->getNoteId();
+                if (id <= 0)
+                    continue;
+
+                bool voiceHasActive = false;
+                if (sv->isSamplerActiveForDisplay())
+                {
+                    voiceHasActive = true;
+                    if (id >= bestSmpId)
+                    {
+                        bestSmpId = id;
+                        bestSmpVoice = sv;
+                    }
+                }
+
+                for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+                {
+                    for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
+                    {
+                        if (sv->isUnitActiveForDisplay (layer, osc))
+                        {
+                            voiceHasActive = true;
+                            if (id >= bestUnitId[(size_t) layer][(size_t) osc])
+                            {
+                                bestUnitId[(size_t) layer][(size_t) osc] = id;
+                                bestUnitVoice[(size_t) layer][(size_t) osc] = sv;
+                            }
+                        }
+                    }
+                }
+
+                if (voiceHasActive && id >= bestMsegId)
+                {
+                    bestMsegId = id;
+                    bestMsegVoice = sv;
+                }
+            }
+
+            if (bestMsegVoice != nullptr)
+                bestMsegVoice->setMsegDisplayOwner (true);
+            if (bestSmpVoice != nullptr)
+                bestSmpVoice->setSamplerDisplayOwner (true);
+            for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+                for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
+                    if (bestUnitVoice[(size_t) layer][(size_t) osc] != nullptr)
+                        bestUnitVoice[(size_t) layer][(size_t) osc]->setUnitDisplayOwner (layer, osc, true);
+
             for (auto* v : voices)
                 if (v->isVoiceActive())
                     v->renderNextBlock (out, startSample, numSamples);
@@ -302,6 +366,7 @@ namespace arp_core
             const int numSamples = outBuffer.getNumSamples();
             synth.setMaxPolyphony (maxPoly);
 
+            std::array<bool, kNumArps + 1> streamUsed {};
             for (int u = 0; u < kNumRoutingUnits; ++u)
             {
                 int route = 0;
@@ -316,6 +381,8 @@ namespace arp_core
                 }
                 const int prev = prevRoutes[static_cast<size_t> (u)];
                 unitRouteAtomics[static_cast<size_t> (u)].store (route, std::memory_order_relaxed);
+                if (u != kNoiseRouteIndex && route >= 0 && route <= kNumArps)
+                    streamUsed[static_cast<size_t> (route)] = true;
                 if (route != prev)
                 {
                     if (u < kNoiseRouteIndex)
@@ -423,16 +490,20 @@ namespace arp_core
                 }
 
                 const int stream = static_cast<int> (ev.arpIndex);
+                const bool activeStream = (stream >= 0 && stream <= kNumArps)
+                                            && streamUsed[static_cast<size_t> (stream)];
                 switch (ev.type)
                 {
                     case ArpEventType::NoteOn:
-                        synth.noteOnStream (stream, ev.channel, ev.noteNumber, ev.velocity1, ev.velocity2, ev.slideTimeSec);
+                        if (activeStream)
+                            synth.noteOnStream (stream, ev.channel, ev.noteNumber, ev.velocity1, ev.velocity2, ev.slideTimeSec);
                         break;
                     case ArpEventType::NoteOff:
                         synth.noteOffStream (stream, ev.channel, ev.noteNumber, true);
                         break;
                     case ArpEventType::Legato:
-                        synth.legatoStream (stream, ev.channel, ev.noteNumber, ev.velocity1, ev.velocity2, ev.slideTimeSec);
+                        if (activeStream)
+                            synth.legatoStream (stream, ev.channel, ev.noteNumber, ev.velocity1, ev.velocity2, ev.slideTimeSec);
                         break;
                     case ArpEventType::AllNotesOff:
                         synth.allNotesOffStream (stream, false);
