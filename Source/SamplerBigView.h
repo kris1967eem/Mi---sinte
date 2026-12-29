@@ -9,11 +9,10 @@
 #include "NoiseSamplerEngine.h"
 
 // Editor en pantalla completa para el Sampler (modo SLICER y modo clasico).
-//   - Zoom real 1x..16x y desplazamiento horizontal
-//   - Seleccion + clic para audicionar slices (tambien con tecla Espacio)
-//   - Inspector de slice seleccionada: PLAY, TUNE (-12..+12 en pasos enteros tipo SEMI), PAN, RST
-//   - SNAP a cruce por cero (Shift para desactivar temporalmente) y modo STRETCH / LOCK / REPITCH
-//   - Linea de transporte (playhead) en vivo a 60 Hz en la onda y en la regla superior
+// Permite zoom real 1x..16x, desplazamiento horizontal, audicion por clic/Space,
+// TUNE (-12..+12 st enteros) y PAN por slice, SNAP a cruce por cero,
+// modo de pitch (STRETCH / LOCK / REPITCH), GAIN (-12..+24 dB) con escalado visual
+// en vivo (tinte coral si supera 0 dB) y cabezal brillante a 60 Hz.
 class SamplerBigView final : public juce::Component,
                              public juce::FileDragAndDropTarget,
                              private juce::Timer,
@@ -79,7 +78,6 @@ public:
         {
             if (onAutoReslice)
                 onAutoReslice();
-            syncSelectedSliceControls();
             repaint();
         };
         addAndMakeVisible (autoBtn);
@@ -112,8 +110,6 @@ public:
         closeBtn.setClickingTogglesState (false);
         closeBtn.onClick = [this]
         {
-            if (sliceSlot != nullptr)
-                sliceSlot->audition.stop();
             if (onClose)
                 onClose();
         };
@@ -126,7 +122,7 @@ public:
         hScroll.addListener (this);
         addChildComponent (hScroll);
 
-        // --- Controles inferiores globales ---
+        // --- Controles inferiores (APVTS) ---
         setupKnob (baseKnob,  "BASE",   "smp_sl_base",  juce::Colour (0xff36d8e6));
         baseKnob.slider.setNumDecimalPlacesToDisplay (0);
         baseKnob.slider.textFromValueFunction = [] (double val)
@@ -156,9 +152,9 @@ public:
                 if (idx < t.length() && t[idx] == '#') { ++pc; ++idx; }
                 else if (idx < t.length() && t[idx] == 'B') { --pc; ++idx; }
                 const int oct = t.substring (idx).getIntValue();
-                return (double) juce::jlimit (0, 108, (oct + 2) * 12 + pc);
+                return static_cast<double> (juce::jlimit (0, 108, (oct + 2) * 12 + pc));
             }
-            return (double) juce::jlimit (0, 108, t.getIntValue());
+            return static_cast<double> (juce::jlimit (0, 108, t.getIntValue()));
         };
         baseKnob.slider.updateText();
 
@@ -195,100 +191,158 @@ public:
         };
         startKnob.slider.updateText();
 
-        // --- Inspector de Slice seleccionada ---
-        sliceInfoLabel.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
-        sliceInfoLabel.setColour (juce::Label::textColourId, juce::Colour (0xff9af4ff));
+        // --- Inspector de Slice seleccionado ---
         sliceInfoLabel.setJustificationType (juce::Justification::centredLeft);
+        sliceInfoLabel.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+        sliceInfoLabel.setColour (juce::Label::textColourId, juce::Colour (0xffffdf80));
         sliceInfoLabel.setInterceptsMouseClicks (false, false);
         addAndMakeVisible (sliceInfoLabel);
 
         playSliceBtn.setClickingTogglesState (false);
         playSliceBtn.setTooltip ("Audition selected slice (Space)");
-        playSliceBtn.onClick = [this] { auditionSelectedSlice(); };
+        playSliceBtn.onClick = [this]
+        {
+            if (sliceSlot != nullptr)
+            {
+                const int sel = getValidSelectedSlice();
+                if (sel >= 0)
+                    sliceSlot->audition.requestSlice (sel);
+            }
+        };
         addAndMakeVisible (playSliceBtn);
 
         resetSliceBtn.setClickingTogglesState (false);
-        resetSliceBtn.setTooltip ("Reset selected slice Tune and Pan to 0 / C");
-        resetSliceBtn.onClick = [this] { resetSliceMeta (getSelectedSlice()); };
+        resetSliceBtn.setTooltip ("Reset selected slice TUNE & PAN");
+        resetSliceBtn.onClick = [this]
+        {
+            resetSliceMeta (getValidSelectedSlice());
+        };
         addAndMakeVisible (resetSliceBtn);
 
-        // TUNE estilo SEMI de oscilador: 0 al centro, pasos enteros -12..+12
-        setupLocalKnob (tuneSlider, tuneLabel, "TUNE", -12.0, 12.0, 1.0, 0.0, juce::Colour (0xfff2ba49));
+        // TUNE por slice: -12..+12 semitonos enteros centrados en 0 (estilo SEMI)
+        setupCustomKnob (tuneSlider, tuneLabel, "TUNE", juce::Colour (0xfff2ba49));
+        tuneSlider.setRange (-12.0, 12.0, 1.0);
+        tuneSlider.setDoubleClickReturnValue (true, 0.0);
         tuneSlider.setNumDecimalPlacesToDisplay (0);
-        tuneSlider.setTooltip ("Per-slice Tune in integer semitones (-12 to +12, double-click for 0)");
-        tuneSlider.textFromValueFunction = [] (double val) { return formatTuneIntLabel ((float) val); };
+        tuneSlider.textFromValueFunction = [] (double val)
+        {
+            return slicer::formatTuneLabel (static_cast<float> (std::round (val)));
+        };
         tuneSlider.valueFromTextFunction = [] (const juce::String& str)
         {
-            const juce::String cleaned = str.trim().toLowerCase().replace ("st", "").trim();
-            return (double) juce::jlimit (-12, 12, juce::roundToInt (cleaned.getDoubleValue()));
+            return std::round (std::clamp (str.getDoubleValue(), -12.0, 12.0));
         };
+        tuneSlider.setValue (0.0, juce::dontSendNotification);
+        tuneSlider.updateText();
         tuneSlider.onValueChange = [this]
         {
-            if (syncingMetaControls)
+            if (syncingSliceControls)
                 return;
-            applySelectedSliceMeta ((float) tuneSlider.getValue(), (float) (panSlider.getValue() / 100.0));
+            const int sel = getValidSelectedSlice();
+            if (sel < 0 || sliceSlot == nullptr || ! onSlicesChanged)
+                return;
+            SliceTable tbl;
+            if (! sliceSlot->copyCurrent (tbl) || sel >= tbl.count)
+                return;
+            const float st = static_cast<float> (std::round (std::clamp (tuneSlider.getValue(), -12.0, 12.0)));
+            if (std::abs (tbl.meta[static_cast<size_t> (sel)].tuneSemis - st) > 1.0e-4f)
+            {
+                tbl.meta[static_cast<size_t> (sel)].tuneSemis = st;
+                onSlicesChanged (tbl, false);
+                repaint();
+            }
         };
-        tuneSlider.updateText();
 
-        // PAN por slice: L100 .. C .. R100
-        setupLocalKnob (panSlider, panLabel, "PAN", -100.0, 100.0, 1.0, 0.0, juce::Colour (0xff36d8e6));
+        // PAN por slice: L100..C..R100
+        setupCustomKnob (panSlider, panLabel, "PAN", juce::Colour (0xff36d8e6));
+        panSlider.setRange (-100.0, 100.0, 1.0);
+        panSlider.setDoubleClickReturnValue (true, 0.0);
         panSlider.setNumDecimalPlacesToDisplay (0);
-        panSlider.setTooltip ("Per-slice Pan (L100 to R100, double-click for C)");
-        panSlider.textFromValueFunction = [] (double val) { return formatPanLabel ((float) (val / 100.0)); };
+        panSlider.textFromValueFunction = [] (double val)
+        {
+            return slicer::formatPanLabel (static_cast<float> (val / 100.0));
+        };
         panSlider.valueFromTextFunction = [] (const juce::String& str)
         {
-            const juce::String t = str.trim().toUpperCase();
-            if (t == "C" || t == "0" || t.isEmpty())
+            const auto t = str.trim().toUpperCase();
+            if (t == "C" || t.isEmpty())
                 return 0.0;
             if (t.startsWithChar ('L'))
-                return (double) juce::jlimit (-100, 100, -std::abs (juce::roundToInt (t.substring (1).getDoubleValue())));
+                return -std::clamp (t.substring (1).getDoubleValue(), 0.0, 100.0);
             if (t.startsWithChar ('R'))
-                return (double) juce::jlimit (-100, 100,  std::abs (juce::roundToInt (t.substring (1).getDoubleValue())));
-            return (double) juce::jlimit (-100, 100, juce::roundToInt (t.getDoubleValue()));
+                return std::clamp (t.substring (1).getDoubleValue(), 0.0, 100.0);
+            return std::clamp (t.getDoubleValue(), -100.0, 100.0);
         };
+        panSlider.setValue (0.0, juce::dontSendNotification);
+        panSlider.updateText();
         panSlider.onValueChange = [this]
         {
-            if (syncingMetaControls)
+            if (syncingSliceControls)
                 return;
-            applySelectedSliceMeta ((float) tuneSlider.getValue(), (float) (panSlider.getValue() / 100.0));
+            const int sel = getValidSelectedSlice();
+            if (sel < 0 || sliceSlot == nullptr || ! onSlicesChanged)
+                return;
+            SliceTable tbl;
+            if (! sliceSlot->copyCurrent (tbl) || sel >= tbl.count)
+                return;
+            const float p = std::clamp (static_cast<float> (panSlider.getValue() / 100.0), -1.0f, 1.0f);
+            if (std::abs (tbl.meta[static_cast<size_t> (sel)].pan - p) > 1.0e-4f)
+            {
+                tbl.meta[static_cast<size_t> (sel)].pan = p;
+                onSlicesChanged (tbl, false);
+                repaint();
+            }
         };
-        panSlider.updateText();
 
-        // --- Botones derechos: SNAP y PitchMode (STRETCH / LOCK / REPITCH) ---
+        // GAIN global del sample: -12..+24 dB (visible en Slicer y Sampler clasico)
+        setupCustomKnob (gainSlider, gainLabel, "GAIN", juce::Colour (0xffff9f43));
+        gainSlider.setRange (-12.0, 24.0, 0.5);
+        gainSlider.setDoubleClickReturnValue (true, 0.0);
+        gainSlider.setNumDecimalPlacesToDisplay (1);
+        gainSlider.textFromValueFunction = [] (double val)
+        {
+            const double d = std::round (val * 2.0) * 0.5;
+            return (d > 0.01 ? "+" : "") + juce::String (d, 1) + " dB";
+        };
+        gainSlider.valueFromTextFunction = [] (const juce::String& str)
+        {
+            return std::clamp (str.getDoubleValue(), -12.0, 24.0);
+        };
+        gainSlider.setTooltip ("Sample gain (-12 to +24 dB). Double-click to reset to 0 dB.");
+        gainSlider.setValue (0.0, juce::dontSendNotification);
+        gainSlider.updateText();
+        gainSlider.onValueChange = [this]
+        {
+            if (syncingGainControl || sliceSlot == nullptr)
+                return;
+            const float db = std::clamp (static_cast<float> (gainSlider.getValue()), -12.0f, 24.0f);
+            sliceSlot->sampleGainDb.store (db, std::memory_order_relaxed);
+            lastGainDb = db;
+            repaint();
+        };
+
+        // SNAP a cruce por cero
         snapBtn.setClickingTogglesState (true);
-        snapBtn.setTooltip ("Snap slice markers to zero-crossings (hold Shift to bypass)");
-        snapBtn.setToggleState (sliceSlot == nullptr || sliceSlot->snapZeroCrossing.load (std::memory_order_relaxed),
-                                juce::dontSendNotification);
+        snapBtn.setTooltip ("Snap slice markers to zero-crossing (hold Shift to bypass)");
+        snapBtn.setToggleState (true, juce::dontSendNotification);
         snapBtn.onClick = [this]
         {
             if (sliceSlot != nullptr)
                 sliceSlot->snapZeroCrossing.store (snapBtn.getToggleState(), std::memory_order_relaxed);
-            repaint();
         };
         addAndMakeVisible (snapBtn);
 
+        // Selector de modo de pitch en Sync: STRETCH / LOCK / REPITCH
         pitchModeBtn.setClickingTogglesState (false);
-        pitchModeBtn.setTooltip ("Cycle slicer pitch engine: STRETCH / LOCK / REPITCH");
-        pitchModeBtn.onClick = [this]
-        {
-            if (sliceSlot == nullptr)
-                return;
-            const int cur = std::clamp (sliceSlot->pitchMode.load (std::memory_order_relaxed), 0, 2);
-            const int next = (cur + 1) % 3;
-            sliceSlot->pitchMode.store (next, std::memory_order_relaxed);
-            updatePitchModeButton();
-            repaint();
-        };
+        pitchModeBtn.setTooltip ("Slicer Sync pitch mode: STRETCH / LOCK (formants) / REPITCH");
+        pitchModeBtn.onClick = [this] { showPitchModeMenu(); };
         addAndMakeVisible (pitchModeBtn);
-        updatePitchModeButton();
 
-        hintLabel.setJustificationType (juce::Justification::centred);
-        hintLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.50f));
+        hintLabel.setJustificationType (juce::Justification::centredRight);
+        hintLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.58f));
         hintLabel.setInterceptsMouseClicks (false, false);
         addAndMakeVisible (hintLabel);
 
-        syncControlVisibility();
-        syncSelectedSliceControls();
         startTimerHz (60);
     }
 
@@ -301,9 +355,9 @@ public:
     void refresh()
     {
         lastDataPtr = nullptr;
+        syncGainFromSlot();
+        syncSliceInspector();
         syncControlVisibility();
-        syncSelectedSliceControls();
-        updatePitchModeButton();
         updateScrollBar();
         repaint();
     }
@@ -327,7 +381,6 @@ public:
         viewStart = 0.0;
         zoom = 1.0;
         updateScrollBar();
-        syncSelectedSliceControls();
         repaint();
     }
 
@@ -335,16 +388,18 @@ public:
     {
         if (key == juce::KeyPress::escapeKey)
         {
-            if (sliceSlot != nullptr)
-                sliceSlot->audition.stop();
             if (onClose)
                 onClose();
             return true;
         }
-        if (key == juce::KeyPress::spaceKey && isSlicerOn())
+        if (key == juce::KeyPress::spaceKey && isSlicerOn() && sliceSlot != nullptr)
         {
-            auditionSelectedSlice();
-            return true;
+            const int sel = getValidSelectedSlice();
+            if (sel >= 0)
+            {
+                sliceSlot->audition.requestSlice (sel);
+                return true;
+            }
         }
         const auto ch = key.getTextCharacter();
         if (ch == '+' || ch == '=')
@@ -372,51 +427,50 @@ public:
         const int barH = 26;
 
         int rx = card.getRight() - 12;
-        closeBtn.setBounds     (rx - 64, topY, 64, barH); rx -= 72;
+        closeBtn.setBounds     (rx - 62, topY, 62, barH); rx -= 70;
         zoomInBtn.setBounds    (rx - 28, topY, 28, barH); rx -= 32;
         zoomResetBtn.setBounds (rx - 44, topY, 44, barH); rx -= 48;
-        zoomOutBtn.setBounds   (rx - 28, topY, 28, barH); rx -= 38;
+        zoomOutBtn.setBounds   (rx - 28, topY, 28, barH); rx -= 36;
 
         oneShotBtn.setBounds (rx - 68, topY, 68, barH); rx -= 74;
-        autoBtn.setBounds    (rx - 56, topY, 56, barH);
-        loopBtn.setBounds    (rx - 54, topY, 54, barH); rx -= 62;
-        chokeBtn.setBounds   (rx - 64, topY, 64, barH);
-        dirBtn.setBounds     (rx - 54, topY, 54, barH); rx -= 70;
-        modeBox.setBounds    (rx - 76, topY, 76, barH); rx -= 82;
-        slicerBtn.setBounds  (rx - 68, topY, 68, barH);
+        autoBtn.setBounds    (rx - 52, topY, 52, barH);
+        loopBtn.setBounds    (rx - 54, topY, 54, barH); rx -= 60;
+        chokeBtn.setBounds   (rx - 58, topY, 58, barH); rx -= 64;
+        dirBtn.setBounds     (rx - 52, topY, 52, barH); rx -= 58;
+        modeBox.setBounds    (rx - 70, topY, 70, barH); rx -= 76;
+        slicerBtn.setBounds  (rx - 64, topY, 64, barH);
 
         const auto wave = getWaveArea().toNearestInt();
         hScroll.setBounds (wave.getX(), wave.getBottom() + 4, wave.getWidth(), 14);
 
-        const int botY = card.getBottom() - 82;
+        const int botY = card.getBottom() - 78;
 
-        // Izquierda: knobs globales del Slicer / clasico
-        placeKnob (baseKnob,  card.getX() + 16,  botY, 62, 42);
-        placeKnob (countKnob, card.getX() + 84,  botY, 62, 42);
-        placeKnob (decayKnob, card.getX() + 152, botY, 62, 42);
-        placeKnob (startKnob, card.getX() + 16,  botY, 72, 42);
+        // Bloque izquierdo Slicer: BASE / SLICES / DECAY
+        placeKnob (baseKnob,  card.getX() + 14,  botY, 64, 40);
+        placeKnob (countKnob, card.getX() + 84,  botY, 64, 40);
+        placeKnob (decayKnob, card.getX() + 154, botY, 64, 40);
 
-        // Centro: inspector de la slice seleccionada
+        // Inspector central de Slice
         const int inspX = card.getX() + 236;
-        sliceInfoLabel.setBounds (inspX, botY, 180, 16);
-        playSliceBtn.setBounds   (inspX, botY + 22, 66, 26);
-        resetSliceBtn.setBounds  (inspX + 72, botY + 22, 44, 26);
+        sliceInfoLabel.setBounds (inspX, botY + 4, 130, 22);
+        playSliceBtn.setBounds   (inspX, botY + 30, 62, 24);
+        resetSliceBtn.setBounds  (inspX + 68, botY + 30, 56, 24);
+        placeCustomKnob (tuneSlider, tuneLabel, inspX + 136, botY, 68, 40);
+        placeCustomKnob (panSlider,  panLabel,  inspX + 210, botY, 68, 40);
 
-        tuneLabel.setBounds  (inspX + 126, botY, 66, 14);
-        tuneSlider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 62, 14);
-        tuneSlider.setBounds (inspX + 126, botY + 13, 66, 44);
+        // Bloque derecho Slicer: GAIN + SNAP + STRETCH/LOCK/REPITCH
+        snapBtn.setBounds      (card.getRight() - 96, botY + 4,  82, 24);
+        pitchModeBtn.setBounds (card.getRight() - 96, botY + 32, 82, 26);
 
-        panLabel.setBounds   (inspX + 198, botY, 66, 14);
-        panSlider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 62, 14);
-        panSlider.setBounds  (inspX + 198, botY + 13, 66, 44);
+        // Modo clasico: START + GAIN + hint
+        placeKnob (startKnob, card.getX() + 14, botY, 72, 40);
+        if (isSlicerOn())
+            placeCustomKnob (gainSlider, gainLabel, card.getRight() - 182, botY, 68, 40);
+        else
+            placeCustomKnob (gainSlider, gainLabel, card.getX() + 98, botY, 72, 40);
 
-        // Derecha: SNAP y selector de motor de pitch
-        const int modeX = card.getRight() - 152;
-        snapBtn.setBounds      (modeX, botY + 22, 58, 26);
-        pitchModeBtn.setBounds (modeX + 64, botY + 22, 76, 26);
-
-        hintLabel.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)));
-        hintLabel.setBounds (card.getX() + 14, card.getBottom() - 20, juce::jmax (120, card.getWidth() - 28), 16);
+        hintLabel.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+        hintLabel.setBounds (card.getX() + 186, botY + 20, juce::jmax (120, card.getWidth() - 202), 26);
 
         updateScrollBar();
     }
@@ -435,6 +489,20 @@ public:
         const bool isSlicer = isSlicerOn();
         const int sMode = getSlicerMode();
         const int baseMidi = getSlicerBase();
+        const int selSlice = getValidSelectedSlice();
+        const float gainDb  = (sliceSlot != nullptr) ? sliceSlot->sampleGainDb.load (std::memory_order_relaxed) : 0.0f;
+        const float gainLin = ns_dsp::dbToGainClamped (gainDb);
+
+        // Separadores visuales del panel inferior en modo Slicer
+        if (isSlicer)
+        {
+            const float sepY0 = card.getBottom() - 74.0f;
+            const float sepY1 = card.getBottom() - 12.0f;
+            g.setColour (juce::Colours::white.withAlpha (0.09f));
+            g.drawVerticalLine (juce::roundToInt (card.getX() + 226.0f), sepY0, sepY1);
+            g.drawVerticalLine (juce::roundToInt (card.getRight() - 106.0f), sepY0, sepY1);
+            g.drawVerticalLine (juce::roundToInt (card.getRight() - 190.0f), sepY0, sepY1);
+        }
 
         // Titulo e info arriba a la izquierda
         juce::String title = "SAMPLER";
@@ -457,7 +525,7 @@ public:
             title = "SAMPLER  -  DROP WAV / MP3";
         }
 
-        const int titleRight = juce::jmax (160, slicerBtn.getX() - 10);
+        const int titleRight = juce::jmax (140, slicerBtn.getX() - 10);
         g.setColour (juce::Colours::white.withAlpha (0.90f));
         g.setFont (juce::Font (juce::FontOptions (12.5f, juce::Font::bold)));
         g.drawText (title,
@@ -469,22 +537,6 @@ public:
 
         const auto ruler = getRulerArea();
         const auto wave  = getWaveArea();
-
-        // Separador inferior y titulo del bloque derecho en modo Slicer
-        if (isSlicer)
-        {
-            const float botY = card.getBottom() - 82.0f;
-            g.setColour (juce::Colours::white.withAlpha (0.10f));
-            g.drawVerticalLine (juce::roundToInt (card.getX() + 226.0f), botY + 4.0f, botY + 52.0f);
-            g.drawVerticalLine (juce::roundToInt (card.getRight() - 162.0f), botY + 4.0f, botY + 52.0f);
-
-            g.setColour (juce::Colours::white.withAlpha (0.58f));
-            g.setFont (juce::Font (juce::FontOptions (9.5f, juce::Font::bold)));
-            g.drawText ("SNAP  /  PITCH ENGINE",
-                        juce::roundToInt (card.getRight() - 152.0f),
-                        juce::roundToInt (botY),
-                        140, 16, juce::Justification::centredLeft, false);
-        }
 
         // Regla superior de tiempo
         g.setColour (juce::Colour (0xff0c1018));
@@ -515,24 +567,7 @@ public:
 
         SliceTable curSlices;
         const bool hasSlices = isSlicer && (sliceSlot != nullptr) && sliceSlot->copyCurrent (curSlices);
-        const int playingSlice = getEffectiveActiveSlice();
-        const int selSlice = getSelectedSlice();
-        const float ph = getEffectivePlayhead();
-
-        // Tick de playhead en la regla superior de tiempo
-        if (ph >= 0.0f && ph <= 1.0f && (double) ph >= vStart && (double) ph <= vEnd)
-        {
-            const float rpx = normToX ((double) ph, ruler);
-            g.setColour (juce::Colour (0xff36d8e6).withAlpha (0.55f));
-            g.fillRect (rpx - 1.5f, ruler.getY(), 3.0f, ruler.getHeight());
-            g.setColour (juce::Colours::white);
-            g.fillRect (rpx - 0.75f, ruler.getY(), 1.5f, ruler.getHeight());
-            juce::Path rTri;
-            rTri.addTriangle (rpx - 4.5f, ruler.getBottom() - 6.0f,
-                              rpx + 4.5f, ruler.getBottom() - 6.0f,
-                              rpx,        ruler.getBottom());
-            g.fillPath (rTri);
-        }
+        const int playingSlice = currentActiveSlice();
 
         {
             juce::Graphics::ScopedSaveState clipState (g);
@@ -543,8 +578,8 @@ public:
             {
                 for (int i = 0; i < curSlices.count; ++i)
                 {
-                    const double m0 = (double) curSlices.markers[(size_t) i];
-                    const double m1 = (double) curSlices.markers[(size_t) (i + 1)];
+                    const double m0 = static_cast<double> (curSlices.markers[static_cast<size_t> (i)]);
+                    const double m1 = static_cast<double> (curSlices.markers[static_cast<size_t> (i + 1)]);
                     if (m1 < vStart || m0 > vEnd)
                         continue;
 
@@ -559,17 +594,18 @@ public:
                         g.setColour (juce::Colour (0xfff2ba49).withAlpha (0.95f));
                         g.fillRect (x0, wave.getY(), sw, 3.0f);
                     }
-                    else if (i == selSlice)
-                    {
-                        g.setColour (juce::Colour (0xff36d8e6).withAlpha (0.12f));
-                        g.fillRect (x0, wave.getY(), sw, wave.getHeight());
-                    }
                     else
                     {
                         const bool even = (i % 2 == 0);
                         g.setColour (even ? juce::Colours::white.withAlpha (0.025f)
                                           : juce::Colour (0xff36d8e6).withAlpha (0.045f));
                         g.fillRect (x0, wave.getY(), sw, wave.getHeight());
+                    }
+
+                    if (i == selSlice)
+                    {
+                        g.setColour (juce::Colour (0xff36d8e6).withAlpha (0.80f));
+                        g.drawRect (x0 + 0.5f, wave.getY() + 0.5f, std::max (1.0f, sw - 1.0f), wave.getHeight() - 1.0f, 1.5f);
                     }
                 }
             }
@@ -578,8 +614,8 @@ public:
                 const bool loopOn = (loopOnRaw != nullptr) && (loopOnRaw->load (std::memory_order_relaxed) > 0.5f);
                 if (loopOn)
                 {
-                    const double ls = (lStartRaw != nullptr) ? (double) lStartRaw->load (std::memory_order_relaxed) : 0.0;
-                    const double le = (lEndRaw != nullptr)   ? (double) lEndRaw->load (std::memory_order_relaxed)   : 1.0;
+                    const double ls = (lStartRaw != nullptr) ? static_cast<double> (lStartRaw->load (std::memory_order_relaxed)) : 0.0;
+                    const double le = (lEndRaw != nullptr)   ? static_cast<double> (lEndRaw->load (std::memory_order_relaxed))   : 1.0;
                     const float lx0 = normToX (ls, wave);
                     const float lx1 = normToX (le, wave);
                     g.setColour (juce::Colour (0xff36d8e6).withAlpha (0.14f));
@@ -591,7 +627,7 @@ public:
                 {
                     for (int b = 0; b <= data->detectedBeats; ++b)
                     {
-                        const double bn = (double) b / (double) data->detectedBeats;
+                        const double bn = static_cast<double> (b) / static_cast<double> (data->detectedBeats);
                         if (bn < vStart || bn > vEnd)
                             continue;
                         const bool isBar = (b % 4 == 0);
@@ -601,28 +637,35 @@ public:
                 }
             }
 
-            // 2. Forma de onda en alta resolucion desde ch0/ch1
-            drawHighResWaveform (g, wave, *data, vStart, vEnd);
+            // 2. Forma de onda en alta resolucion escalada en tiempo real por GAIN
+            drawHighResWaveform (g, wave, *data, vStart, vEnd, gainLin);
 
-            // 3. Borde de seleccion, etiquetas, badges TUNE/PAN y divisores (Slicer) o marcadores clasicos
+            // Badge discreto de GAIN cuando difiere de 0 dB
+            if (std::abs (gainDb) >= 0.4f)
+            {
+                const juce::String gText = "GAIN " + juce::String (gainDb > 0.0f ? "+" : "") + juce::String (gainDb, 1) + " dB";
+                const juce::Rectangle<float> pill (wave.getRight() - 88.0f, wave.getY() + 6.0f, 82.0f, 18.0f);
+                g.setColour (juce::Colour (0xff0b0e16).withAlpha (0.86f));
+                g.fillRoundedRectangle (pill, 4.0f);
+                g.setColour (gainDb > 0.0f ? juce::Colour (0xffff9f43) : juce::Colour (0xff36d8e6));
+                g.drawRoundedRectangle (pill, 4.0f, 0.9f);
+                g.setFont (juce::Font (juce::FontOptions (9.2f, juce::Font::bold)));
+                g.drawText (gText, pill.toNearestInt(), juce::Justification::centred);
+            }
+
+            // 3. Divisores, etiquetas y badges TUNE/PAN (Slicer) o marcadores S/L1/L2 (clasico)
             if (hasSlices)
             {
                 for (int i = 0; i < curSlices.count; ++i)
                 {
-                    const double m0 = (double) curSlices.markers[(size_t) i];
-                    const double m1 = (double) curSlices.markers[(size_t) (i + 1)];
+                    const double m0 = static_cast<double> (curSlices.markers[static_cast<size_t> (i)]);
+                    const double m1 = static_cast<double> (curSlices.markers[static_cast<size_t> (i + 1)]);
                     if (m1 < vStart || m0 > vEnd)
                         continue;
 
                     const float x0 = normToX (m0, wave);
                     const float x1 = normToX (m1, wave);
                     const float sw = x1 - x0;
-
-                    if (i == selSlice)
-                    {
-                        g.setColour (juce::Colour (0xff36d8e6).withAlpha (0.85f));
-                        g.drawRect (x0 + 0.5f, wave.getY() + 0.5f, std::max (1.0f, sw - 1.0f), wave.getHeight() - 1.0f, 1.5f);
-                    }
 
                     if (sw >= 22.0f)
                     {
@@ -631,57 +674,35 @@ public:
                             tag << " " << slicer::noteNameFromMidi (baseMidi + i);
                         g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
                         g.setColour (i == playingSlice ? juce::Colour (0xffffdf80)
-                                                       : (i == selSlice ? juce::Colour (0xff9af4ff)
+                                                       : (i == selSlice ? juce::Colour (0xff7eeef8)
                                                                         : juce::Colours::white.withAlpha (0.72f)));
                         g.drawText (tag, juce::roundToInt (x0 + 5.0f), juce::roundToInt (wave.getY() + 4.0f),
                                     juce::roundToInt (sw - 8.0f), 16, juce::Justification::centredLeft, false);
-                    }
 
-                    // Badges de TUNE (enteros) y PAN + barra de balance L/R
-                    if (i < SliceTable::kMaxSlices && sw >= 30.0f)
-                    {
-                        const auto& meta = curSlices.meta[(size_t) i];
-                        const juce::String tuneTxt = formatTuneShort (meta.tuneSemis);
-                        const juce::String panTxt  = formatPanShort (meta.pan);
-
-                        if (tuneTxt.isNotEmpty() || panTxt.isNotEmpty())
+                        const auto& meta = curSlices.meta[static_cast<size_t> (i)];
+                        const bool hasTune = (std::abs (meta.tuneSemis) >= 0.5f);
+                        const bool hasPan  = (std::abs (meta.pan) >= 0.01f);
+                        if ((hasTune || hasPan) && sw >= 38.0f)
                         {
-                            juce::String badge = tuneTxt;
-                            if (badge.isNotEmpty() && panTxt.isNotEmpty() && sw >= 64.0f)
-                                badge << "  " << panTxt;
-                            else if (badge.isEmpty())
-                                badge = panTxt;
-
+                            juce::String info;
+                            if (hasTune)
+                                info += slicer::formatTuneShort (meta.tuneSemis) + "st";
+                            if (hasPan)
+                            {
+                                if (info.isNotEmpty()) info += " ";
+                                info += slicer::formatPanShort (meta.pan);
+                            }
                             g.setFont (juce::Font (juce::FontOptions (9.0f, juce::Font::bold)));
-                            const float bw = std::min (sw - 8.0f, (float) (badge.length() * 6 + 10));
-                            const juce::Rectangle<float> pill (x0 + 4.0f, wave.getBottom() - 22.0f, bw, 16.0f);
-                            g.setColour (juce::Colour (0xff0a101a).withAlpha (0.86f));
-                            g.fillRoundedRectangle (pill, 3.0f);
-                            g.setColour (tuneTxt.isNotEmpty() ? juce::Colour (0xfff2ba49).withAlpha (0.65f)
-                                                              : juce::Colour (0xff36d8e6).withAlpha (0.65f));
-                            g.drawRoundedRectangle (pill, 3.0f, 0.9f);
-                            g.setColour (tuneTxt.isNotEmpty() ? juce::Colour (0xfff2ba49) : juce::Colour (0xff36d8e6));
-                            g.drawText (badge, pill.toNearestInt(), juce::Justification::centred, false);
-                        }
-
-                        if (panTxt.isNotEmpty() && sw >= 42.0f)
-                        {
-                            const float barW = std::min (sw - 12.0f, 80.0f);
-                            const float bx = x0 + (sw - barW) * 0.5f;
-                            const float by = wave.getBottom() - 4.0f;
-                            const float mid = bx + barW * 0.5f;
-                            const float endX = mid + std::clamp (meta.pan, -1.0f, 1.0f) * (barW * 0.5f);
-                            g.setColour (juce::Colours::white.withAlpha (0.16f));
-                            g.fillRect (bx, by, barW, 2.0f);
-                            g.setColour (juce::Colour (0xff36d8e6).withAlpha (0.9f));
-                            g.fillRect (std::min (mid, endX), by, std::max (2.0f, std::abs (endX - mid)), 2.0f);
+                            g.setColour (juce::Colour (0xff36d8e6).withAlpha (0.92f));
+                            g.drawText (info, juce::roundToInt (x0 + 5.0f), juce::roundToInt (wave.getBottom() - 20.0f),
+                                        juce::roundToInt (sw - 10.0f), 14, juce::Justification::centredLeft, true);
                         }
                     }
                 }
 
                 for (int i = 1; i < curSlices.count; ++i)
                 {
-                    const double m = (double) curSlices.markers[(size_t) i];
+                    const double m = static_cast<double> (curSlices.markers[static_cast<size_t> (i)]);
                     if (m < vStart - 0.005 || m > vEnd + 0.005)
                         continue;
 
@@ -703,14 +724,13 @@ public:
                     g.fillRect (x + 0.5f, wave.getBottom() - 12.0f, 1.0f, 8.0f);
                 }
 
-                // Etiqueta de tiempo exacto mientras se arrastra un divisor
                 if (dragDivider >= 1 && dragDivider < curSlices.count)
                 {
-                    const double m = (double) curSlices.markers[(size_t) dragDivider];
-                    const float x = std::clamp (normToX (m, wave), wave.getX() + 44.0f, wave.getRight() - 44.0f);
+                    const double m = static_cast<double> (curSlices.markers[static_cast<size_t> (dragDivider)]);
+                    const float x = std::clamp (normToX (m, wave), wave.getX() + 48.0f, wave.getRight() - 48.0f);
                     const double tSec = m * data->lengthSec;
                     const juce::String info = "#" + juce::String (dragDivider + 1) + "  " + juce::String (tSec, 3) + " s";
-                    const juce::Rectangle<float> pill (x - 42.0f, wave.getY() + 24.0f, 84.0f, 20.0f);
+                    const juce::Rectangle<float> pill (x - 46.0f, wave.getY() + 24.0f, 92.0f, 20.0f);
                     g.setColour (juce::Colour (0xff0b181c).withAlpha (0.94f));
                     g.fillRoundedRectangle (pill, 4.0f);
                     g.setColour (juce::Colour (0xff36d8e6));
@@ -726,34 +746,42 @@ public:
                 const float le  = (lEndRaw != nullptr)   ? lEndRaw->load (std::memory_order_relaxed) : 1.0f;
                 const bool loopOn = (loopOnRaw != nullptr) && (loopOnRaw->load (std::memory_order_relaxed) > 0.5f);
 
-                const float sx = normToX ((double) s01, wave);
+                const float sx = normToX (static_cast<double> (s01), wave);
                 drawClassicMarker (g, wave, sx, juce::Colour (0xff89eb36), "S", true);
 
                 if (loopOn)
                 {
-                    drawClassicMarker (g, wave, normToX ((double) ls, wave), juce::Colour (0xff36d8e6), "L1", false);
-                    drawClassicMarker (g, wave, normToX ((double) le, wave), juce::Colour (0xff36d8e6), "L2", false);
+                    drawClassicMarker (g, wave, normToX (static_cast<double> (ls), wave), juce::Colour (0xff36d8e6), "L1", false);
+                    drawClassicMarker (g, wave, normToX (static_cast<double> (le), wave), juce::Colour (0xff36d8e6), "L2", false);
                 }
             }
 
-            // 4. Linea de transporte (playhead) en vivo con halo + nucleo de 2px + triangulo superior
-            if (ph >= 0.0f && ph <= 1.0f && (double) ph >= vStart && (double) ph <= vEnd)
+            // 4. Linea de transporte brillante en vivo (halo + nucleo + triangulo)
+            const float ph = currentPlayhead01();
+            if (ph >= 0.0f && ph <= 1.0f && static_cast<double> (ph) >= vStart && static_cast<double> (ph) <= vEnd)
             {
-                const float px = normToX ((double) ph, wave);
+                const float px = normToX (static_cast<double> (ph), wave);
                 g.setColour (juce::Colour (0xff36d8e6).withAlpha (0.28f));
-                g.fillRect (px - 3.0f, wave.getY(), 6.0f, wave.getHeight());
-                g.setColour (juce::Colours::white.withAlpha (0.45f));
-                g.fillRect (px - 1.75f, wave.getY(), 3.5f, wave.getHeight());
-                g.setColour (juce::Colours::white.withAlpha (0.98f));
+                g.fillRect (px - 4.0f, wave.getY(), 8.0f, wave.getHeight());
+                g.setColour (juce::Colour (0xfffff7d6).withAlpha (0.98f));
                 g.fillRect (px - 1.0f, wave.getY(), 2.0f, wave.getHeight());
 
                 juce::Path tri;
                 tri.addTriangle (px - 5.0f, wave.getY(),
                                  px + 5.0f, wave.getY(),
-                                 px,        wave.getY() + 8.0f);
+                                 px,        wave.getY() + 7.0f);
                 g.setColour (juce::Colours::white);
                 g.fillPath (tri);
             }
+        }
+
+        // Marca del cabezal sobre la regla superior
+        const float rph = currentPlayhead01();
+        if (rph >= 0.0f && rph <= 1.0f && static_cast<double> (rph) >= vStart && static_cast<double> (rph) <= vEnd)
+        {
+            const float rx = normToX (static_cast<double> (rph), ruler);
+            g.setColour (juce::Colour (0xfffff7d6));
+            g.fillRect (rx - 1.0f, ruler.getY(), 2.0f, ruler.getHeight());
         }
 
         if (dragHover)
@@ -765,8 +793,7 @@ public:
             g.drawText ("DROP WAV / MP3 / AIFF / FLAC", wave.toNearestInt(), juce::Justification::centred);
         }
     }
-
-    void mouseMove (const juce::MouseEvent& e) override
+void mouseMove (const juce::MouseEvent& e) override
     {
         const auto wave = getWaveArea();
         if (! wave.contains (e.position))
@@ -784,17 +811,17 @@ public:
                 hoverDivider = found;
                 repaint();
             }
-            setMouseCursor (found >= 1 ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::PointingHandCursor);
+            setMouseCursor (found >= 1 ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
         }
         else
         {
-            const float sx = normToX (startRaw != nullptr ? (double) startRaw->load (std::memory_order_relaxed) : 0.0, wave);
+            const float sx = normToX (startRaw != nullptr ? static_cast<double> (startRaw->load (std::memory_order_relaxed)) : 0.0, wave);
             const bool loopOn = (loopOnRaw != nullptr) && (loopOnRaw->load (std::memory_order_relaxed) > 0.5f);
             bool nearMarker = (std::abs (e.position.x - sx) <= 8.0f);
             if (loopOn)
             {
-                const float l1 = normToX (lStartRaw != nullptr ? (double) lStartRaw->load (std::memory_order_relaxed) : 0.0, wave);
-                const float l2 = normToX (lEndRaw != nullptr   ? (double) lEndRaw->load (std::memory_order_relaxed)   : 1.0, wave);
+                const float l1 = normToX (lStartRaw != nullptr ? static_cast<double> (lStartRaw->load (std::memory_order_relaxed)) : 0.0, wave);
+                const float l2 = normToX (lEndRaw != nullptr   ? static_cast<double> (lEndRaw->load (std::memory_order_relaxed))   : 1.0, wave);
                 nearMarker = nearMarker || (std::abs (e.position.x - l1) <= 8.0f) || (std::abs (e.position.x - l2) <= 8.0f);
             }
             setMouseCursor (nearMarker ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
@@ -817,7 +844,7 @@ public:
         if (isSlicerOn())
         {
             const int found = findDividerNear (e.position.x, wave);
-            const float norm = (float) xToNorm (e.position.x, wave);
+            const double norm = xToNorm (e.position.x, wave);
 
             if (e.mods.isRightButtonDown())
             {
@@ -826,7 +853,7 @@ public:
                     deleteDivider (found);
                     return;
                 }
-                showContextMenu (norm, e.getScreenPosition());
+                showContextMenu (norm);
                 return;
             }
 
@@ -837,18 +864,19 @@ public:
                 return;
             }
 
-            // Clic izquierdo en cuerpo de slice: seleccionar y audicionar
+            // Clic en el cuerpo de un slice: seleccionar y audicionar en vivo
             if (sliceSlot != nullptr)
             {
                 SliceTable cur;
                 if (sliceSlot->copyCurrent (cur))
                 {
-                    const int sIdx = findSliceAtNorm (cur, norm);
-                    if (sIdx >= 0)
+                    const int idx = findSliceAtNorm (cur, static_cast<float> (norm));
+                    if (idx >= 0)
                     {
-                        sliceSlot->selectedSlice.store (sIdx, std::memory_order_relaxed);
-                        sliceSlot->audition.trigger (sIdx, 0.92f);
-                        syncSelectedSliceControls();
+                        sliceSlot->selectedSlice.store (idx, std::memory_order_relaxed);
+                        sliceSlot->audition.requestSlice (idx);
+                        auditioningFromMouse = true;
+                        syncSliceInspector();
                         repaint();
                     }
                 }
@@ -860,7 +888,7 @@ public:
             return;
 
         const float x = e.position.x;
-        const float sx = normToX (startRaw != nullptr ? (double) startRaw->load (std::memory_order_relaxed) : 0.0, wave);
+        const float sx = normToX (startRaw != nullptr ? static_cast<double> (startRaw->load (std::memory_order_relaxed)) : 0.0, wave);
         const bool loopOn = (loopOnRaw != nullptr) && (loopOnRaw->load (std::memory_order_relaxed) > 0.5f);
 
         dragTarget = DragTarget::Start;
@@ -868,8 +896,8 @@ public:
 
         if (loopOn)
         {
-            const float l1 = normToX (lStartRaw != nullptr ? (double) lStartRaw->load (std::memory_order_relaxed) : 0.0, wave);
-            const float l2 = normToX (lEndRaw != nullptr   ? (double) lEndRaw->load (std::memory_order_relaxed)   : 1.0, wave);
+            const float l1 = normToX (lStartRaw != nullptr ? static_cast<double> (lStartRaw->load (std::memory_order_relaxed)) : 0.0, wave);
+            const float l2 = normToX (lEndRaw != nullptr   ? static_cast<double> (lEndRaw->load (std::memory_order_relaxed))   : 1.0, wave);
             const float d1 = std::abs (x - l1);
             const float d2 = std::abs (x - l2);
             if (d1 <= best) { best = d1; dragTarget = DragTarget::LoopStart; }
@@ -890,27 +918,27 @@ public:
             if (dragDivider >= draftTable.count)
                 return;
             const auto data = getSamplerData ? getSamplerData() : nullptr;
-            float norm = (float) xToNorm (e.position.x, wave);
+            float target = static_cast<float> (xToNorm (e.position.x, wave));
 
-            const bool snapOn = (sliceSlot != nullptr)
-                                && sliceSlot->snapZeroCrossing.load (std::memory_order_relaxed)
-                                && ! e.mods.isShiftDown();
-            if (snapOn)
-                norm = snapNormToZeroCrossing (data.get(), norm);
+            const bool useSnap = (sliceSlot != nullptr)
+                                     ? (sliceSlot->snapZeroCrossing.load (std::memory_order_relaxed) && ! e.mods.isShiftDown())
+                                     : (! e.mods.isShiftDown());
+            if (useSnap && data != nullptr)
+                target = slicer::snapToZeroCrossing (data.get(), target, 0.008f);
 
             const float minGap = slicer::minGapNormalized (data.get(), draftTable.count);
-            const float minM = draftTable.markers[(size_t) (dragDivider - 1)] + minGap;
-            const float maxM = draftTable.markers[(size_t) (dragDivider + 1)] - minGap;
+            const float minM = draftTable.markers[static_cast<size_t> (dragDivider - 1)] + minGap;
+            const float maxM = draftTable.markers[static_cast<size_t> (dragDivider + 1)] - minGap;
             if (minM >= maxM)
                 return;
-
-            const float target = std::clamp (norm, minM, maxM);
-            if (std::abs (target - draftTable.markers[(size_t) dragDivider]) > 1.0e-5f)
+            target = std::clamp (target, minM, maxM);
+            if (std::abs (target - draftTable.markers[static_cast<size_t> (dragDivider)]) > 1.0e-5f)
             {
-                draftTable.markers[(size_t) dragDivider] = target;
+                draftTable.markers[static_cast<size_t> (dragDivider)] = target;
                 draftTable.isCustom = true;
                 if (onSlicesChanged)
                     onSlicesChanged (draftTable, false);
+                syncSliceInspector();
                 repaint();
             }
             return;
@@ -919,7 +947,7 @@ public:
         if (dragTarget == DragTarget::None)
             return;
 
-        float norm = (float) xToNorm (e.position.x, wave);
+        float norm = static_cast<float> (xToNorm (e.position.x, wave));
         if (dragTarget == DragTarget::Start)
             norm = std::min (norm, 0.98f);
         else if (dragTarget == DragTarget::LoopStart && lEndRaw != nullptr)
@@ -933,6 +961,13 @@ public:
 
     void mouseUp (const juce::MouseEvent&) override
     {
+        if (auditioningFromMouse)
+        {
+            if (sliceSlot != nullptr)
+                sliceSlot->audition.requestStop();
+            auditioningFromMouse = false;
+        }
+
         if (dragDivider >= 1)
         {
             dragDivider = -1;
@@ -954,7 +989,7 @@ public:
         if (! wave.contains (e.position))
             return;
 
-        addSliceAt ((float) xToNorm (e.position.x, wave), ! e.mods.isShiftDown());
+        addSliceAt (static_cast<float> (xToNorm (e.position.x, wave)), ! e.mods.isShiftDown());
     }
 
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
@@ -968,7 +1003,7 @@ public:
             const double span = viewSpan();
             if (span >= 0.999)
                 return;
-            const double d = (std::abs (wheel.deltaX) > 0.001f) ? -(double) wheel.deltaX : -(double) wheel.deltaY;
+            const double d = (std::abs (wheel.deltaX) > 0.001f) ? -static_cast<double> (wheel.deltaX) : -static_cast<double> (wheel.deltaY);
             viewStart = std::clamp (viewStart + d * span * 0.45, 0.0, std::max (0.0, 1.0 - span));
             updateScrollBar();
             repaint();
@@ -993,103 +1028,6 @@ private:
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attach;
     };
 
-    static juce::String formatTuneIntLabel (float tuneSemis)
-    {
-        const int st = std::clamp (juce::roundToInt (tuneSemis), -12, 12);
-        if (st == 0)
-            return "0";
-        return (st > 0 ? "+" : "") + juce::String (st);
-    }
-
-    static juce::String formatTuneShort (float tuneSemis)
-    {
-        const int st = std::clamp (juce::roundToInt (tuneSemis), -12, 12);
-        if (st == 0)
-            return {};
-        return (st > 0 ? "+" : "") + juce::String (st) + "st";
-    }
-
-    static juce::String formatPanLabel (float pan)
-    {
-        const int pct = std::clamp (juce::roundToInt (pan * 100.0f), -100, 100);
-        if (std::abs (pct) < 1)
-            return "C";
-        return (pct < 0 ? "L" : "R") + juce::String (std::abs (pct));
-    }
-
-    static juce::String formatPanShort (float pan)
-    {
-        const int pct = std::clamp (juce::roundToInt (pan * 100.0f), -100, 100);
-        if (std::abs (pct) < 2)
-            return {};
-        return (pct < 0 ? "L" : "R") + juce::String (std::abs (pct));
-    }
-
-    static float snapNormToZeroCrossing (const SamplerData* data, float norm) noexcept
-    {
-        if (data == nullptr || data->numSamples < 16 || data->ch0.empty())
-            return norm;
-
-        const int len = data->numSamples;
-        const float* c0 = data->ch0.data();
-        const float* c1 = (data->numChannels > 1 && (int) data->ch1.size() >= len) ? data->ch1.data() : nullptr;
-
-        auto sampleAt = [c0, c1] (int idx) noexcept -> float
-        {
-            return c1 != nullptr ? 0.5f * (c0[idx] + c1[idx]) : c0[idx];
-        };
-
-        const int center = std::clamp (juce::roundToInt (norm * (float) (len - 1)), 1, len - 2);
-        const double sr = data->sampleRate > 1000.0 ? data->sampleRate : 44100.0;
-        const int back = std::max (8, (int) std::round (sr * 0.004));
-        const int fwd  = std::max (8, (int) std::round (sr * 0.002));
-        const int lo = std::max (1, center - back);
-        const int hi = std::min (len - 2, center + fwd);
-
-        int bestAsc = -1;
-        int bestAscDist = hi - lo + 1;
-        int bestAny = -1;
-        int bestAnyDist = hi - lo + 1;
-        int minAbsIdx = center;
-        float minAbsVal = std::abs (sampleAt (center));
-
-        for (int i = lo; i <= hi; ++i)
-        {
-            const float prev = sampleAt (i - 1);
-            const float cur  = sampleAt (i);
-            const float a = std::abs (cur);
-            if (a < minAbsVal)
-            {
-                minAbsVal = a;
-                minAbsIdx = i;
-            }
-            const int dist = std::abs (i - center);
-            if (prev <= 0.0f && cur > 0.0f)
-            {
-                if (dist < bestAscDist) { bestAscDist = dist; bestAsc = i; }
-            }
-            else if (prev >= 0.0f && cur < 0.0f)
-            {
-                if (dist < bestAnyDist) { bestAnyDist = dist; bestAny = i; }
-            }
-        }
-
-        const int chosen = (bestAsc >= 0) ? bestAsc : ((bestAny >= 0) ? bestAny : minAbsIdx);
-        return std::clamp ((float) chosen / (float) (len - 1), 0.0f, 1.0f);
-    }
-
-    static int findSliceAtNorm (const SliceTable& slices, float norm) noexcept
-    {
-        for (int i = 0; i < slices.count; ++i)
-        {
-            const float m0 = slices.markers[(size_t) i];
-            const float m1 = slices.markers[(size_t) (i + 1)];
-            if (norm >= m0 && (norm < m1 || i == slices.count - 1))
-                return i;
-        }
-        return -1;
-    }
-
     juce::Rectangle<float> getCardBounds() const noexcept
     {
         return getLocalBounds().toFloat().reduced (14.0f);
@@ -1102,19 +1040,19 @@ private:
 
     juce::Rectangle<float> getWaveArea() const noexcept
     {
-        return getCardBounds().reduced (12.0f, 0.0f).withTrimmedTop (64.0f).withTrimmedBottom (104.0f);
+        return getCardBounds().reduced (12.0f, 0.0f).withTrimmedTop (64.0f).withTrimmedBottom (94.0f);
     }
 
     double viewSpan() const noexcept { return 1.0 / std::max (1.0, zoom); }
 
     float normToX (double norm, const juce::Rectangle<float>& wave) const noexcept
     {
-        return wave.getX() + (float) ((norm - viewStart) / viewSpan()) * wave.getWidth();
+        return wave.getX() + static_cast<float> ((norm - viewStart) / viewSpan()) * wave.getWidth();
     }
 
     double xToNorm (float x, const juce::Rectangle<float>& wave) const noexcept
     {
-        const double rel = (double) (x - wave.getX()) / (double) std::max (1.0f, wave.getWidth());
+        const double rel = static_cast<double> (x - wave.getX()) / static_cast<double> (std::max (1.0f, wave.getWidth()));
         return std::clamp (viewStart + rel * viewSpan(), 0.0, 1.0);
     }
 
@@ -1125,7 +1063,7 @@ private:
 
     int getSlicerMode() const noexcept
     {
-        return (slModeRaw != nullptr) ? std::clamp ((int) slModeRaw->load (std::memory_order_relaxed), 0, 1) : 0;
+        return (slModeRaw != nullptr) ? std::clamp (static_cast<int> (slModeRaw->load (std::memory_order_relaxed)), 0, 1) : 0;
     }
 
     int getSlicerBase() const noexcept
@@ -1133,48 +1071,56 @@ private:
         return (slBaseRaw != nullptr) ? std::clamp (juce::roundToInt (slBaseRaw->load (std::memory_order_relaxed)), 0, 108) : 60;
     }
 
-    int getSelectedSlice() const noexcept
+    float currentPlayhead01() const noexcept
     {
-        if (sliceSlot == nullptr)
-            return 0;
-        SliceTable cur;
-        if (! sliceSlot->copyCurrent (cur) || cur.count <= 0)
-            return 0;
-        return std::clamp (sliceSlot->selectedSlice.load (std::memory_order_relaxed), 0, cur.count - 1);
-    }
-
-    float getEffectivePlayhead() const noexcept
-    {
-        if (playhead01 != nullptr)
-        {
-            const float ph = playhead01->load (std::memory_order_relaxed);
-            if (ph >= 0.0f && ph <= 1.0f)
-                return ph;
-        }
         if (sliceSlot != nullptr)
         {
             const float aph = sliceSlot->auditionPlayhead01.load (std::memory_order_relaxed);
             if (aph >= 0.0f && aph <= 1.0f)
                 return aph;
         }
+        if (playhead01 != nullptr)
+            return playhead01->load (std::memory_order_relaxed);
         return -1.0f;
     }
 
-    int getEffectiveActiveSlice() const noexcept
+    int currentActiveSlice() const noexcept
     {
-        if (activeSlice != nullptr)
-        {
-            const int a = activeSlice->load (std::memory_order_relaxed);
-            if (a >= 0)
-                return a;
-        }
         if (sliceSlot != nullptr)
         {
-            const int aa = sliceSlot->auditionActiveSlice.load (std::memory_order_relaxed);
-            if (aa >= 0)
-                return aa;
+            const int as = sliceSlot->auditionActiveSlice.load (std::memory_order_relaxed);
+            if (as >= 0)
+                return as;
         }
+        if (activeSlice != nullptr)
+            return activeSlice->load (std::memory_order_relaxed);
         return -1;
+    }
+
+    int getValidSelectedSlice() const noexcept
+    {
+        if (sliceSlot == nullptr)
+            return -1;
+        SliceTable cur;
+        if (! sliceSlot->copyCurrent (cur) || cur.count < SliceTable::kMinSlices)
+            return -1;
+        const int sel = sliceSlot->selectedSlice.load (std::memory_order_relaxed);
+        if (sel >= 0 && sel < cur.count)
+            return sel;
+        return 0;
+    }
+
+    static int findSliceAtNorm (const SliceTable& cur, float norm) noexcept
+    {
+        if (cur.count < SliceTable::kMinSlices)
+            return -1;
+        const float p = std::clamp (norm, 0.0f, 1.0f);
+        for (int i = 0; i < cur.count; ++i)
+        {
+            if (p < cur.markers[static_cast<size_t> (i + 1)])
+                return i;
+        }
+        return cur.count - 1;
     }
 
     juce::RangedAudioParameter* activeDragParam() const noexcept
@@ -1190,185 +1136,38 @@ private:
 
     void setupKnob (MiniKnob& k, const juce::String& text, const juce::String& paramID, juce::Colour accent)
     {
-        k.slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
-        k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 14);
-        k.slider.setColour (juce::Slider::rotarySliderFillColourId, accent);
-        k.slider.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff23293a));
-        k.slider.setColour (juce::Slider::thumbColourId, accent.brighter (0.5f));
-        k.slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-        k.slider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white.withAlpha (0.88f));
-        addAndMakeVisible (k.slider);
-
-        k.label.setText (text, juce::dontSendNotification);
-        k.label.setJustificationType (juce::Justification::centred);
-        k.label.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)));
-        k.label.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.75f));
-        addAndMakeVisible (k.label);
-
+        setupCustomKnob (k.slider, k.label, text, accent);
         k.attach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramID, k.slider);
     }
 
-    void setupLocalKnob (juce::Slider& slider, juce::Label& label, const juce::String& text,
-                         double minVal, double maxVal, double step, double defaultVal, juce::Colour accent)
+    void setupCustomKnob (juce::Slider& s, juce::Label& lbl, const juce::String& text, juce::Colour accent)
     {
-        slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
-        slider.setRange (minVal, maxVal, step);
-        slider.setValue (defaultVal, juce::dontSendNotification);
-        slider.setDoubleClickReturnValue (true, defaultVal);
-        slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 14);
-        slider.setColour (juce::Slider::rotarySliderFillColourId, accent);
-        slider.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff23293a));
-        slider.setColour (juce::Slider::thumbColourId, accent.brighter (0.5f));
-        slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-        slider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white.withAlpha (0.92f));
-        addAndMakeVisible (slider);
+        s.setSliderStyle (juce::Slider::RotaryVerticalDrag);
+        s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 68, 16);
+        s.setColour (juce::Slider::rotarySliderFillColourId, accent);
+        s.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff23293a));
+        s.setColour (juce::Slider::thumbColourId, accent.brighter (0.5f));
+        s.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+        s.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white.withAlpha (0.88f));
+        addAndMakeVisible (s);
 
-        label.setText (text, juce::dontSendNotification);
-        label.setJustificationType (juce::Justification::centred);
-        label.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)));
-        label.setColour (juce::Label::textColourId, accent.withAlpha (0.92f));
-        addAndMakeVisible (label);
+        lbl.setText (text, juce::dontSendNotification);
+        lbl.setJustificationType (juce::Justification::centred);
+        lbl.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
+        lbl.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.75f));
+        addAndMakeVisible (lbl);
     }
 
     static void placeKnob (MiniKnob& k, int x, int y, int w, int sliderH)
     {
-        k.label.setBounds (x, y, w, 14);
-        k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, w - 4, 14);
-        k.slider.setBounds (x, y + 13, w, sliderH);
+        placeCustomKnob (k.slider, k.label, x, y, w, sliderH);
     }
 
-    void auditionSelectedSlice()
+    static void placeCustomKnob (juce::Slider& s, juce::Label& lbl, int x, int y, int w, int sliderH)
     {
-        if (sliceSlot == nullptr)
-            return;
-        const int sel = getSelectedSlice();
-        sliceSlot->selectedSlice.store (sel, std::memory_order_relaxed);
-        sliceSlot->audition.trigger (sel, 0.92f);
-    }
-
-    void applySelectedSliceMeta (float tuneSemis, float pan)
-    {
-        if (sliceSlot == nullptr || ! onSlicesChanged)
-            return;
-        SliceTable cur;
-        if (! sliceSlot->copyCurrent (cur) || cur.count <= 0)
-            return;
-
-        const int sel = std::clamp (sliceSlot->selectedSlice.load (std::memory_order_relaxed), 0, cur.count - 1);
-        const float qTune = std::clamp (std::round (tuneSemis), -12.0f, 12.0f);
-        const float qPan  = std::clamp (pan, -1.0f, 1.0f);
-        cur.meta[(size_t) sel].tuneSemis = qTune;
-        cur.meta[(size_t) sel].pan       = qPan;
-        cur.isCustom = true;
-        lastTune = qTune;
-        lastPan  = qPan;
-        onSlicesChanged (cur, false);
-        repaint();
-    }
-
-    void resetSliceMeta (int idx)
-    {
-        if (sliceSlot == nullptr || ! onSlicesChanged)
-            return;
-        SliceTable cur;
-        if (! sliceSlot->copyCurrent (cur) || idx < 0 || idx >= cur.count)
-            return;
-        cur.meta[(size_t) idx].tuneSemis = 0.0f;
-        cur.meta[(size_t) idx].pan       = 0.0f;
-        cur.isCustom = true;
-        onSlicesChanged (cur, false);
-        syncSelectedSliceControls();
-        repaint();
-    }
-
-    void copyMetaToAllSlices (int srcIdx)
-    {
-        if (sliceSlot == nullptr || ! onSlicesChanged)
-            return;
-        SliceTable cur;
-        if (! sliceSlot->copyCurrent (cur) || srcIdx < 0 || srcIdx >= cur.count)
-            return;
-        const auto m = cur.meta[(size_t) srcIdx];
-        for (int i = 0; i < SliceTable::kMaxSlices; ++i)
-            cur.meta[(size_t) i] = m;
-        cur.isCustom = true;
-        onSlicesChanged (cur, false);
-        repaint();
-    }
-
-    void resetAllSliceMeta()
-    {
-        if (sliceSlot == nullptr || ! onSlicesChanged)
-            return;
-        SliceTable cur;
-        if (! sliceSlot->copyCurrent (cur))
-            return;
-        for (int i = 0; i < SliceTable::kMaxSlices; ++i)
-        {
-            cur.meta[(size_t) i].tuneSemis = 0.0f;
-            cur.meta[(size_t) i].pan       = 0.0f;
-        }
-        cur.isCustom = true;
-        onSlicesChanged (cur, false);
-        syncSelectedSliceControls();
-        repaint();
-    }
-
-    void updatePitchModeButton()
-    {
-        const int pm = (sliceSlot != nullptr)
-                           ? std::clamp (sliceSlot->pitchMode.load (std::memory_order_relaxed), 0, 2)
-                           : 0;
-        lastPitchMode = pm;
-        switch (pm)
-        {
-            case 0:
-                pitchModeBtn.setButtonText ("STRETCH");
-                pitchModeBtn.setOnColour (juce::Colour (0xfff2ba49), juce::Colour (0xff1a1206));
-                break;
-            case 1:
-                pitchModeBtn.setButtonText ("LOCK");
-                pitchModeBtn.setOnColour (juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c));
-                break;
-            default:
-                pitchModeBtn.setButtonText ("REPITCH");
-                pitchModeBtn.setOnColour (juce::Colour (0xff89eb36), juce::Colour (0xff0d1806));
-                break;
-        }
-        pitchModeBtn.setToggleState (true, juce::dontSendNotification);
-        pitchModeBtn.repaint();
-    }
-
-    void syncSelectedSliceControls()
-    {
-        SliceTable cur;
-        const bool ok = (sliceSlot != nullptr) && sliceSlot->copyCurrent (cur) && cur.count > 0;
-        const int sel = ok ? std::clamp (sliceSlot->selectedSlice.load (std::memory_order_relaxed), 0, cur.count - 1) : 0;
-        const int baseMidi = getSlicerBase();
-
-        juce::String lbl = "SLICE --";
-        float tVal = 0.0f;
-        float pVal = 0.0f;
-        if (ok)
-        {
-            lbl = "SLICE #" + juce::String (sel + 1).paddedLeft ('0', 2);
-            if (getSlicerMode() == 1)
-                lbl << "  ·  " << slicer::noteNameFromMidi (baseMidi + sel);
-            tVal = (float) std::clamp (juce::roundToInt (cur.meta[(size_t) sel].tuneSemis), -12, 12);
-            pVal = std::clamp (cur.meta[(size_t) sel].pan, -1.0f, 1.0f);
-        }
-
-        sliceInfoLabel.setText (lbl, juce::dontSendNotification);
-        syncingMetaControls = true;
-        tuneSlider.setValue ((double) juce::jlimit (-12, 12, juce::roundToInt (tVal)), juce::dontSendNotification);
-        tuneSlider.updateText();
-        panSlider.setValue ((double) juce::jlimit (-100, 100, juce::roundToInt (pVal * 100.0f)), juce::dontSendNotification);
-        panSlider.updateText();
-        syncingMetaControls = false;
-
-        lastSelectedSlice = sel;
-        lastTune = tVal;
-        lastPan = pVal;
+        lbl.setBounds (x, y, w, 16);
+        s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, w - 2, 15);
+        s.setBounds (x, y + 15, w, sliderH);
     }
 
     void setZoom (double newZoom, double anchorNorm)
@@ -1419,7 +1218,7 @@ private:
         float bestDist = 9.0f;
         for (int i = 1; i < cur.count; ++i)
         {
-            const float mx = normToX ((double) cur.markers[(size_t) i], wave);
+            const float mx = normToX (static_cast<double> (cur.markers[static_cast<size_t> (i)]), wave);
             const float d = std::abs (x - mx);
             if (d < bestDist)
             {
@@ -1439,13 +1238,14 @@ private:
             return;
 
         const auto data = getSamplerData ? getSamplerData() : nullptr;
-        if (allowSnap && sliceSlot->snapZeroCrossing.load (std::memory_order_relaxed))
-            norm = snapNormToZeroCrossing (data.get(), norm);
+        const bool useSnap = allowSnap && sliceSlot->snapZeroCrossing.load (std::memory_order_relaxed);
+        if (useSnap && data != nullptr)
+            norm = slicer::snapToZeroCrossing (data.get(), norm, 0.008f);
 
         int seg = -1;
         for (int i = 0; i < cur.count; ++i)
         {
-            if (norm > cur.markers[(size_t) i] && norm < cur.markers[(size_t) (i + 1)])
+            if (norm > cur.markers[static_cast<size_t> (i)] && norm < cur.markers[static_cast<size_t> (i + 1)])
             {
                 seg = i;
                 break;
@@ -1455,28 +1255,23 @@ private:
             return;
 
         const float minGap = slicer::minGapNormalized (data.get(), cur.count + 1);
-        if (norm - cur.markers[(size_t) seg] < minGap || cur.markers[(size_t) (seg + 1)] - norm < minGap)
+        if (norm - cur.markers[static_cast<size_t> (seg)] < minGap
+            || cur.markers[static_cast<size_t> (seg + 1)] - norm < minGap)
             return;
 
-        SliceTable next;
-        next.count = cur.count + 1;
-        next.isCustom = true;
-        for (int i = 0; i <= seg; ++i)
-            next.markers[(size_t) i] = cur.markers[(size_t) i];
-        next.markers[(size_t) (seg + 1)] = norm;
-        for (int i = seg + 1; i <= cur.count; ++i)
-            next.markers[(size_t) (i + 1)] = cur.markers[(size_t) i];
+        const int insertAt = seg + 1;
+        for (int i = cur.count; i > insertAt; --i)
+            cur.markers[static_cast<size_t> (i)] = cur.markers[static_cast<size_t> (i - 1)];
+        cur.markers[static_cast<size_t> (insertAt)] = norm;
 
-        // Mantener metadatos (la nueva mitad hereda TUNE y PAN)
-        for (int i = 0; i <= seg; ++i)
-            next.meta[(size_t) i] = cur.meta[(size_t) i];
-        next.meta[(size_t) (seg + 1)] = cur.meta[(size_t) seg];
-        for (int i = seg + 1; i < cur.count; ++i)
-            next.meta[(size_t) (i + 1)] = cur.meta[(size_t) i];
+        for (int i = cur.count - 1; i >= insertAt; --i)
+            cur.meta[static_cast<size_t> (i + 1)] = cur.meta[static_cast<size_t> (i)];
+        cur.meta[static_cast<size_t> (insertAt)] = { 0.0f, 0.0f };
 
-        sliceSlot->selectedSlice.store (seg + 1, std::memory_order_relaxed);
-        onSlicesChanged (next, true);
-        syncSelectedSliceControls();
+        ++cur.count;
+        cur.isCustom = true;
+        onSlicesChanged (cur, true);
+        syncSliceInspector();
         repaint();
     }
 
@@ -1490,88 +1285,83 @@ private:
         if (cur.count <= SliceTable::kMinSlices || idx < 1 || idx >= cur.count)
             return;
 
-        SliceTable next;
-        next.count = cur.count - 1;
-        next.isCustom = true;
-        for (int i = 0; i < idx; ++i)
-            next.markers[(size_t) i] = cur.markers[(size_t) i];
-        for (int i = idx + 1; i <= cur.count; ++i)
-            next.markers[(size_t) (i - 1)] = cur.markers[(size_t) i];
+        for (int i = idx; i < cur.count; ++i)
+            cur.markers[static_cast<size_t> (i)] = cur.markers[static_cast<size_t> (i + 1)];
+        for (int i = idx; i < cur.count - 1; ++i)
+            cur.meta[static_cast<size_t> (i)] = cur.meta[static_cast<size_t> (i + 1)];
+        cur.meta[static_cast<size_t> (cur.count - 1)] = { 0.0f, 0.0f };
 
-        for (int i = 0; i < idx; ++i)
-            next.meta[(size_t) i] = cur.meta[(size_t) i];
-        for (int i = idx + 1; i < cur.count; ++i)
-            next.meta[(size_t) (i - 1)] = cur.meta[(size_t) i];
-
-        const int curSel = sliceSlot->selectedSlice.load (std::memory_order_relaxed);
-        sliceSlot->selectedSlice.store (std::clamp (curSel, 0, next.count - 1), std::memory_order_relaxed);
-
+        --cur.count;
+        cur.isCustom = true;
         hoverDivider = -1;
-        onSlicesChanged (next, true);
-        syncSelectedSliceControls();
+        const int sel = sliceSlot->selectedSlice.load (std::memory_order_relaxed);
+        if (sel >= cur.count)
+            sliceSlot->selectedSlice.store (cur.count - 1, std::memory_order_relaxed);
+
+        onSlicesChanged (cur, true);
+        syncSliceInspector();
         repaint();
     }
 
-    void showContextMenu (float normPos, juce::Point<int> screenPos)
+    void resetSliceMeta (int sliceIdx)
+    {
+        if (sliceSlot == nullptr || ! onSlicesChanged || sliceIdx < 0)
+            return;
+        SliceTable cur;
+        if (! sliceSlot->copyCurrent (cur) || sliceIdx >= cur.count)
+            return;
+        cur.meta[static_cast<size_t> (sliceIdx)] = { 0.0f, 0.0f };
+        onSlicesChanged (cur, false);
+        syncSliceInspector();
+        repaint();
+    }
+
+    void showContextMenu (double normPos)
     {
         SliceTable cur;
         const bool ok = (sliceSlot != nullptr) && sliceSlot->copyCurrent (cur);
-        const int sIdx = ok ? findSliceAtNorm (cur, normPos) : -1;
         const bool canAdd = ok && (cur.count < SliceTable::kMaxSlices);
-        const bool canDel = ok && (cur.count > SliceTable::kMinSlices);
-
-        if (sIdx >= 0 && sliceSlot != nullptr)
-        {
-            sliceSlot->selectedSlice.store (sIdx, std::memory_order_relaxed);
-            syncSelectedSliceControls();
-        }
+        const int sliceIdx = ok ? findSliceAtNorm (cur, static_cast<float> (normPos)) : -1;
 
         juce::PopupMenu menu;
-        menu.addItem (1, "Audition Slice", sIdx >= 0);
-        menu.addItem (2, "Add Slice Here", canAdd);
+        menu.addItem (1, "Play slice", sliceIdx >= 0);
+        menu.addItem (2, "Add slice here", canAdd);
+        menu.addItem (3, "Reset slice TUNE / PAN", sliceIdx >= 0);
         menu.addSeparator();
-        menu.addItem (3, "Reset Slice Tune & Pan", sIdx >= 0);
-        menu.addItem (4, "Copy Tune & Pan to All Slices", sIdx >= 0);
-        menu.addItem (5, "Reset All Slices Tune & Pan", ok);
-        menu.addSeparator();
-        menu.addItem (6, "Delete Left Divider", canDel && sIdx > 0);
-        menu.addItem (7, "Delete Right Divider", canDel && sIdx >= 0 && sIdx < cur.count - 1);
-        menu.addSeparator();
-        menu.addItem (8, "Auto-detect Slices", true);
-        menu.addItem (9, "Reset Zoom (1x)", zoom > 1.01);
+        menu.addItem (4, "Auto-detect slices", true);
+        menu.addItem (5, "Reset zoom (1x)", zoom > 1.01);
 
         juce::Component::SafePointer<SamplerBigView> safe (this);
-        menu.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea ({ screenPos.x, screenPos.y, 1, 1 }),
-                            [safe, normPos, sIdx] (int res)
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
+                            [safe, normPos, sliceIdx] (int res)
         {
             if (safe == nullptr)
                 return;
-            switch (res)
+            if (res == 1 && sliceIdx >= 0 && safe->sliceSlot != nullptr)
             {
-                case 1:
-                    if (safe->sliceSlot != nullptr && sIdx >= 0)
-                        safe->sliceSlot->audition.trigger (sIdx, 0.92f);
-                    break;
-                case 2: safe->addSliceAt (normPos, true); break;
-                case 3: safe->resetSliceMeta (sIdx); break;
-                case 4: safe->copyMetaToAllSlices (sIdx); break;
-                case 5: safe->resetAllSliceMeta(); break;
-                case 6: safe->deleteDivider (sIdx); break;
-                case 7: safe->deleteDivider (sIdx + 1); break;
-                case 8: if (safe->onAutoReslice) { safe->onAutoReslice(); safe->syncSelectedSliceControls(); } break;
-                case 9: safe->setZoom (1.0, 0.0); break;
-                default: break;
+                safe->sliceSlot->selectedSlice.store (sliceIdx, std::memory_order_relaxed);
+                safe->sliceSlot->audition.requestSlice (sliceIdx);
+                safe->syncSliceInspector();
+                safe->repaint();
             }
+            else if (res == 2)
+                safe->addSliceAt (static_cast<float> (normPos), true);
+            else if (res == 3 && sliceIdx >= 0)
+                safe->resetSliceMeta (sliceIdx);
+            else if (res == 4 && safe->onAutoReslice)
+                safe->onAutoReslice();
+            else if (res == 5)
+                safe->setZoom (1.0, 0.0);
         });
     }
 
     void showDirMenu()
     {
-        const int cur = (dirRaw != nullptr) ? (int) dirRaw->load (std::memory_order_relaxed) : 0;
+        const int cur = (dirRaw != nullptr) ? static_cast<int> (dirRaw->load (std::memory_order_relaxed)) : 0;
         juce::PopupMenu menu;
-        menu.addItem (1, "FORWARD",   true, cur == 0);
-        menu.addItem (2, "BACKWARD",  true, cur == 1);
-        menu.addItem (3, "PING-PONG", true, cur == 2);
+        menu.addItem (1, "FORWARD",       true, cur == 0);
+        menu.addItem (2, "REVERSE (BWD)", true, cur == 1);
+        menu.addItem (3, "PING-PONG",     true, cur == 2);
 
         juce::Component::SafePointer<SamplerBigView> safe (this);
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&dirBtn),
@@ -1580,8 +1370,31 @@ private:
             if (safe == nullptr || res <= 0 || safe->dirParam == nullptr)
                 return;
             safe->dirParam->beginChangeGesture();
-            safe->dirParam->setValueNotifyingHost (safe->dirParam->convertTo0to1 ((float) (res - 1)));
+            safe->dirParam->setValueNotifyingHost (safe->dirParam->convertTo0to1 (static_cast<float> (res - 1)));
             safe->dirParam->endChangeGesture();
+        });
+    }
+
+    void showPitchModeMenu()
+    {
+        if (sliceSlot == nullptr)
+            return;
+        const int cur = std::clamp (sliceSlot->pitchMode.load (std::memory_order_relaxed), 0, 2);
+        juce::PopupMenu menu;
+        menu.addItem (1, "STRETCH (Clean pitch)",   true, cur == 0);
+        menu.addItem (2, "LOCK (Preserve formants)", true, cur == 1);
+        menu.addItem (3, "REPITCH (Tape / Classic)", true, cur == 2);
+
+        juce::Component::SafePointer<SamplerBigView> safe (this);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&pitchModeBtn),
+                            [safe] (int res)
+        {
+            if (safe == nullptr || res <= 0 || safe->sliceSlot == nullptr)
+                return;
+            const int mode = std::clamp (res - 1, 0, 2);
+            safe->sliceSlot->pitchMode.store (mode, std::memory_order_relaxed);
+            safe->pitchModeBtn.setButtonText (slicer::pitchModeName (mode));
+            safe->repaint();
         });
     }
 
@@ -1593,7 +1406,7 @@ private:
 
         const double lenSec = (data->lengthSec > 0.0)
                                   ? data->lengthSec
-                                  : ((double) data->numSamples / std::max (1.0, data->sampleRate));
+                                  : (static_cast<double> (data->numSamples) / std::max (1.0, data->sampleRate));
         const double t0 = viewStart * lenSec;
         const double t1 = (viewStart + viewSpan()) * lenSec;
         const double visibleSec = std::max (0.001, t1 - t0);
@@ -1624,7 +1437,8 @@ private:
     }
 
     static void drawHighResWaveform (juce::Graphics& g, const juce::Rectangle<float>& wave,
-                                     const SamplerData& data, double vStart, double vEnd)
+                                     const SamplerData& data, double vStart, double vEnd,
+                                     float gainLin)
     {
         const int widthPx = juce::jmax (1, juce::roundToInt (wave.getWidth()));
         const int n = data.numSamples;
@@ -1632,41 +1446,47 @@ private:
             return;
 
         const float* c0 = data.ch0.data();
-        const float* c1 = (data.numChannels > 1 && (int) data.ch1.size() >= n) ? data.ch1.data() : nullptr;
+        const float* c1 = (data.numChannels > 1 && static_cast<int> (data.ch1.size()) >= n) ? data.ch1.data() : nullptr;
 
         const float cy = wave.getCentreY();
         const float halfH = wave.getHeight() * 0.45f;
-        const double sStart = std::clamp (vStart, 0.0, 1.0) * (double) (n - 1);
-        const double sEnd   = std::clamp (vEnd,   0.0, 1.0) * (double) (n - 1);
-        const double samplesPerPx = (sEnd - sStart) / (double) widthPx;
+        const double sStart = std::clamp (vStart, 0.0, 1.0) * static_cast<double> (n - 1);
+        const double sEnd   = std::clamp (vEnd,   0.0, 1.0) * static_cast<double> (n - 1);
+        const double samplesPerPx = (sEnd - sStart) / static_cast<double> (widthPx);
+
+        const juce::Colour peakCol (0xfff2ba49);
+        const juce::Colour rmsCol  (0xffffe08c);
+        const juce::Colour clipCol (0xffff6b6b);
 
         if (samplesPerPx <= 1.5)
         {
             juce::Path p;
             bool started = false;
+            bool anyHot = false;
             for (int px = 0; px <= widthPx; ++px)
             {
-                const int idx = std::clamp (juce::roundToInt (sStart + (double) px * samplesPerPx), 0, n - 1);
+                const int idx = std::clamp (juce::roundToInt (sStart + static_cast<double> (px) * samplesPerPx), 0, n - 1);
                 float v = c0[idx];
                 if (c1 != nullptr)
                     v = 0.5f * (v + c1[idx]);
-                const float x = wave.getX() + (float) px;
-                const float y = cy - v * halfH;
+                const float rawV = v * gainLin;
+                if (std::abs (rawV) > 1.0f)
+                    anyHot = true;
+                const float scaledV = std::clamp (rawV, -1.0f, 1.0f);
+                const float x = wave.getX() + static_cast<float> (px);
+                const float y = cy - scaledV * halfH;
                 if (! started) { p.startNewSubPath (x, y); started = true; }
                 else p.lineTo (x, y);
             }
-            g.setColour (juce::Colour (0xfff2ba49).withAlpha (0.95f));
+            g.setColour ((anyHot ? clipCol : peakCol).withAlpha (0.95f));
             g.strokePath (p, juce::PathStrokeType (1.4f));
             return;
         }
 
-        const juce::Colour peakCol (0xfff2ba49);
-        const juce::Colour rmsCol  (0xffffe08c);
-
         for (int px = 0; px < widthPx; ++px)
         {
-            const int i0 = std::clamp ((int) std::floor (sStart + (double) px * samplesPerPx), 0, n - 1);
-            const int i1 = std::clamp (std::max (i0 + 1, (int) std::ceil (sStart + (double) (px + 1) * samplesPerPx)), i0 + 1, n);
+            const int i0 = std::clamp (static_cast<int> (std::floor (sStart + static_cast<double> (px) * samplesPerPx)), 0, n - 1);
+            const int i1 = std::clamp (std::max (i0 + 1, static_cast<int> (std::ceil (sStart + static_cast<double> (px + 1) * samplesPerPx))), i0 + 1, n);
             const int stride = std::max (1, (i1 - i0) / 128);
 
             float mn = 1.0f;
@@ -1681,20 +1501,27 @@ private:
                     v = 0.5f * (v + c1[i]);
                 mn = std::min (mn, v);
                 mx = std::max (mx, v);
-                sumSq += (double) (v * v);
+                sumSq += static_cast<double> (v * v);
                 ++cnt;
             }
 
-            const float x = wave.getX() + (float) px;
-            const float yTop = cy - mx * halfH;
-            const float yBot = cy - mn * halfH;
-            g.setColour (peakCol.withAlpha (0.78f));
+            const float rawMax = mx * gainLin;
+            const float rawMin = mn * gainLin;
+            const bool isHot = (std::abs (rawMax) > 1.0f || std::abs (rawMin) > 1.0f);
+
+            const float scaledMax = std::clamp (rawMax, -1.0f, 1.0f);
+            const float scaledMin = std::clamp (rawMin, -1.0f, 1.0f);
+
+            const float x = wave.getX() + static_cast<float> (px);
+            const float yTop = cy - scaledMax * halfH;
+            const float yBot = cy - scaledMin * halfH;
+            g.setColour ((isHot ? clipCol : peakCol).withAlpha (0.82f));
             g.drawVerticalLine (juce::roundToInt (x), yTop, std::max (yTop + 1.0f, yBot));
 
             if (cnt > 0)
             {
-                const float rms = (float) std::sqrt (sumSq / (double) cnt);
-                g.setColour (rmsCol.withAlpha (0.42f));
+                const float rms = std::clamp (static_cast<float> (std::sqrt (sumSq / static_cast<double> (cnt))) * gainLin, 0.0f, 1.0f);
+                g.setColour ((isHot ? clipCol : rmsCol).withAlpha (0.40f));
                 g.drawVerticalLine (juce::roundToInt (x), cy - rms * halfH, cy + rms * halfH);
             }
         }
@@ -1712,6 +1539,55 @@ private:
         g.drawText (tag, juce::roundToInt (x - 9.0f), juce::roundToInt (hy), 18, 16, juce::Justification::centred);
     }
 
+    void syncGainFromSlot()
+    {
+        if (sliceSlot == nullptr)
+            return;
+        const float db = std::clamp (sliceSlot->sampleGainDb.load (std::memory_order_relaxed), -12.0f, 24.0f);
+        syncingGainControl = true;
+        gainSlider.setValue (static_cast<double> (db), juce::dontSendNotification);
+        gainSlider.updateText();
+        syncingGainControl = false;
+        lastGainDb = db;
+    }
+
+    void syncSliceInspector()
+    {
+        const int sel = getValidSelectedSlice();
+        SliceTable cur;
+        const bool ok = (sel >= 0 && sliceSlot != nullptr && sliceSlot->copyCurrent (cur) && sel < cur.count);
+        const auto data = getSamplerData ? getSamplerData() : nullptr;
+
+        if (! ok)
+        {
+            sliceInfoLabel.setText ("No slice selected", juce::dontSendNotification);
+            syncingSliceControls = true;
+            tuneSlider.setValue (0.0, juce::dontSendNotification);
+            panSlider.setValue (0.0, juce::dontSendNotification);
+            tuneSlider.updateText();
+            panSlider.updateText();
+            syncingSliceControls = false;
+            return;
+        }
+
+        const double lenSec = (data != nullptr && data->lengthSec > 0.0) ? data->lengthSec : 0.0;
+        const double durMs = (cur.markers[static_cast<size_t> (sel + 1)] - cur.markers[static_cast<size_t> (sel)]) * lenSec * 1000.0;
+        juce::String info = "#" + juce::String (sel + 1);
+        if (getSlicerMode() == 1)
+            info << "  " << slicer::noteNameFromMidi (getSlicerBase() + sel);
+        if (durMs > 0.1)
+            info << "  " << juce::String (juce::roundToInt (durMs)) << "ms";
+        sliceInfoLabel.setText (info, juce::dontSendNotification);
+
+        const auto& m = cur.meta[static_cast<size_t> (sel)];
+        syncingSliceControls = true;
+        tuneSlider.setValue (std::round (std::clamp (m.tuneSemis, -12.0f, 12.0f)), juce::dontSendNotification);
+        panSlider.setValue (std::round (std::clamp (m.pan, -1.0f, 1.0f) * 100.0f), juce::dontSendNotification);
+        tuneSlider.updateText();
+        panSlider.updateText();
+        syncingSliceControls = false;
+    }
+
     void syncControlVisibility()
     {
         const bool isSlicer = isSlicerOn();
@@ -1721,7 +1597,7 @@ private:
         modeBox.setVisible (isSlicer);
         chokeBtn.setVisible (isSlicer);
         autoBtn.setVisible (isSlicer);
-        dirBtn.setVisible (! isSlicer);
+        dirBtn.setVisible (true); // Disponible tanto en Slicer como en Sampler clasico
         loopBtn.setVisible (! isSlicer);
 
         chokeBtn.setButtonText (isChoke ? "CHOKE" : "POLY");
@@ -1741,9 +1617,6 @@ private:
         decayKnob.slider.setVisible (isSlicer);
         decayKnob.label.setVisible (isSlicer);
 
-        startKnob.slider.setVisible (! isSlicer);
-        startKnob.label.setVisible (! isSlicer);
-
         sliceInfoLabel.setVisible (isSlicer);
         playSliceBtn.setVisible (isSlicer);
         resetSliceBtn.setVisible (isSlicer);
@@ -1754,10 +1627,28 @@ private:
         snapBtn.setVisible (isSlicer);
         pitchModeBtn.setVisible (isSlicer);
 
-        hintLabel.setText (isSlicer
-            ? "Click slice: select & play  |  Space: play  |  Drag line: move (Shift: free)  |  TUNE: -12..+12 semi (double-click: 0)  |  Right-click: menu  |  Esc: close"
-            : "Drag S / L1 / L2 markers   |   Wheel: zoom   |   Shift + wheel: scroll   |   Esc: close",
-            juce::dontSendNotification);
+        if (sliceSlot != nullptr)
+        {
+            snapBtn.setToggleState (sliceSlot->snapZeroCrossing.load (std::memory_order_relaxed), juce::dontSendNotification);
+            pitchModeBtn.setButtonText (slicer::pitchModeName (sliceSlot->pitchMode.load (std::memory_order_relaxed)));
+        }
+
+        // GAIN siempre visible en ambos modos
+        gainSlider.setVisible (true);
+        gainLabel.setVisible (true);
+        const auto card = getCardBounds().toNearestInt();
+        const int botY = card.getBottom() - 78;
+        if (isSlicer)
+            placeCustomKnob (gainSlider, gainLabel, card.getRight() - 182, botY, 68, 40);
+        else
+            placeCustomKnob (gainSlider, gainLabel, card.getX() + 98, botY, 72, 40);
+
+        startKnob.slider.setVisible (! isSlicer);
+        startKnob.label.setVisible (! isSlicer);
+        hintLabel.setVisible (! isSlicer);
+
+        hintLabel.setText ("Drag S / L1 / L2 markers   |   Wheel: zoom   |   Shift + wheel: scroll   |   Esc: close",
+                           juce::dontSendNotification);
     }
 
     void timerCallback() override
@@ -1765,14 +1656,12 @@ private:
         if (! isVisible())
             return;
 
-        const bool sl = isSlicerOn();
-        const int sm = getSlicerMode();
-        const bool ch = (slChokeRaw == nullptr) || (slChokeRaw->load (std::memory_order_relaxed) > 0.5f);
-        const int sb = getSlicerBase();
-        const int sc = (slCountRaw != nullptr) ? juce::roundToInt (slCountRaw->load (std::memory_order_relaxed)) : 16;
-        const int dir = (dirRaw != nullptr) ? (int) dirRaw->load (std::memory_order_relaxed) : 0;
-        const int pm = (sliceSlot != nullptr) ? std::clamp (sliceSlot->pitchMode.load (std::memory_order_relaxed), 0, 2) : 0;
-        const bool sn = (sliceSlot == nullptr) || sliceSlot->snapZeroCrossing.load (std::memory_order_relaxed);
+        const bool sl  = isSlicerOn();
+        const int sm   = getSlicerMode();
+        const bool ch  = (slChokeRaw == nullptr) || (slChokeRaw->load (std::memory_order_relaxed) > 0.5f);
+        const int sb   = getSlicerBase();
+        const int sc   = (slCountRaw != nullptr) ? juce::roundToInt (slCountRaw->load (std::memory_order_relaxed)) : 16;
+        const int dir  = (dirRaw != nullptr) ? static_cast<int> (dirRaw->load (std::memory_order_relaxed)) : 0;
 
         if (dir != lastDir)
         {
@@ -1780,12 +1669,6 @@ private:
             static const char* const dirShort[] = { "FWD", "BWD", "P-P" };
             dirBtn.setButtonText (dirShort[juce::jlimit (0, 2, dir)]);
         }
-
-        if (pm != lastPitchMode)
-            updatePitchModeButton();
-
-        if (snapBtn.getToggleState() != sn)
-            snapBtn.setToggleState (sn, juce::dontSendNotification);
 
         if (sl != lastSlicer || sm != lastMode || ch != lastChoke || sb != lastBase || sc != lastCount)
         {
@@ -1795,41 +1678,49 @@ private:
             lastBase   = sb;
             lastCount  = sc;
             syncControlVisibility();
-            syncSelectedSliceControls();
+            syncSliceInspector();
             repaint();
             return;
         }
 
-        bool needRepaint = false;
+        const float ph      = currentPlayhead01();
+        const int as        = currentActiveSlice();
+        const int sel       = getValidSelectedSlice();
+        const int pm        = (sliceSlot != nullptr) ? std::clamp (sliceSlot->pitchMode.load (std::memory_order_relaxed), 0, 2) : 0;
+        const bool sn       = (sliceSlot != nullptr) ? sliceSlot->snapZeroCrossing.load (std::memory_order_relaxed) : true;
+        const float gainDb  = (sliceSlot != nullptr) ? sliceSlot->sampleGainDb.load (std::memory_order_relaxed) : 0.0f;
+        const float s01     = (startRaw != nullptr) ? startRaw->load (std::memory_order_relaxed) : 0.0f;
+        const float ls      = (lStartRaw != nullptr) ? lStartRaw->load (std::memory_order_relaxed) : 0.0f;
+        const float le      = (lEndRaw != nullptr)   ? lEndRaw->load (std::memory_order_relaxed) : 1.0f;
+        const bool lo       = (loopOnRaw != nullptr) && (loopOnRaw->load (std::memory_order_relaxed) > 0.5f);
+        const auto* dp      = getSamplerData ? getSamplerData().get() : nullptr;
+        const auto* sp      = (sliceSlot != nullptr) ? sliceSlot->load() : nullptr;
 
-        if (sliceSlot != nullptr)
+        if (std::abs (gainDb - lastGainDb) > 0.05f)
+            syncGainFromSlot();
+
+        if (sel != lastSelSlice || sp != lastSlicePtr || dp != lastDataPtr)
         {
-            const int sel = getSelectedSlice();
-            SliceTable cur;
-            float tVal = 0.0f;
-            float pVal = 0.0f;
-            if (sliceSlot->copyCurrent (cur) && sel >= 0 && sel < cur.count)
-            {
-                tVal = (float) std::clamp (juce::roundToInt (cur.meta[(size_t) sel].tuneSemis), -12, 12);
-                pVal = std::clamp (cur.meta[(size_t) sel].pan, -1.0f, 1.0f);
-            }
-            if (sel != lastSelectedSlice || std::abs (tVal - lastTune) > 0.01f || std::abs (pVal - lastPan) > 0.005f)
-            {
-                syncSelectedSliceControls();
-                needRepaint = true;
-            }
+            lastSelSlice = sel;
+            lastSlicePtr = sp;
+            syncSliceInspector();
         }
 
-        const float ph = getEffectivePlayhead();
-        const int as = getEffectiveActiveSlice();
-        const float s01 = (startRaw != nullptr) ? startRaw->load (std::memory_order_relaxed) : 0.0f;
-        const float ls  = (lStartRaw != nullptr) ? lStartRaw->load (std::memory_order_relaxed) : 0.0f;
-        const float le  = (lEndRaw != nullptr)   ? lEndRaw->load (std::memory_order_relaxed) : 1.0f;
-        const bool lo   = (loopOnRaw != nullptr) && (loopOnRaw->load (std::memory_order_relaxed) > 0.5f);
-        const auto* dp  = getSamplerData ? getSamplerData().get() : nullptr;
+        if (pm != lastPitchMode)
+        {
+            lastPitchMode = pm;
+            pitchModeBtn.setButtonText (slicer::pitchModeName (pm));
+        }
 
-        if (needRepaint || std::abs (ph - lastPh) > 0.0005f || as != lastActiveSlice
-            || s01 != lastS || ls != lastLs || le != lastLe || lo != lastLoop || dp != lastDataPtr)
+        if (sn != lastSnap)
+        {
+            lastSnap = sn;
+            snapBtn.setToggleState (sn, juce::dontSendNotification);
+        }
+
+        if (std::abs (ph - lastPh) > 0.0005f || as != lastActiveSlice || s01 != lastS || ls != lastLs
+            || le != lastLe || lo != lastLoop || dp != lastDataPtr || sp != lastSlicePtr
+            || std::abs (gainDb - lastGainDb) > 0.05f)
         {
             lastPh = ph;
             lastActiveSlice = as;
@@ -1862,19 +1753,17 @@ private:
     FlatPillButton zoomResetBtn  { "1x",      juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
     FlatPillButton zoomInBtn     { "+",       juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
     FlatPillButton closeBtn      { "CLOSE",   juce::Colour (0xffff5c6c), juce::Colours::white };
-
-    FlatPillButton playSliceBtn  { "PLAY",    juce::Colour (0xff89eb36), juce::Colour (0xff0d1806) };
-    FlatPillButton resetSliceBtn { "RST",     juce::Colour (0xfff2ba49), juce::Colour (0xff1a1206) };
-    FlatPillButton snapBtn       { "SNAP",    juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
-    FlatPillButton pitchModeBtn  { "STRETCH", juce::Colour (0xfff2ba49), juce::Colour (0xff1a1206) };
-
+    FlatPillButton playSliceBtn  { "PLAY",    juce::Colour (0xfff2ba49), juce::Colour (0xff1a1206) };
+    FlatPillButton resetSliceBtn { "RST",     juce::Colour (0xff343c4d), juce::Colours::white };
+    FlatPillButton snapBtn       { "SNAP",    juce::Colour (0xff89eb36), juce::Colour (0xff0d1806) };
+    FlatPillButton pitchModeBtn  { "STRETCH", juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
     juce::ComboBox modeBox;
     juce::ScrollBar hScroll { false };
-    juce::Label sliceInfoLabel, hintLabel;
+    juce::Label hintLabel, sliceInfoLabel;
 
     MiniKnob baseKnob, countKnob, decayKnob, startKnob;
-    juce::Slider tuneSlider, panSlider;
-    juce::Label tuneLabel, panLabel;
+    juce::Slider tuneSlider, panSlider, gainSlider;
+    juce::Label tuneLabel, panLabel, gainLabel;
 
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> slicerAttach, chokeAttach, loopAttach, oneShotAttach;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> modeAttach;
@@ -1899,18 +1788,20 @@ private:
     double zoom = 1.0;
     double viewStart = 0.0;
     bool syncingScroll = false;
-    bool syncingMetaControls = false;
+    bool syncingSliceControls = false;
+    bool syncingGainControl = false;
     bool dragHover = false;
+    bool auditioningFromMouse = false;
 
     int dragDivider = -1;
     int hoverDivider = -1;
     SliceTable draftTable {};
     DragTarget dragTarget = DragTarget::None;
 
-    bool lastSlicer = false, lastChoke = true, lastLoop = false;
-    int lastMode = -1, lastBase = -1, lastCount = -1, lastDir = -1, lastActiveSlice = -2;
-    int lastSelectedSlice = -2, lastPitchMode = -1;
-    float lastPh = -1.0f, lastS = -1.0f, lastLs = -1.0f, lastLe = -1.0f;
-    float lastTune = 999.0f, lastPan = 999.0f;
+    bool lastSlicer = false, lastChoke = true, lastLoop = false, lastSnap = true;
+    int lastMode = -1, lastBase = -1, lastCount = -1, lastDir = -1, lastActiveSlice = -1;
+    int lastSelSlice = -2, lastPitchMode = -1;
+    float lastPh = -1.0f, lastS = -1.0f, lastLs = -1.0f, lastLe = -1.0f, lastGainDb = 0.0f;
     const SamplerData* lastDataPtr = nullptr;
+    const SliceTable* lastSlicePtr = nullptr;
 };
