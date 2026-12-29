@@ -568,6 +568,18 @@ struct SliceTable
     std::array<SliceMeta, kMaxSlices> meta {};
     int count = 0;
     bool isCustom = false;
+
+    bool hasCustomMeta() const noexcept
+    {
+        const int n = std::clamp (count, 0, kMaxSlices);
+        for (int i = 0; i < n; ++i)
+        {
+            if (std::abs (meta[static_cast<size_t> (i)].tuneSemis) >= 0.01f
+                || std::abs (meta[static_cast<size_t> (i)].pan) >= 0.005f)
+                return true;
+        }
+        return false;
+    }
 };
 
 struct SliceAuditionQueue
@@ -1283,6 +1295,12 @@ public:
         }
     }
 
+    void stopAuditionSoftly() noexcept
+    {
+        if (active && auditionMode)
+            sliceChoking = true;
+    }
+
     void startNote (int midiNote, float velocity, const SamplerParams& p)
     {
         if (data == nullptr || data->numSamples < 8)
@@ -1450,7 +1468,7 @@ public:
 
         if (dir == 1)
         {
-            pos = isLoop ? lEnd : maxIdx;
+            pos = (isLoop && ! oneShot) ? lEnd : maxIdx;
             movingForward = false;
         }
         else
@@ -1938,7 +1956,6 @@ private:
         {
             const int sub = std::min (chunk - offset, kMaxWarpOut);
 
-            // Leer slice actual segun posicion continua de transporte
             const double curNorm = std::clamp (reverse ? (1.0 - slicerLoopPhase / loopSamples)
                                                        : (slicerLoopPhase / loopSamples),
                                                0.0, 1.0);
@@ -1952,7 +1969,6 @@ private:
             stretch.setFormantBase (0.0f);
             stretch.setFormantSemitones (static_cast<float> (totalSemis * (1.0 - formAmt)), true);
 
-            // Mantener la lectura de stretch enganchada suavemente al tempo del DAW
             stretchInAccum += static_cast<double> (sub) * baseInRate;
             const int inCount = std::clamp (static_cast<int> (std::floor (stretchInAccum)), 0, kMaxWarpIn);
             stretchInAccum -= static_cast<double> (inCount);
@@ -2116,7 +2132,6 @@ private:
                                   ? std::clamp (p.sliceSlot->pitchMode.load (std::memory_order_relaxed), 0, 2)
                                   : 0;
 
-        // Si el usuario cambia en vivo entre STRETCH/LOCK <-> REPITCH mientras mantiene pulsada una tecla
         if (! isAud && slicePlayMode == 0 && pitchMode != lastSlicerPitchMode)
         {
             const bool wasStretch = (lastSlicerPitchMode == 0 || lastSlicerPitchMode == 1);
@@ -2142,7 +2157,6 @@ private:
             lastSlicerPitchMode = pitchMode;
         }
 
-        // Sync + STRETCH (0) / LOCK (1): flujo continuo suave, CERO zig-zag
         if (! isAud && slicePlayMode == 0 && (pitchMode == 0 || pitchMode == 1))
         {
             renderSlicerStretchSync (p, *table, vol, oct, semi, fine, pitchMode, reverse,
@@ -2153,7 +2167,6 @@ private:
             return;
         }
 
-        // Sync + REPITCH (2), Keys (1) y Audition: lectura directa HQ sin atascos ni zig-zag
         if (activeSliceIdx < 0 || activeSliceIdx >= sliceCount)
             activeSliceIdx = (slicePlayMode == 0) ? ((activeSliceIdx % sliceCount + sliceCount) % sliceCount) : (sliceCount - 1);
 
@@ -2190,7 +2203,7 @@ private:
         const bool fullDecay = isAud ? true : (decay01 >= 0.995);
         const double decayTauSec = fullDecay ? 1.0e6 : (0.008 * std::pow (2.5 / 0.008, decay01));
         const double invSr = 1.0 / std::max (1.0, hostSr);
-        const double crossfadeSamples = std::max (24.0, hostSr * 0.0025); // 2.5 ms crossfade
+        const double crossfadeSamples = std::max (24.0, hostSr * 0.0025);
         const double microFadeOutStep = 1.0 / std::max (16.0, hostSr * 0.003);
 
         for (int i = 0; i < chunk; ++i)
@@ -2224,7 +2237,6 @@ private:
             float mL = 0.0f, mR = 0.0f;
             renderSliceCursorSample (mainSlice, src0, src1, decayGain, adaptiveAtk, adaptiveRel, mL, mR);
 
-            // Capa de crossfade de la slice saliente (sin salto brusco de pan ni tune)
             if (fadeOutSlice.active)
             {
                 float fOutL = 0.0f, fOutR = 0.0f;
@@ -2265,7 +2277,6 @@ private:
             {
                 if (! isAud && slicePlayMode == 0)
                 {
-                    // REPITCH: avanzar INMEDIATAMENTE a la siguiente slice con micro-crossfade limpio
                     fadeOutSlice = mainSlice;
                     fadeOutSlice.active = true;
                     fadeOutSlice.pos = std::clamp (mainSlice.pos, 0.0, maxIdx);
