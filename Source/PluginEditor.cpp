@@ -351,7 +351,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     for (int i = 0; i < 6; ++i)
     {
         addToPage (0, noiseTypeBtn[i]);
-        noiseTypeBtn[i].onClick = [this, i]
+        noiseTypeBtn[i].setOnClick ([this, i]
         {
             if (noiseTypeParam != nullptr)
             {
@@ -359,7 +359,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
                 noiseTypeParam->setValueNotifyingHost (noiseTypeParam->convertTo0to1 ((float) i));
                 noiseTypeParam->endChangeGesture();
             }
-        };
+        });
     }
 
     setupKnob (noiseLp,    "LOWPASS",  "noise_lp",    KnobFormat::Percent, kAmber);
@@ -2060,7 +2060,7 @@ void MiSinteEditor::applyEnabledStates()
     wtMorphBtn.setToggleState (cachedWtMorph == 1, juce::dontSendNotification);
 
     for (int i = 0; i < 6; ++i)
-        noiseTypeBtn[i].setToggleState (cachedNoiseType == i, juce::dontSendNotification);
+        noiseTypeBtn[i].setSelected (cachedNoiseType == i);
 
     updateOscVisibility();
     updateChordControls();
@@ -3059,7 +3059,7 @@ void MiSinteEditor::resized()
     {
         const int col = i % 3;
         const int row = i / 3;
-        noiseTypeBtn[i].setBounds (S (306 + col * 132), S (144 + row * 24), S (124), S (20));
+        noiseTypeBtn[i].setBounds (S (306 + col * 132), S (140 + row * 46), S (124), S (42));
     }
     placeKnob (noiseLp,    308, 240, 88, 86, s);
     placeKnob (noiseHp,    406, 240, 88, 86, s);

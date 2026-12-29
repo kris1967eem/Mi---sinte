@@ -21,6 +21,86 @@
 #include "FrakmentsBigView.h"
 #include "KloudsDisplay.h"
 #include "KloudsBigView.h"
+#include "NoiseIconsData.h"
+#include <array>
+
+
+// Compact visual selector for the six Noise colours.  This component only
+// replaces the old text buttons; it does not own or modify any audio state.
+class NoiseTypeSelector final : public juce::Component
+{
+public:
+    explicit NoiseTypeSelector (int typeIndex = 0) : type (typeIndex) {}
+
+    void setSelected (bool shouldBeSelected)
+    {
+        if (selected != shouldBeSelected)
+        {
+            selected = shouldBeSelected;
+            repaint();
+        }
+    }
+
+    void setOnClick (std::function<void()> callback) { onClick = std::move (callback); }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (e.mouseWasDraggedSinceMouseDown() || ! getLocalBounds().contains (e.getPosition()))
+            return;
+        if (onClick) onClick();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat();
+        const float maxW = area.getWidth() - 8.0f;
+        const float maxH = area.getHeight() - 16.0f;
+        const auto& icon = getIcon (type);
+        if (icon.isValid())
+        {
+            const float scale = juce::jmin (maxW / float (icon.getWidth()), maxH / float (icon.getHeight()));
+            const int drawW = juce::roundToInt (float (icon.getWidth()) * scale);
+            const int drawH = juce::roundToInt (float (icon.getHeight()) * scale);
+            const juce::Rectangle<int> destination ((getWidth() - drawW) / 2, 0, drawW, drawH);
+            const auto ink = selected ? juce::Colours::white
+                                      : juce::Colour (0xff85858b).withAlpha (0.48f);
+            g.fillAlphaMap (icon, destination, ink);
+        }
+
+        g.setColour (selected ? juce::Colours::white
+                              : juce::Colour (0xff85858b).withAlpha (0.55f));
+        g.setFont (juce::Font (juce::jmin (13.0f, area.getHeight() * 0.31f), juce::Font::plain));
+        static const char* names[] = { "WHITE", "PINK", "BROWN", "BLUE", "VINYL", "S&H" };
+        g.drawFittedText (names[type], getLocalBounds().withTop (getHeight() - 15), juce::Justification::centred, 1);
+    }
+
+private:
+    static const juce::Image& getIcon (int index)
+    {
+        static const std::array<juce::Image, 6> icons = []
+        {
+            std::array<juce::Image, 6> result;
+            const unsigned char* data[] = { diffrakt_noise_icons::White, diffrakt_noise_icons::Pink,
+                                            diffrakt_noise_icons::Brown, diffrakt_noise_icons::Blue,
+                                            diffrakt_noise_icons::Vinyl, diffrakt_noise_icons::SH };
+            const std::size_t sizes[] = { diffrakt_noise_icons::WhiteSize, diffrakt_noise_icons::PinkSize,
+                                          diffrakt_noise_icons::BrownSize, diffrakt_noise_icons::BlueSize,
+                                          diffrakt_noise_icons::VinylSize, diffrakt_noise_icons::SHSize };
+            juce::PNGImageFormat decoder;
+            for (int i = 0; i < 6; ++i)
+            {
+                juce::MemoryInputStream stream (data[i], sizes[i], false);
+                result[(std::size_t) i] = decoder.decodeImage (stream);
+            }
+            return result;
+        }();
+        return icons[(std::size_t) juce::jlimit (0, 5, index)];
+    }
+
+    int type = 0;
+    bool selected = false;
+    std::function<void()> onClick;
+};
 
 class MiSinteEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
@@ -202,13 +282,9 @@ private:
     FlatPillButton nsSmpBtn   { "SAMPLER", juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
 
     // --- Controles de NOISE ---
-    FlatPillButton noiseTypeBtn[6] {
-        FlatPillButton ("WHITE", juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408)),
-        FlatPillButton ("PINK",  juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408)),
-        FlatPillButton ("BROWN", juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408)),
-        FlatPillButton ("BLUE",  juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408)),
-        FlatPillButton ("VINYL", juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408)),
-        FlatPillButton ("S&H",   juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408))
+    NoiseTypeSelector noiseTypeBtn[6] {
+        NoiseTypeSelector (0), NoiseTypeSelector (1), NoiseTypeSelector (2),
+        NoiseTypeSelector (3), NoiseTypeSelector (4), NoiseTypeSelector (5)
     };
     juce::RangedAudioParameter* noiseTypeParam = nullptr;
     Knob noiseLp, noiseHp, noiseWidth, noiseRate;
