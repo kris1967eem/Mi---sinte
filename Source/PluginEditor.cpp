@@ -431,10 +431,8 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
 
     // Menu unico de modos del Sampler (usa los parametros existentes)
     smpModeBox.addItem ("Sampler", 1);
-    smpModeBox.addSectionHeading ("Slicer");
     smpModeBox.addItem ("Slicer - Sync", 2);
     smpModeBox.addItem ("Slicer - Keys", 3);
-    smpModeBox.addSeparator();
     smpModeBox.addItem ("Multisample", 4);
     smpModeBox.onChange = [this]
     {

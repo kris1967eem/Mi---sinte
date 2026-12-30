@@ -24,6 +24,7 @@ namespace msampler
         int numLevels = 1;
         int frames = 0;
         double sampleRate = 44100.0;
+        std::string path; // archivo de origen
         int loopStart = -1, loopEnd = -1; // frames; loopEnd exclusivo; -1 = sin bucle
     };
 
@@ -33,14 +34,35 @@ namespace msampler
         int rootKey = 60, loKey = 0, hiKey = 127;
         int loVel = 1, hiVel = 127;
         int rr = 0;
+        float gainDb = 0.0f;
+        float tuneCents = 0.0f;
     };
 
     struct Instrument
     {
-        std::vector<Sample> samples;
+        std::vector<std::shared_ptr<const Sample>> samples; // compartidas entre ediciones
         std::vector<Zone> zones;
         std::string name;
+        bool edited = false;
         mutable std::array<std::atomic<uint32_t>, 128> rrCounter {};
+
+        bool contains (const Sample* s) const noexcept
+        {
+            for (const auto& p : samples)
+                if (p.get() == s) return true;
+            return false;
+        }
+
+        // Copia barata: las muestras no se duplican
+        std::shared_ptr<Instrument> clone() const
+        {
+            auto c = std::make_shared<Instrument>();
+            c->samples = samples;
+            c->zones = zones;
+            c->name = name;
+            c->edited = edited;
+            return c;
+        }
 
         // Sin reservas de memoria: se llama desde el hilo de audio.
         const Zone* pick (int note, int vel) const noexcept
@@ -210,6 +232,34 @@ namespace msampler
             }
         }
         return res;
+    }
+
+    // ---------------------------------------------------------------- Edicion
+    inline Zone clampZone (Zone z)
+    {
+        z.rootKey = std::clamp (z.rootKey, 0, 127);
+        z.loKey = std::clamp (z.loKey, 0, 127);
+        z.hiKey = std::clamp (z.hiKey, z.loKey, 127);
+        z.loVel = std::clamp (z.loVel, 1, 127);
+        z.hiVel = std::clamp (z.hiVel, z.loVel, 127);
+        z.gainDb = std::clamp (z.gainDb, -48.0f, 12.0f);
+        z.tuneCents = std::clamp (z.tuneCents, -100.0f, 100.0f);
+        return z;
+    }
+
+    // Reparte el teclado entre las notas raiz existentes
+    inline void stretchKeys (std::vector<Zone>& zones)
+    {
+        std::vector<int> roots;
+        for (const auto& z : zones) roots.push_back (z.rootKey);
+        std::sort (roots.begin(), roots.end());
+        roots.erase (std::unique (roots.begin(), roots.end()), roots.end());
+        for (auto& z : zones)
+        {
+            const auto i = (size_t) (std::lower_bound (roots.begin(), roots.end(), z.rootKey) - roots.begin());
+            z.loKey = i == 0 ? 0 : (roots[i - 1] + z.rootKey) / 2 + 1;
+            z.hiKey = i + 1 == roots.size() ? 127 : (z.rootKey + roots[i + 1]) / 2;
+        }
     }
 
     // ---------------------------------------------------------------- Anti-aliasing

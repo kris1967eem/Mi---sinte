@@ -1243,9 +1243,11 @@ public:
 
     void setInstrument (std::shared_ptr<const msampler::Instrument> newInstrument)
     {
-        if (multiActive)
+        // Las notas en curso siguen sonando si su muestra continua en el instrumento
+        if (multiActive && (newInstrument == nullptr || ! newInstrument->contains (multiReader.s)))
             reset();
-        multiReader.s = nullptr;
+        if (! multiActive)
+            multiReader.s = nullptr;
         instrument = std::move (newInstrument);
     }
 
@@ -1270,9 +1272,9 @@ public:
         multiActive = true;
         active = true;
         baseNote = midiNote;
-        velGain = velocity * 0.45f;
-        multiRoot = zone->rootKey;
-        multiReader.s = &instrument->samples[(size_t) zone->sample];
+        velGain = velocity * 0.45f * std::pow (10.0f, zone->gainDb / 20.0f);
+        multiRoot = (double) zone->rootKey - (double) zone->tuneCents / 100.0;
+        multiReader.s = instrument->samples[(size_t) zone->sample].get();
         const double start01 = (p.start != nullptr) ? static_cast<double> (p.start->load()) : 0.0;
         multiReader.pos = std::clamp (start01, 0.0, 0.98) * (double) (multiReader.s->frames - 1);
 
@@ -1315,7 +1317,7 @@ public:
         const float dGLL = (tGLL - panGLL) * inv, dGLR = (tGLR - panGLR) * inv;
         const float dGRL = (tGRL - panGRL) * inv, dGRR = (tGRR - panGRR) * inv;
 
-        const double semis = std::clamp ((double) (baseNote - multiRoot)
+        const double semis = std::clamp (((double) baseNote - multiRoot)
                                              + (double) p.oct->load() * 12.0 + (double) p.semi->load()
                                              + (double) p.fine->load() / 100.0, -48.0, 48.0);
         const double inc = std::exp2 (semis / 12.0) * (multiReader.s->sampleRate / hostSr);
@@ -2812,7 +2814,7 @@ private:
     std::shared_ptr<const msampler::Instrument> instrument;
     msampler::Reader multiReader;
     bool multiActive = false;
-    int multiRoot = 60;
+    double multiRoot = 60.0;
     double hostSr = 44100.0;
     double preparedSr = 0.0;
     double pos = 0.0;

@@ -760,7 +760,11 @@ void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData)
 
     // Estado del Sampler, cortes personalizados, tune/pan por slice y modo Stretch (compatible con presets antiguos)
     state.setProperty ("samplerPath", samplerPath, nullptr);
-    state.setProperty ("multiPath", multiPath, nullptr);
+    {
+        const juce::ScopedLock sl (multiEditLock);
+        state.setProperty ("multiPath", multiPath, nullptr);
+        state.setProperty ("multiState", multiStateXml, nullptr);
+    }
     state.setProperty ("multiMiddleC", multiMiddleC.load(), nullptr);
     state.setProperty ("smpPitchMode", samplerSliceSlot.pitchMode.load (std::memory_order_relaxed), nullptr);
     {
@@ -896,12 +900,20 @@ void MiSinteProcessor::setStateInformation (const void* data, int size)
 
         // Restaura el sample, cortes, tune/pan por slice y modo Stretch (si existen)
         {
-            multiPath = restored.getProperty ("multiPath").toString();
+            multiLoader.clear ([this] (MultisampleLoader::InstrumentPtr i) { loadedMultisample (std::move (i)); });
             multiMiddleC = juce::jlimit (3, 4, (int) restored.getProperty ("multiMiddleC", 3));
-            const auto publish = [this] (MultisampleLoader::InstrumentPtr i) { publishMultisample (std::move (i)); };
-            multiLoader.clear (publish);
-            if (multiPath.isNotEmpty() && juce::File (multiPath).isDirectory())
-                multiLoader.load (juce::File (multiPath), multiMiddleC.load(), publish);
+            {
+                const auto path = restored.getProperty ("multiPath").toString();
+                const auto xml = restored.getProperty ("multiState").toString();
+                const auto done = [this] (MultisampleLoader::InstrumentPtr i) { loadedMultisample (std::move (i)); };
+                const juce::ScopedLock sl (multiEditLock);
+                multiPath = path;
+                multiStateXml = xml;
+                if (xml.isNotEmpty())
+                    multiLoader.restore (xml, done);
+                else if (path.isNotEmpty() && juce::File (path).isDirectory())
+                    multiLoader.load (juce::File (path), multiMiddleC.load(), done);
+            }
 
             const auto smpPath    = restored.getProperty ("samplerPath").toString();
             const auto smpMarkers = restored.getProperty ("samplerSliceMarkers").toString();
@@ -1317,7 +1329,7 @@ void MiSinteProcessor::syncSamplerSlicesFromParam()
 
 void MiSinteProcessor::publishMultisample (std::shared_ptr<const msampler::Instrument> instrument)
 {
-    std::shared_ptr<const msampler::Instrument> old; // se libera fuera del lock
+    std::shared_ptr<const msampler::Instrument> old; // se libera fuera del lock de audio
     {
         const juce::ScopedLock sl (getCallbackLock());
         old = std::move (multiInstrument);
@@ -1328,26 +1340,87 @@ void MiSinteProcessor::publishMultisample (std::shared_ptr<const msampler::Instr
     }
 }
 
+// Instrumento recien cargado o vaciado
+void MiSinteProcessor::loadedMultisample (std::shared_ptr<const msampler::Instrument> instrument)
+{
+    const juce::ScopedLock sl (multiEditLock);
+    multiHistory.clear();
+    multiStateXml = instrument != nullptr ? MultisampleLoader::toXml (*instrument) : juce::String();
+    publishMultisample (std::move (instrument));
+}
+
+void MiSinteProcessor::editMultisample (const std::function<void (msampler::Instrument&)>& change, bool pushHistory)
+{
+    const juce::ScopedLock sl (multiEditLock);
+    const auto current = getMultisample();
+    auto next = current != nullptr ? current->clone() : std::make_shared<msampler::Instrument>();
+    change (*next);
+    next->edited = true;
+
+    if (pushHistory && current != nullptr)
+    {
+        multiHistory.push_back (current);
+        if (multiHistory.size() > 20)
+            multiHistory.erase (multiHistory.begin());
+    }
+    multiStateXml = MultisampleLoader::toXml (*next);
+    publishMultisample (std::move (next));
+}
+
+void MiSinteProcessor::undoMultisample()
+{
+    const juce::ScopedLock sl (multiEditLock);
+    if (multiHistory.empty())
+        return;
+    auto previous = multiHistory.back();
+    multiHistory.pop_back();
+    multiStateXml = MultisampleLoader::toXml (*previous);
+    publishMultisample (std::move (previous));
+}
+
+void MiSinteProcessor::enableMultisample()
+{
+    for (const auto* id : { "smp_on", "smp_multi" })
+        if (auto* p = apvts.getParameter (id))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (1.0f);
+            p->endChangeGesture();
+        }
+}
+
 void MiSinteProcessor::loadMultisampleFolder (const juce::File& folder, bool enableUnit)
 {
-    multiPath = folder.getFullPathName();
+    {
+        const juce::ScopedLock sl (multiEditLock);
+        multiPath = folder.getFullPathName();
+        multiStateXml.clear();
+    }
     multiLoader.load (folder, multiMiddleC.load(),
-                      [this] (MultisampleLoader::InstrumentPtr i) { publishMultisample (std::move (i)); });
-
+                      [this] (MultisampleLoader::InstrumentPtr i) { loadedMultisample (std::move (i)); });
     if (enableUnit)
-        for (const auto* id : { "smp_on", "smp_multi" })
-            if (auto* p = apvts.getParameter (id))
-            {
-                p->beginChangeGesture();
-                p->setValueNotifyingHost (1.0f);
-                p->endChangeGesture();
-            }
+        enableMultisample();
+}
+
+void MiSinteProcessor::addMultisampleFiles (const juce::Array<juce::File>& files, int key)
+{
+    multiLoader.add (files, multiMiddleC.load(),
+                     [this, key] (std::vector<std::shared_ptr<const msampler::Sample>> added)
+    {
+        editMultisample ([this, key, &added] (msampler::Instrument& inst)
+        {
+            multiLoader.place (inst, added, key, multiMiddleC.load());
+        }, true);
+    });
+    enableMultisample();
 }
 
 void MiSinteProcessor::setMultisampleMiddleC (int octave)
 {
     multiMiddleC = juce::jlimit (3, 4, octave);
-    if (multiPath.isNotEmpty() && juce::File (multiPath).isDirectory())
+    const auto current = getMultisample();
+    // Con ediciones manuales no se remapea: solo cambian las etiquetas
+    if (current != nullptr && ! current->edited && juce::File (multiPath).isDirectory())
         loadMultisampleFolder (juce::File (multiPath), false);
 }
 

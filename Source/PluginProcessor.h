@@ -141,6 +141,9 @@ public:
 
     // --- Multisample ---
     void loadMultisampleFolder (const juce::File& folder, bool enableUnit = true);
+    void addMultisampleFiles (const juce::Array<juce::File>& files, int key);
+    void editMultisample (const std::function<void (msampler::Instrument&)>& change, bool pushHistory);
+    void undoMultisample();
     void setMultisampleMiddleC (int octave);
     int getMultisampleMiddleC() const noexcept { return multiMiddleC.load(); }
     juce::String getMultisampleStatus() const { return multiLoader.getStatus(); }
@@ -277,6 +280,11 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MiSinteProcessor)
 
     void publishMultisample (std::shared_ptr<const msampler::Instrument> instrument);
+    void loadedMultisample (std::shared_ptr<const msampler::Instrument> instrument);
+    void enableMultisample();
+    juce::CriticalSection multiEditLock; // serializa las ediciones (nunca en el hilo de audio)
+    std::vector<std::shared_ptr<const msampler::Instrument>> multiHistory;
+    juce::String multiStateXml;
     std::shared_ptr<const msampler::Instrument> multiInstrument;
     juce::String multiPath;
     std::atomic<int> multiMiddleC { 3 };
