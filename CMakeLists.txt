@@ -46,6 +46,7 @@ target_sources(MiSinte PRIVATE
     Source/FrakmentsCore.h
     Source/PluginEditor.cpp
     Source/PluginEditor.h
+    Source/NoiseTypeButton.h
     Source/SynthEngine.h
     Source/Wavetable.h
     Source/Dsp.h
