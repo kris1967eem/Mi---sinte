@@ -16,7 +16,8 @@ public:
                                                               &stretchBtn, &deleteBtn, &undoBtn, &closeBtn })
             addAndMakeVisible (*b);
 
-        fileBtn.onClick = [this]
+        const juce::Component::SafePointer<MultisamplePanel> safe (this);
+        fileBtn.onClick = [this, safe]
         {
             juce::PopupMenu menu;
             menu.addItem (1, "Load folder...");
@@ -25,7 +26,7 @@ public:
             menu.addItem (3, "Open instrument...");
             menu.addItem (4, "Save instrument...", proc.getMultisample() != nullptr);
             menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (fileBtn),
-                                [safe = juce::Component::SafePointer<MultisamplePanel> (this)] (int result)
+                                [safe] (int result)
                                 {
                                     if (safe != nullptr && result > 0)
                                         safe->chooseFile (result);
@@ -307,12 +308,12 @@ private:
                         : action == 3 ? "Open instrument" : "Save instrument",
             juce::File(), action == 2 ? audio : action >= 3 ? "*.diffmulti" : "*");
 
-        int flags = Flags::openMode | Flags::canSelectFiles;
-        if (action == 1) flags = Flags::openMode | Flags::canSelectDirectories;
-        if (action == 2) flags |= Flags::canSelectMultipleItems;
-        if (action == 4) flags = Flags::saveMode | Flags::canSelectFiles | Flags::warnAboutOverwriting;
+        int browserFlags = Flags::openMode | Flags::canSelectFiles;
+        if (action == 1) browserFlags = Flags::openMode | Flags::canSelectDirectories;
+        if (action == 2) browserFlags |= Flags::canSelectMultipleItems;
+        if (action == 4) browserFlags = Flags::saveMode | Flags::canSelectFiles | Flags::warnAboutOverwriting;
 
-        chooser->launchAsync (flags, [this, action] (const juce::FileChooser& fc)
+        chooser->launchAsync (browserFlags, [this, action] (const juce::FileChooser& fc)
         {
             const auto files = fc.getResults();
             if (files.isEmpty())
