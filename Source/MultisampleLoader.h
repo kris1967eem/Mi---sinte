@@ -116,6 +116,8 @@ public:
             const auto path = juce::String::fromUTF8 (inst.samples[(size_t) z.sample]->path.c_str());
             e->setAttribute ("file", baseDir == juce::File() ? path : juce::File (path).getRelativePathFrom (baseDir));
             e->setAttribute ("rel", z.release ? 1 : 0);
+            e->setAttribute ("mode", z.loopMode);
+            e->setAttribute ("dir", z.loopDir);
             e->setAttribute ("la", (double) z.loopA);
             e->setAttribute ("lb", (double) z.loopB);
             e->setAttribute ("root", z.rootKey);
@@ -308,6 +310,8 @@ private:
             z.gainDb = (float) e->getDoubleAttribute ("gain", 0.0);
             z.tuneCents = (float) e->getDoubleAttribute ("tune", 0.0);
             z.release = e->getIntAttribute ("rel") != 0;
+            z.loopMode = e->getIntAttribute ("mode", 0);
+            z.loopDir = e->getIntAttribute ("dir", 0);
             z.loopA = (float) e->getDoubleAttribute ("la", 0.0);
             z.loopB = (float) e->getDoubleAttribute ("lb", 0.0);
             inst->zones.push_back (msampler::clampZone (z));

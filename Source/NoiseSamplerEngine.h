@@ -1587,13 +1587,16 @@ public:
         msampler::Reader reader;
         double rootPitch = 60.0;
         float gain = 1.0f, loopA = 0.0f, loopB = 0.0f;
+        int loopMode = 0, loopDir = 0;
         bool playing = false;
     };
 
     void setMultiLayer (MultiLayer& layer, const msampler::Zone& zone, float gain) noexcept
     {
         layer.reader.s = instrument->samples[(size_t) zone.sample].get();
-        layer.reader.pos = 0.0;
+        layer.reader.restart();
+        layer.loopMode = zone.loopMode;
+        layer.loopDir = zone.loopDir;
         layer.rootPitch = (double) zone.rootKey - (double) zone.tuneCents / 100.0;
         layer.gain = gain * std::pow (10.0f, zone.gainDb / 20.0f);
         layer.loopA = zone.loopA;
@@ -1619,6 +1622,7 @@ public:
         myNoteSeq = 0u;
 
         multiActive = true;
+        multiReleased = false;
         active = true;
         baseNote = midiNote;
         velGain = velocity * 0.45f;
@@ -1707,12 +1711,11 @@ public:
         {
             const auto& l = multiLayers[k];
             incs[k] = increment (l);
-            if (l.loopB > l.loopA) // el bucle de la zona tiene prioridad
-            {
-                loops[k].forceLoop = true;
-                loops[k].start01 = l.loopA;
-                loops[k].end01 = l.loopB;
-            }
+            loops[k].mode = l.loopMode;
+            loops[k].dir = l.loopDir;
+            loops[k].released = multiReleased;
+            loops[k].zoneA = l.loopA;
+            loops[k].zoneB = l.loopB;
         }
         const double relInc = increment (releaseLayer);
         msampler::LoopSettings noLoop;
@@ -2050,7 +2053,21 @@ public:
                 releaseArmed = false; // noteOff puede llegar varias veces
                 releaseLayer.playing = true;
             }
-            ampEnv.noteOff();
+            // SUSTAIN: la muestra termina su recorrido sin el release del ADSR
+            bool playTail = multiActive;
+            bool anyPlaying = false;
+            if (multiActive)
+            {
+                multiReleased = true;
+                for (const auto& l : multiLayers)
+                    if (l.playing)
+                    {
+                        anyPlaying = true;
+                        playTail = playTail && l.loopMode == msampler::loopSustain;
+                    }
+            }
+            if (! (playTail && anyPlaying))
+                ampEnv.noteOff();
             filtEnv.noteOff();
         }
         else
@@ -3232,6 +3249,7 @@ private:
     std::array<MultiLayer, 2> multiLayers;
     MultiLayer releaseLayer;
     bool releaseArmed = false;
+    bool multiReleased = false;
     bool multiActive = false;
     double hostSr = 44100.0;
     double preparedSr = 0.0;

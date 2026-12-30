@@ -38,7 +38,12 @@ namespace msampler
         float tuneCents = 0.0f;
         bool release = false;              // suena al soltar la tecla
         float loopA = 0.0f, loopB = 0.0f;  // bucle propio (0..1); B <= A = sin bucle propio
+        int loopMode = 0;                  // ver LoopMode
+        int loopDir = 0;                   // ver LoopDir
     };
+
+    enum LoopMode { loopAuto = 0, loopOff, loopSustain, loopSustainRelease };
+    enum LoopDir { dirForward = 0, dirBackward, dirPingPong };
 
     struct Pick
     {
@@ -317,6 +322,8 @@ namespace msampler
         z.hiVel = std::clamp (z.hiVel, z.loVel, 127);
         z.gainDb = std::clamp (z.gainDb, -48.0f, 12.0f);
         z.tuneCents = std::clamp (z.tuneCents, -100.0f, 100.0f);
+        z.loopMode = std::clamp (z.loopMode, 0, 3);
+        z.loopDir = std::clamp (z.loopDir, 0, 2);
         z.loopA = std::clamp (z.loopA, 0.0f, 1.0f);
         z.loopB = std::clamp (z.loopB, 0.0f, 1.0f);
         return z;
@@ -389,12 +396,20 @@ namespace msampler
         bool forceLoop = false;           // boton LOOP del sampler
         float start01 = 0.0f, end01 = 1.0f;
         bool oneShot = false;
+        int mode = loopAuto;
+        int dir = dirForward;
+        bool released = false;            // la tecla ya se ha soltado
+        float zoneA = 0.0f, zoneB = 0.0f; // bucle propio de la zona
     };
 
     struct Reader
     {
         const Sample* s = nullptr;
         double pos = 0.0;                 // en frames del nivel original
+        double sign = 1.0;                // sentido actual dentro del bucle
+        bool exited = false;              // bucle sustain ya abandonado
+
+        void restart() noexcept { pos = 0.0; sign = 1.0; exited = false; }
 
         static float hermite (const float* d, int n, double p) noexcept
         {
@@ -430,51 +445,114 @@ namespace msampler
 
             double a = 0.0, b = 0.0, fade = 0.0;
             bool looping = false, equalPower = false;
+            const double last = (double) (s->frames - 1);
 
-            if (! ls.oneShot)
+            auto custom = [&] (float from, float to)
             {
-                if (ls.forceLoop && (ls.start01 > 0.0005f || ls.end01 < 0.9995f || s->loopEnd < 0))
+                a = from * last;
+                b = std::min (std::max (a + 64.0, to * last), (double) s->frames);
+                // Con inicio en 0 se deja hueco para el material previo del crossfade
+                a = std::max (a, std::min (0.25 * b, 0.25 * s->sampleRate));
+                fade = std::min ({ 0.25 * s->sampleRate, 0.5 * (b - a), a });
+                looping = b > a + 8.0;
+                equalPower = true;
+            };
+            auto fromFile = [&]
+            {
+                a = s->loopStart;
+                b = s->loopEnd;
+                fade = std::min ({ 0.01 * s->sampleRate, 0.5 * (b - a), a });
+                looping = true;
+            };
+            const bool hasFileLoop = s->loopEnd > s->loopStart && s->loopStart >= 0;
+            const bool hasZoneLoop = ls.zoneB > ls.zoneA;
+
+            if (! ls.oneShot && ls.mode != loopOff && ! exited)
+            {
+                const bool forced = ls.forceLoop || ls.mode != loopAuto;
+                if (hasZoneLoop)
+                    custom (ls.zoneA, ls.zoneB);
+                else if (ls.forceLoop && (ls.start01 > 0.0005f || ls.end01 < 0.9995f))
+                    custom (ls.start01, ls.end01);
+                else if (hasFileLoop)
+                    fromFile();
+                else if (forced)
+                    custom (0.0f, 1.0f);
+            }
+
+            const int direction = looping ? ls.dir : (int) dirForward;
+            if (! looping)
+                sign = 1.0;
+
+            // SUSTAIN: al soltar sale del bucle, fuera de la zona de crossfade para no hacer clic
+            if (looping && ls.released && ls.mode == loopSustain)
+            {
+                const bool inFade = direction == dirForward ? (pos > b - fade && pos < b)
+                                  : direction == dirBackward && sign < 0.0 && pos < a + fade;
+                if (! inFade)
                 {
-                    // Bucle definido con los knobs
-                    a = ls.start01 * (double) (s->frames - 1);
-                    b = std::max (a + 64.0, ls.end01 * (double) (s->frames - 1));
-                    b = std::min (b, (double) s->frames);
-                    // Con inicio en 0 se deja hueco para el material previo del crossfade
-                    a = std::max (a, std::min (0.25 * b, 0.25 * s->sampleRate));
-                    fade = std::min ({ 0.25 * s->sampleRate, 0.5 * (b - a), a });
-                    looping = b > a + 8.0;
-                    equalPower = true;
-                }
-                else if (s->loopEnd > s->loopStart && s->loopStart >= 0)
-                {
-                    a = s->loopStart;
-                    b = s->loopEnd;
-                    fade = std::min ({ 0.01 * s->sampleRate, 0.5 * (b - a), a });
-                    looping = true;
+                    exited = true;
+                    looping = false;
+                    sign = 1.0;
                 }
             }
 
-            if (looping && pos >= b)
-                pos = a + std::fmod (pos - a, b - a);
-
-            if (! looping && pos >= (double) (s->frames - 1))
+            if (looping)
+            {
+                const double len = b - a;
+                if (direction == dirForward)
+                {
+                    sign = 1.0;
+                    if (pos >= b)
+                        pos = a + std::fmod (pos - a, len);
+                }
+                else if (sign > 0.0 && pos >= b) // llega al final: invierte
+                {
+                    sign = -1.0;
+                    pos = std::max (a, b - (pos - b));
+                }
+                else if (sign < 0.0 && pos <= a)
+                {
+                    if (direction == dirPingPong)
+                    {
+                        sign = 1.0;
+                        pos = std::min (b, a + (a - pos));
+                    }
+                    else
+                        pos = b - std::fmod (a - pos, len);
+                }
+            }
+            else if (pos >= last)
                 return false;
 
             readAt (pos, level, outL, outR);
 
-            if (looping && fade >= 1.0 && pos > b - fade)
+            // Crossfade en el salto (forward y backward); ping-pong es continuo
+            double other = 0.0, t = -1.0;
+            if (looping && fade >= 1.0 && direction == dirForward && pos > b - fade)
+            {
+                other = pos - (b - a);
+                t = (pos - (b - fade)) / fade;
+            }
+            else if (looping && fade >= 1.0 && direction == dirBackward && sign < 0.0 && pos < a + fade)
+            {
+                other = pos + (b - a);
+                t = (a + fade - pos) / fade;
+            }
+
+            if (t >= 0.0)
             {
                 float l2 = 0.0f, r2 = 0.0f;
-                readAt (pos - (b - a), level, l2, r2);
-                const float t = (float) ((pos - (b - fade)) / fade);
-                const float g1 = equalPower ? std::cos (t * 1.5707963f) : 1.0f - t;
-                const float g2 = equalPower ? std::sin (t * 1.5707963f) : t;
+                readAt (other, level, l2, r2);
+                const float x = (float) std::min (t, 1.0);
+                const float g1 = equalPower ? std::cos (x * 1.5707963f) : 1.0f - x;
+                const float g2 = equalPower ? std::sin (x * 1.5707963f) : x;
                 outL = outL * g1 + l2 * g2;
                 outR = outR * g1 + r2 * g2;
             }
             else if (! looping)
             {
-                const double remaining = (double) (s->frames - 1) - pos;
+                const double remaining = last - pos;
                 if (remaining < 64.0) // evita el clic al final
                 {
                     const float g = (float) (remaining / 64.0);
@@ -483,7 +561,7 @@ namespace msampler
                 }
             }
 
-            pos += inc;
+            pos += inc * sign;
             return true;
         }
     };
