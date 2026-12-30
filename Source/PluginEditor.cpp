@@ -2125,8 +2125,8 @@ void MiSinteEditor::updateOscVisibility()
     for (int i = 0; i < 4; ++i)
         routeArpBtn[i].setVisible (onOsc);
 
-    // Fila VOL + PAN (centro vertical segun la pestana)
-    const int rowY = isNoise ? 214 : 356;
+    // Fila VOL + PAN (siempre en la parte inferior del panel central)
+    const int rowY = 356;
     oscVolLabel.setBounds      (S (303), S (rowY - 8),  S (32),  S (16));
     oscVolSlider.setBounds     (S (337), S (rowY - 11), S (137), S (22));
     oscPanLabel.setBounds      (S (496), S (rowY - 8),  S (32),  S (16));
