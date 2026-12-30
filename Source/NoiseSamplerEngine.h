@@ -2053,21 +2053,9 @@ public:
                 releaseArmed = false; // noteOff puede llegar varias veces
                 releaseLayer.playing = true;
             }
-            // SUSTAIN: la muestra termina su recorrido sin el release del ADSR
-            bool playTail = multiActive;
-            bool anyPlaying = false;
             if (multiActive)
-            {
                 multiReleased = true;
-                for (const auto& l : multiLayers)
-                    if (l.playing)
-                    {
-                        anyPlaying = true;
-                        playTail = playTail && l.loopMode == msampler::loopSustain;
-                    }
-            }
-            if (! (playTail && anyPlaying))
-                ampEnv.noteOff();
+            ampEnv.noteOff();
             filtEnv.noteOff();
         }
         else

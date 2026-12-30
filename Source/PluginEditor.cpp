@@ -439,8 +439,14 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     addToPage (0, smpSlResetBtn);
 
     smpExpandBtn.setClickingTogglesState (false);
-    smpExpandBtn.setTooltip ("Open large Sampler / Slicer editor");
-    smpExpandBtn.onClick = [this] { openSamplerEditor(); };
+    smpExpandBtn.setTooltip ("Edit: Sampler / Slicer editor or Multisample zones");
+    smpExpandBtn.onClick = [this]
+    {
+        if (cachedSmpMulti)
+            multiOpenBtn.triggerClick();
+        else
+            openSamplerEditor();
+    };
     addToPage (0, smpExpandBtn);
     addChildComponent (smpBig);
 
@@ -2301,7 +2307,7 @@ void MiSinteEditor::updateOscVisibility()
     smpWarpModeBox.setVisible    (smpSingle);
     smpSyncBtn.setVisible        (smpSingle);
     smpWarpInfoLabel.setVisible  (smpPlain);
-    smpExpandBtn.setVisible      (smpSingle);
+    smpExpandBtn.setVisible      (smpShown);
 
     smpSlicerBtn.setVisible      (false); // sustituido por smpModeBox
     smpSlModeBox.setVisible      (false);
@@ -2312,7 +2318,7 @@ void MiSinteEditor::updateOscVisibility()
     setKnobVisible (smpSlCount,  smpSlice);
     setKnobVisible (smpSlDecay,  smpSlice);
 
-    multiOpenBtn.setVisible      (smpMulti);
+    multiOpenBtn.setVisible      (false); // lo sustituye EDIT
     smpMultiInfoLabel.setVisible (smpMulti);
 
     const bool isFmAlgo = isFm && (fmSubTab == 1);

@@ -230,7 +230,7 @@ private:
     FlatPillButton smpSlicerBtn  { "SLICER",   juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
     FlatPillButton smpSlChokeBtn { "CHOKE",    juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
     FlatPillButton smpSlResetBtn { "AUTO",     juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
-    FlatPillButton smpExpandBtn  { "EXPAND",   juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
+    FlatPillButton smpExpandBtn  { "EDIT",   juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
     juce::ComboBox smpWarpModeBox, smpSlModeBox, smpModeBox;
     juce::Label smpMultiInfoLabel;
     juce::Label smpWarpInfoLabel, smpSlHintLabel;

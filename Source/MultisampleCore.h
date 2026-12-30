@@ -320,7 +320,7 @@ namespace msampler
         z.hiKey = std::clamp (z.hiKey, z.loKey, 127);
         z.loVel = std::clamp (z.loVel, 1, 127);
         z.hiVel = std::clamp (z.hiVel, z.loVel, 127);
-        z.gainDb = std::clamp (z.gainDb, -48.0f, 12.0f);
+        z.gainDb = std::clamp (z.gainDb, -48.0f, 24.0f);
         z.tuneCents = std::clamp (z.tuneCents, -100.0f, 100.0f);
         z.loopMode = std::clamp (z.loopMode, 0, 3);
         z.loopDir = std::clamp (z.loopDir, 0, 2);

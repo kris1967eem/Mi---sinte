@@ -50,12 +50,18 @@ public:
 
         static const char* names[kFields] = { "ROOT", "KEY LO", "KEY HI", "VEL LO", "VEL HI", "GAIN dB", "TUNE ct", "VEL XFADE" };
         static const double lo[kFields] = { 0, 0, 0, 1, 1, -48, -100, 0 };
-        static const double hi[kFields] = { 127, 127, 127, 127, 127, 12, 100, 48 };
+        static const double hi[kFields] = { 127, 127, 127, 127, 127, 24, 100, 48 };
         for (int f = 0; f < kFields; ++f)
         {
             auto& s = sliders[(size_t) f];
             auto& l = labels[(size_t) f];
             s.setSliderStyle (juce::Slider::LinearBar);
+            if (f == kGain)
+            {
+                s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+                s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 72, 18);
+                s.setDoubleClickReturnValue (true, 0.0);
+            }
             if (f < 3) // las notas se muestran por su nombre
             {
                 s.textFromValueFunction = [this] (double v) { return noteName (juce::roundToInt (v)); };
@@ -136,10 +142,17 @@ public:
         }
     }
 
+    void mouseExit (const juce::MouseEvent&) override
+    {
+        hoverKey = -1;
+        repaint();
+    }
+
     void mouseDown (const juce::MouseEvent& e) override
     {
         grabKeyboardFocus();
         mode = Drag::none;
+        hoverKey = -1;
         const auto inst = proc.getMultisample();
         if (inst == nullptr)
             return;
@@ -267,12 +280,18 @@ public:
         modeBox.setBounds (10, 366, 220, 24);
         dirBox.setBounds (238, 366, 130, 24);
 
-        const int w = (getWidth() - 20) / kFields;
+        const int w = (getWidth() - 20) / (kFields - 1);
+        int column = 0;
         for (int f = 0; f < kFields; ++f)
         {
-            labels[(size_t) f].setBounds (10 + f * w, 590, w - 8, 18);
-            sliders[(size_t) f].setBounds (14 + f * w, 610, w - 16, 28);
+            if (f == kGain)
+                continue;
+            labels[(size_t) f].setBounds (10 + column * w, 590, w - 8, 18);
+            sliders[(size_t) f].setBounds (14 + column * w, 610, w - 16, 28);
+            ++column;
         }
+        labels[kGain].setBounds (getWidth() - 110, 420, 100, 18);
+        sliders[kGain].setBounds (getWidth() - 105, 440, 90, 110);
     }
 
     void paint (juce::Graphics& g) override
@@ -305,11 +324,13 @@ public:
 
         drawKeyboard (g, inst.get());
         drawRows (g, inst.get());
+        drawGuides (g, inst.get());
         drawWave (g, inst.get());
     }
 
 private:
     static constexpr int kFields = 8;
+    static constexpr int kGain = 5;
     static constexpr float kNameW = 180.0f;
     static constexpr float kRowH = 22.0f;
     enum class Drag { none, move, left, right, loopStart, loopEnd };
@@ -323,8 +344,8 @@ private:
     float gridW() const { return (float) getWidth() - gridX() - 28.0f; }
     juce::Rectangle<float> keyboardArea() const { return { gridX(), 80.0f, gridW(), 40.0f }; }
     juce::Rectangle<float> rowsArea() const { return { 10.0f, 122.0f, kNameW + gridW(), kRowH * 10.0f + 16.0f }; }
-    juce::Rectangle<float> loopBar() const { return { 10.0f, 396.0f, (float) getWidth() - 20.0f, 20.0f }; }
-    juce::Rectangle<float> waveArea() const { return { 10.0f, 418.0f, (float) getWidth() - 20.0f, 164.0f }; }
+    juce::Rectangle<float> loopBar() const { return { 10.0f, 396.0f, (float) getWidth() - 130.0f, 20.0f }; }
+    juce::Rectangle<float> waveArea() const { return { 10.0f, 418.0f, (float) getWidth() - 130.0f, 164.0f }; }
     float keyX (float key) const { return gridX() + (key - viewLo) / (viewHi - viewLo) * gridW(); }
     float waveX (float v) const { return waveArea().getX() + v * waveArea().getWidth(); }
 
@@ -466,6 +487,31 @@ private:
         }
     }
 
+    void drawGuides (juce::Graphics& g, const msampler::Instrument* inst) const
+    {
+        const bool moving = mode == Drag::move || mode == Drag::left || mode == Drag::right;
+        if (! moving || velView || inst == nullptr || ! isValid (*inst, selected))
+            return;
+
+        const auto z = shown (*inst, selected);
+        const float top = keyboardArea().getY(), bottom = rowsArea().getBottom();
+        g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
+
+        auto guide = [&] (float x, int key, bool isStart)
+        {
+            if (x < gridX() - 1.0f || x > gridX() + gridW() + 1.0f)
+                return;
+            g.setColour (juce::Colour (0xff36d8e6));
+            g.fillRect (x - 1.0f, top, 2.0f, bottom - top);
+            const juce::Rectangle<float> tag (isStart ? x - 38.0f : x, bottom - 18.0f, 38.0f, 18.0f);
+            g.fillRect (tag);
+            g.setColour (juce::Colours::black);
+            g.drawText (noteName (key), tag, juce::Justification::centred);
+        };
+        guide (keyX ((float) z.loKey), z.loKey, true);
+        guide (keyX ((float) z.hiKey + 1.0f), z.hiKey, false);
+    }
+
     void updatePeaks (const std::shared_ptr<const msampler::Sample>& s)
     {
         if (s == peakSample)
@@ -499,10 +545,13 @@ private:
 
         const auto z = shown (*inst, selected);
         updatePeaks (inst->samples[(size_t) z.sample]);
-        g.setColour (juce::Colours::white.withAlpha (0.7f));
+        // La onda refleja la ganancia; en rojo lo que supera 0 dB
+        const float gain = std::pow (10.0f, z.gainDb / 20.0f);
         for (size_t x = 0; x < peaks.size(); ++x)
         {
-            const float h = juce::jmin (1.0f, peaks[x]) * area.getHeight() * 0.48f;
+            const float level = peaks[x] * gain;
+            g.setColour (level > 1.0f ? juce::Colour (0xffff5a5a) : juce::Colours::white.withAlpha (0.7f));
+            const float h = juce::jmin (1.0f, level) * area.getHeight() * 0.48f;
             g.drawVerticalLine ((int) area.getX() + (int) x, area.getCentreY() - h, area.getCentreY() + h + 1.0f);
         }
 
