@@ -21,7 +21,7 @@
 #include "FrakmentsBigView.h"
 #include "KloudsDisplay.h"
 #include "KloudsBigView.h"
-
+#include "NoiseTypeButton.h"
 class MiSinteEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
@@ -201,14 +201,14 @@ private:
     FlatPillButton nsNoiseBtn { "NOISE",   juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
     FlatPillButton nsSmpBtn   { "SAMPLER", juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
 
-    // --- Controles de NOISE ---
-    FlatPillButton noiseTypeBtn[6] {
-        FlatPillButton ("WHITE", juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408)),
-        FlatPillButton ("PINK",  juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408)),
-        FlatPillButton ("BROWN", juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408)),
-        FlatPillButton ("BLUE",  juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408)),
-        FlatPillButton ("VINYL", juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408)),
-        FlatPillButton ("S&H",   juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408))
+  // --- Controles de NOISE ---
+    NoiseTypeButton noiseTypeBtn[6] {
+        NoiseTypeButton (NoiseTypeButton::Type::White, "WHITE"),
+        NoiseTypeButton (NoiseTypeButton::Type::Pink,  "PINK"),
+        NoiseTypeButton (NoiseTypeButton::Type::Brown, "BROWN"),
+        NoiseTypeButton (NoiseTypeButton::Type::Blue,  "BLUE"),
+        NoiseTypeButton (NoiseTypeButton::Type::Vinyl, "VINYL"),
+        NoiseTypeButton (NoiseTypeButton::Type::SandH, "S&H")
     };
     juce::RangedAudioParameter* noiseTypeParam = nullptr;
     Knob noiseLp, noiseHp, noiseWidth, noiseRate;
