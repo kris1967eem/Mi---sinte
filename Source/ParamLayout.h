@@ -169,6 +169,7 @@ namespace diffrakt_layout
 
         // 4. SAMPLER
         layout.add (std::make_unique<AudioParameterBool>   (ParameterID { "smp_on", 1 },        "Sampler On", false));
+        layout.add (std::make_unique<AudioParameterBool>   (ParameterID { "smp_multi", 1 },     "Sampler Multisample", false));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_vol", 1 },       "Sampler Vol", NormalisableRange<float> (0.0f, 1.0f), 0.8f));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "smp_pan", 1 },       "Sampler Pan", NormalisableRange<float> (-1.0f, 1.0f), 0.0f));
         layout.add (std::make_unique<AudioParameterInt>    (ParameterID { "smp_oct", 1 },       "Sampler Oct", -4, 4, 0));

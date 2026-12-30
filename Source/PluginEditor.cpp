@@ -169,6 +169,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
                   proc.rebuildSamplerSlices (cnt);
               },
               [this] { closeSamplerEditor(); }),
+      multiPanel (p),
       granDisplay (p.apvts,
                    [this] (int l) { return proc.getGranularData (l); },
                    [this] (int l) -> const granular::GranularDisplayState& { return proc.getGranularDisplay (l); },
@@ -416,6 +417,16 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     smpExpandBtn.onClick = [this] { openSamplerEditor(); };
     addToPage (0, smpExpandBtn);
     addChildComponent (smpBig);
+
+    multiOpenBtn.setTooltip ("Open Multisample window");
+    multiOpenBtn.onClick = [this]
+    {
+        multiPanel.setBounds (getLocalBounds());
+        multiPanel.setVisible (true);
+        multiPanel.toFront (true);
+    };
+    addToPage (0, multiOpenBtn);
+    addChildComponent (multiPanel);
 
     smpSlHintLabel.setText ("2x: ADD | R: DEL", juce::dontSendNotification);
     smpSlHintLabel.setJustificationType (juce::Justification::centred);
@@ -2213,6 +2224,7 @@ void MiSinteEditor::updateOscVisibility()
 
     smpSlicerBtn.setVisible     (onOsc && isSampler);
     smpExpandBtn.setVisible     (onOsc && isSampler);
+    multiOpenBtn.setVisible     (onOsc && isSampler);
     smpSlChokeBtn.setVisible    (onOsc && isSampler && cachedSmpSlicer);
     smpSlModeBox.setVisible     (onOsc && isSampler && cachedSmpSlicer);
     smpSlResetBtn.setVisible    (onOsc && isSampler && cachedSmpSlicer);
@@ -3095,6 +3107,8 @@ void MiSinteEditor::resized()
     smpSlResetBtn.setBounds  (S (610), S (292), S (86), S (22));
     smpExpandBtn.setBounds   (S (610), S (316), S (86), S (20));
     smpBig.setBounds         (getLocalBounds());
+    multiOpenBtn.setBounds   (S (610), S (340), S (86), S (20));
+    multiPanel.setBounds     (getLocalBounds());
 
     // Motor FM en columna central
     fmSubOpsBtn.setBounds      (S (304), S (114), S (192), S (18));

@@ -175,6 +175,7 @@ MiSinteProcessor::MiSinteProcessor()
     }
 
     vp.sampler.on              = apvts.getRawParameterValue ("smp_on");
+    vp.sampler.multi           = apvts.getRawParameterValue ("smp_multi");
     vp.sampler.vol             = apvts.getRawParameterValue ("smp_vol");
     vp.sampler.oct             = apvts.getRawParameterValue ("smp_oct");
     vp.sampler.semi            = apvts.getRawParameterValue ("smp_semi");
@@ -759,6 +760,8 @@ void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData)
 
     // Estado del Sampler, cortes personalizados, tune/pan por slice y modo Stretch (compatible con presets antiguos)
     state.setProperty ("samplerPath", samplerPath, nullptr);
+    state.setProperty ("multiPath", multiPath, nullptr);
+    state.setProperty ("multiMiddleC", multiMiddleC.load(), nullptr);
     state.setProperty ("smpPitchMode", samplerSliceSlot.pitchMode.load (std::memory_order_relaxed), nullptr);
     {
         SliceTable curSlices;
@@ -893,6 +896,13 @@ void MiSinteProcessor::setStateInformation (const void* data, int size)
 
         // Restaura el sample, cortes, tune/pan por slice y modo Stretch (si existen)
         {
+            multiPath = restored.getProperty ("multiPath").toString();
+            multiMiddleC = juce::jlimit (3, 4, (int) restored.getProperty ("multiMiddleC", 3));
+            const auto publish = [this] (MultisampleLoader::InstrumentPtr i) { publishMultisample (std::move (i)); };
+            multiLoader.clear (publish);
+            if (multiPath.isNotEmpty() && juce::File (multiPath).isDirectory())
+                multiLoader.load (juce::File (multiPath), multiMiddleC.load(), publish);
+
             const auto smpPath    = restored.getProperty ("samplerPath").toString();
             const auto smpMarkers = restored.getProperty ("samplerSliceMarkers").toString();
             const auto smpMeta    = restored.getProperty ("smpSliceMeta").toString();
@@ -1303,6 +1313,42 @@ void MiSinteProcessor::syncSamplerSlicesFromParam()
     }
     if (curCount != lastAutoSliceCount)
         rebuildSamplerSlices (curCount);
+}
+
+void MiSinteProcessor::publishMultisample (std::shared_ptr<const msampler::Instrument> instrument)
+{
+    std::shared_ptr<const msampler::Instrument> old; // se libera fuera del lock
+    {
+        const juce::ScopedLock sl (getCallbackLock());
+        old = std::move (multiInstrument);
+        multiInstrument = instrument;
+        for (int i = 0; i < synth.getNumVoices(); ++i)
+            if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
+                voice->setSamplerInstrument (instrument);
+    }
+}
+
+void MiSinteProcessor::loadMultisampleFolder (const juce::File& folder, bool enableUnit)
+{
+    multiPath = folder.getFullPathName();
+    multiLoader.load (folder, multiMiddleC.load(),
+                      [this] (MultisampleLoader::InstrumentPtr i) { publishMultisample (std::move (i)); });
+
+    if (enableUnit)
+        for (const auto* id : { "smp_on", "smp_multi" })
+            if (auto* p = apvts.getParameter (id))
+            {
+                p->beginChangeGesture();
+                p->setValueNotifyingHost (1.0f);
+                p->endChangeGesture();
+            }
+}
+
+void MiSinteProcessor::setMultisampleMiddleC (int octave)
+{
+    multiMiddleC = juce::jlimit (3, 4, octave);
+    if (multiPath.isNotEmpty() && juce::File (multiPath).isDirectory())
+        loadMultisampleFolder (juce::File (multiPath), false);
 }
 
 bool MiSinteProcessor::loadSamplerFile (const juce::File& file, bool enableUnit)

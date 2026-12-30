@@ -10,6 +10,7 @@
 #include "CreativeFilter.h"
 #include "FilterResponseDisplay.h"
 #include "signalsmith-stretch.h"
+#include "MultisampleCore.h"
 
 namespace ns_dsp
 {
@@ -1169,6 +1170,7 @@ private:
 struct SamplerParams
 {
     std::atomic<float>* on        = nullptr;
+    std::atomic<float>* multi     = nullptr;
     std::atomic<float>* vol       = nullptr;
     std::atomic<float>* pan       = nullptr;
     std::atomic<float>* oct       = nullptr;
@@ -1239,6 +1241,123 @@ public:
 
     void setData (std::shared_ptr<const SamplerData> newData) { data = std::move (newData); }
 
+    void setInstrument (std::shared_ptr<const msampler::Instrument> newInstrument)
+    {
+        if (multiActive)
+            reset();
+        multiReader.s = nullptr;
+        instrument = std::move (newInstrument);
+    }
+
+    void startMultiNote (int midiNote, float velocity, const SamplerParams& p) noexcept
+    {
+        const msampler::Zone* zone = instrument != nullptr
+                                         ? instrument->pick (midiNote, (int) std::lround (velocity * 127.0f))
+                                         : nullptr;
+        if (zone == nullptr)
+        {
+            reset();
+            return;
+        }
+
+        sliceModeActive = false;
+        sliceChoking = false;
+        slicerStretchActive = false;
+        repitchFadeSlot.active = false;
+        activeSliceIdx = -1;
+        myNoteSeq = 0u;
+
+        multiActive = true;
+        active = true;
+        baseNote = midiNote;
+        velGain = velocity * 0.45f;
+        multiRoot = zone->rootKey;
+        multiReader.s = &instrument->samples[(size_t) zone->sample];
+        const double start01 = (p.start != nullptr) ? static_cast<double> (p.start->load()) : 0.0;
+        multiReader.pos = std::clamp (start01, 0.0, 0.98) * (double) (multiReader.s->frames - 1);
+
+        filter.reset();
+        panSmooth = (p.pan != nullptr) ? p.pan->load (std::memory_order_relaxed) : 0.0f;
+        ns_dsp::computeStereoPanMatrix (panSmooth, panGLL, panGLR, panGRL, panGRR);
+        ampEnv.setParameters (p.attack->load(), p.decay->load(), p.sustain->load(), p.release->load());
+        filtEnv.setParameters (p.fattack->load(), p.fdecay->load(), p.fsustain->load(), p.frelease->load());
+        ampEnv.noteOn();
+        filtEnv.noteOn();
+    }
+
+    void renderMultiChunk (const SamplerParams& p, juce::AudioBuffer<float>& out,
+                           int startPos, int chunk, bool publishDisplays) noexcept
+    {
+        const bool isOn = p.on != nullptr && p.on->load (std::memory_order_relaxed) > 0.5f
+                          && p.multi != nullptr && p.multi->load (std::memory_order_relaxed) > 0.5f;
+        if (! isOn || multiReader.s == nullptr)
+        {
+            reset();
+            return;
+        }
+
+        ampEnv.setParameters (p.attack->load(), p.decay->load(), p.sustain->load(), p.release->load());
+        filtEnv.setParameters (p.fattack->load(), p.fdecay->load(), p.fsustain->load(), p.frelease->load());
+
+        const float vol      = p.vol->load (std::memory_order_relaxed);
+        const int ftype      = static_cast<int> (p.ftype->load());
+        const double cutBase = static_cast<double> (p.cutoff->load());
+        const double reso    = static_cast<double> (p.resonance->load());
+        const double envAmt  = static_cast<double> (p.envamt->load());
+        const double keyTrack = (p.keytrack != nullptr) ? static_cast<double> (p.keytrack->load()) : 0.0;
+        filter.setDrive ((p.drive != nullptr) ? static_cast<double> (p.drive->load()) : 0.0);
+
+        const float targetPan = (p.pan != nullptr) ? p.pan->load (std::memory_order_relaxed) : 0.0f;
+        panSmooth += (targetPan - panSmooth) * (1.0f - std::exp (-(float) chunk / (0.012f * (float) hostSr)));
+        float tGLL = 1.0f, tGLR = 0.0f, tGRL = 0.0f, tGRR = 1.0f;
+        ns_dsp::computeStereoPanMatrix (panSmooth, tGLL, tGLR, tGRL, tGRR);
+        const float inv = 1.0f / (float) std::max (1, chunk);
+        const float dGLL = (tGLL - panGLL) * inv, dGLR = (tGLR - panGLR) * inv;
+        const float dGRL = (tGRL - panGRL) * inv, dGRR = (tGRR - panGRR) * inv;
+
+        const double semis = std::clamp ((double) (baseNote - multiRoot)
+                                             + (double) p.oct->load() * 12.0 + (double) p.semi->load()
+                                             + (double) p.fine->load() / 100.0, -48.0, 48.0);
+        const double inc = std::exp2 (semis / 12.0) * (multiReader.s->sampleRate / hostSr);
+
+        msampler::LoopSettings loop;
+        loop.forceLoop = p.loopOn->load() > 0.5f;
+        loop.oneShot   = p.oneShot->load() > 0.5f;
+        loop.start01   = std::clamp (p.loopStart->load(), 0.0f, 0.98f);
+        loop.end01     = std::clamp (p.loopEnd->load(), 0.02f, 1.0f);
+
+        float* outL = out.getWritePointer (0);
+        float* outR = (out.getNumChannels() > 1) ? out.getWritePointer (1) : nullptr;
+
+        for (int i = 0; i < chunk; ++i)
+        {
+            const float env  = ampEnv.getNextSample();
+            const float fenv = filtEnv.getNextSample();
+            if (! ampEnv.isActive())
+            {
+                reset();
+                break;
+            }
+            if (i == 0)
+                updateFilterAndDisplay (p, ftype, cutBase, reso, envAmt, keyTrack, fenv, publishDisplays, p.dispFilter);
+
+            float sL = 0.0f, sR = 0.0f;
+            if (! multiReader.next (inc, loop, sL, sR))
+            {
+                reset();
+                break;
+            }
+            float fL = 0.0f, fR = 0.0f;
+            filter.processStereo (static_cast<double> (sL), static_cast<double> (sR), fL, fR);
+
+            panGLL += dGLL; panGLR += dGLR; panGRL += dGRL; panGRR += dGRR;
+            const float g = env * velGain * vol;
+            outL[startPos + i] += (panGLL * fL + panGLR * fR) * g;
+            if (outR != nullptr)
+                outR[startPos + i] += (panGRL * fL + panGRR * fR) * g;
+        }
+    }
+
     void startAuditionSlice (int sliceIdx, float velocity, const SamplerParams& p)
     {
         SamplerParams ap = p;
@@ -1254,6 +1373,13 @@ public:
 
     void startNote (int midiNote, float velocity, const SamplerParams& p)
     {
+        if (! p.isAudition && p.multi != nullptr && p.multi->load (std::memory_order_relaxed) > 0.5f)
+        {
+            startMultiNote (midiNote, velocity, p);
+            return;
+        }
+        multiActive = false;
+
         if (data == nullptr || data->numSamples < 8)
         {
             reset();
@@ -1517,6 +1643,7 @@ public:
     void reset()
     {
         active = false;
+        multiActive = false;
         sliceModeActive = false;
         sliceChoking = false;
         slicerStretchActive = false;
@@ -1546,6 +1673,12 @@ public:
     void renderChunk (const SamplerParams& p, juce::AudioBuffer<float>& out,
                       int startPos, int chunk, bool publishDisplays) noexcept
     {
+        if (multiActive)
+        {
+            renderMultiChunk (p, out, startPos, chunk, publishDisplays);
+            return;
+        }
+
         if (! isActive() || data == nullptr || data->numSamples < 8)
         {
             reset();
@@ -2676,6 +2809,10 @@ private:
     }
 
     std::shared_ptr<const SamplerData> data;
+    std::shared_ptr<const msampler::Instrument> instrument;
+    msampler::Reader multiReader;
+    bool multiActive = false;
+    int multiRoot = 60;
     double hostSr = 44100.0;
     double preparedSr = 0.0;
     double pos = 0.0;

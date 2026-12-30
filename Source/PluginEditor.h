@@ -22,6 +22,8 @@
 #include "KloudsDisplay.h"
 #include "KloudsBigView.h"
 #include "NoiseTypeButton.h"
+#include "MultisamplePanel.h"
+
 class MiSinteEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
@@ -216,6 +218,8 @@ private:
     // --- Controles de SAMPLER ---
     SamplerWaveDisplay samplerDisplay;
     SamplerBigView smpBig;
+    MultisamplePanel multiPanel;
+    juce::TextButton multiOpenBtn { "MULTI" };
     Knob smpStart, smpFormants;
     FlatPillButton smpWarpBtn    { "WARP",     juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
     FlatPillButton smpSyncBtn    { "BPM SYNC", juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };

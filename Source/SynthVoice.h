@@ -489,6 +489,11 @@ public:
         return units[(size_t) layer][(size_t) osc].activeInNote;
     }
 
+    void setSamplerInstrument (std::shared_ptr<const msampler::Instrument> instrument)
+    {
+        samplerEngine.setInstrument (std::move (instrument));
+    }
+
     bool isSamplerActiveForDisplay() const noexcept { return samplerEngine.isActive(); }
 
     void clearDisplayOwnership() noexcept

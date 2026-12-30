@@ -11,6 +11,7 @@
 #include "EffectChain.h"
 #include "FilterResponseDisplay.h"
 #include "NoiseSamplerEngine.h"
+#include "MultisampleLoader.h"
 #include "GranularParams.h"
 #include "SpectralCore.h"
 #include "SpectralEdit.h"
@@ -137,6 +138,17 @@ public:
         return samplerData;
     }
     bool loadSamplerFile (const juce::File& file, bool enableUnit = true);
+
+    // --- Multisample ---
+    void loadMultisampleFolder (const juce::File& folder, bool enableUnit = true);
+    void setMultisampleMiddleC (int octave);
+    int getMultisampleMiddleC() const noexcept { return multiMiddleC.load(); }
+    juce::String getMultisampleStatus() const { return multiLoader.getStatus(); }
+    std::shared_ptr<const msampler::Instrument> getMultisample() const
+    {
+        const juce::ScopedLock sl (getCallbackLock());
+        return multiInstrument;
+    }
     const std::atomic<float>* getSamplerPlayheadPtr() const { return &samplerPlayhead01; }
     const std::atomic<int>* getSamplerActiveSlicePtr() const { return &samplerActiveSlice; }
     const SliceSlot& getSamplerSliceSlot() const noexcept { return samplerSliceSlot; }
@@ -263,4 +275,11 @@ private:
     std::array<bool, kNumLfos> lfoWaveLoaded {};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MiSinteProcessor)
+
+    void publishMultisample (std::shared_ptr<const msampler::Instrument> instrument);
+    std::shared_ptr<const msampler::Instrument> multiInstrument;
+    juce::String multiPath;
+    std::atomic<int> multiMiddleC { 3 };
+    MultisampleLoader multiLoader; // ultimo miembro: se destruye primero y detiene la carga
+
 };

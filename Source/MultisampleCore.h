@@ -1,0 +1,365 @@
+#pragma once
+// Motor multisample (C++ puro, sin JUCE): zonas, automapeo por nombre y lectura de muestras.
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cctype>
+#include <cmath>
+#include <cstdint>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace msampler
+{
+    constexpr int kMipLevels = 3; // original + 2 octavas filtradas
+
+    struct Level { std::vector<float> l, r; };
+
+    struct Sample
+    {
+        std::array<Level, kMipLevels> mip;
+        int numLevels = 1;
+        int frames = 0;
+        double sampleRate = 44100.0;
+        int loopStart = -1, loopEnd = -1; // frames; loopEnd exclusivo; -1 = sin bucle
+    };
+
+    struct Zone
+    {
+        int sample = 0;
+        int rootKey = 60, loKey = 0, hiKey = 127;
+        int loVel = 1, hiVel = 127;
+        int rr = 0;
+    };
+
+    struct Instrument
+    {
+        std::vector<Sample> samples;
+        std::vector<Zone> zones;
+        std::string name;
+        mutable std::array<std::atomic<uint32_t>, 128> rrCounter {};
+
+        // Sin reservas de memoria: se llama desde el hilo de audio.
+        const Zone* pick (int note, int vel) const noexcept
+        {
+            note = std::clamp (note, 0, 127);
+            vel  = std::clamp (vel, 1, 127);
+            auto hit = [note, vel] (const Zone& z)
+            {
+                return note >= z.loKey && note <= z.hiKey && vel >= z.loVel && vel <= z.hiVel;
+            };
+            int count = 0;
+            for (const auto& z : zones)
+                if (hit (z)) ++count;
+            if (count == 0)
+                return nullptr;
+            int target = (int) (rrCounter[(size_t) note].fetch_add (1, std::memory_order_relaxed) % (uint32_t) count);
+            for (const auto& z : zones)
+                if (hit (z) && target-- == 0)
+                    return &z;
+            return nullptr;
+        }
+    };
+
+    // ---------------------------------------------------------------- Nombres
+    struct NameInfo { int note = -1; int vel = -1; int rr = -1; std::string base; };
+
+    inline bool allDigits (const std::string& s)
+    {
+        return ! s.empty() && s.size() <= 3
+               && std::all_of (s.begin(), s.end(), [] (unsigned char c) { return std::isdigit (c) != 0; });
+    }
+
+    // "C3", "F#2", "Bb1", "C-1". middleCOctave: octava que corresponde a la nota MIDI 60.
+    inline int parseNote (const std::string& t, int middleCOctave)
+    {
+        if (t.size() < 2) return -1;
+        static const int semis[7] = { 9, 11, 0, 2, 4, 5, 7 }; // a b c d e f g
+        const int letter = std::tolower ((unsigned char) t[0]) - 'a';
+        if (letter < 0 || letter > 6) return -1;
+        int n = semis[letter];
+        size_t i = 1;
+        if (t[i] == '#')                        { ++n; ++i; }
+        else if (t[i] == 'b' && t.size() > 2)   { --n; ++i; }
+        int sign = 1;
+        if (i < t.size() && t[i] == '-')        { sign = -1; ++i; }
+        const std::string oct = t.substr (i);
+        if (oct.size() != 1 || ! allDigits (oct)) return -1;
+        const int midi = 60 + (sign * (oct[0] - '0') - middleCOctave) * 12 + n;
+        return (midi >= 0 && midi <= 127) ? midi : -1;
+    }
+
+    inline std::vector<std::string> split (const std::string& s, const std::string& seps)
+    {
+        std::vector<std::string> out;
+        std::string cur;
+        for (char c : s)
+        {
+            if (seps.find (c) != std::string::npos) { if (! cur.empty()) out.push_back (cur); cur.clear(); }
+            else cur += c;
+        }
+        if (! cur.empty()) out.push_back (cur);
+        return out;
+    }
+
+    inline NameInfo parseName (const std::string& stem, int middleCOctave)
+    {
+        NameInfo info;
+        auto consume = [&] (const std::string& t) -> bool
+        {
+            std::string low = t;
+            for (auto& c : low) c = (char) std::tolower ((unsigned char) c);
+            if (low.rfind ("rr", 0) == 0 && allDigits (low.substr (2)))  { info.rr  = std::stoi (low.substr (2)); return true; }
+            if (low.rfind ("vel", 0) == 0 && allDigits (low.substr (3))) { info.vel = std::stoi (low.substr (3)); return true; }
+            if (low.rfind ("v", 0) == 0 && allDigits (low.substr (1)))   { info.vel = std::stoi (low.substr (1)); return true; }
+            const int n = parseNote (t, middleCOctave);
+            if (n >= 0) { info.note = n; return true; }
+            return false;
+        };
+
+        for (const auto& tok : split (stem, "_ .()[]"))
+        {
+            if (consume (tok)) continue;
+            // "Piano-C3": probar por guiones sin romper "C-1"
+            const auto parts = split (tok, "-");
+            for (size_t i = 0; i < parts.size(); ++i)
+            {
+                // "C" + "1" procede de "C-1" (octava negativa)
+                if (i + 1 < parts.size() && parts[i].size() <= 2 && parts[i + 1].size() == 1
+                    && parseNote (parts[i] + "-" + parts[i + 1], middleCOctave) >= 0)
+                {
+                    consume (parts[i] + "-" + parts[i + 1]);
+                    ++i;
+                }
+                else if (! consume (parts[i]))
+                    info.base += parts[i] + " ";
+            }
+        }
+        return info;
+    }
+
+    // ---------------------------------------------------------------- Automapeo
+    struct MapResult { std::vector<Zone> zones; int ignored = 0; bool drumMode = false; };
+
+    // stems[i] corresponde a samples[i]
+    inline MapResult autoMap (const std::vector<std::string>& stems, int middleCOctave)
+    {
+        MapResult res;
+        std::vector<NameInfo> infos;
+        for (const auto& s : stems)
+            infos.push_back (parseName (s, middleCOctave));
+
+        res.drumMode = std::none_of (infos.begin(), infos.end(), [] (const NameInfo& n) { return n.note >= 0; });
+
+        // root -> velocity -> (rr, sample)
+        std::map<int, std::map<int, std::vector<std::pair<int, int>>>> tree;
+
+        if (res.drumMode)
+        {
+            std::map<std::string, int> keys;
+            for (const auto& n : infos) keys.emplace (n.base, 0);
+            int k = 36;
+            for (auto& kv : keys) kv.second = k++;
+            for (size_t i = 0; i < infos.size(); ++i)
+            {
+                const int key = keys[infos[i].base];
+                if (key > 127) { ++res.ignored; continue; }
+                tree[key][infos[i].vel].push_back ({ infos[i].rr, (int) i });
+            }
+        }
+        else
+        {
+            for (size_t i = 0; i < infos.size(); ++i)
+            {
+                if (infos[i].note < 0) { ++res.ignored; continue; }
+                tree[infos[i].note][infos[i].vel].push_back ({ infos[i].rr, (int) i });
+            }
+        }
+
+        for (auto it = tree.begin(); it != tree.end(); ++it)
+        {
+            const int root = it->first;
+            int lo = root, hi = root;
+            if (! res.drumMode)
+            {
+                lo = (it == tree.begin()) ? 0 : (std::prev (it)->first + root) / 2 + 1;
+                const auto next = std::next (it);
+                hi = (next == tree.end()) ? 127 : (root + next->first) / 2;
+            }
+
+            const int layers = (int) it->second.size();
+            int layer = 0;
+            for (auto& [vel, list] : it->second)
+            {
+                (void) vel;
+                std::sort (list.begin(), list.end());
+                for (const auto& [rr, sample] : list)
+                {
+                    Zone z;
+                    z.sample = sample;
+                    z.rootKey = root; z.loKey = lo; z.hiKey = hi;
+                    z.loVel = 1 + (127 * layer) / layers;
+                    z.hiVel = (127 * (layer + 1)) / layers;
+                    z.rr = std::max (0, rr);
+                    res.zones.push_back (z);
+                }
+                ++layer;
+            }
+        }
+        return res;
+    }
+
+    // ---------------------------------------------------------------- Anti-aliasing
+    inline std::vector<float> decimateByTwo (const std::vector<float>& in)
+    {
+        constexpr int half = 31;
+        std::array<float, 2 * half + 1> h {};
+        double sum = 0.0;
+        const double pi = 3.14159265358979323846;
+        for (int k = -half; k <= half; ++k)
+        {
+            const double x = 2.0 * 0.23 * k;
+            const double sinc = (k == 0) ? 1.0 : std::sin (pi * x) / (pi * x);
+            const double w = 0.42 + 0.5 * std::cos (pi * k / (half + 1)) + 0.08 * std::cos (2.0 * pi * k / (half + 1));
+            h[(size_t) (k + half)] = (float) (sinc * w);
+            sum += sinc * w;
+        }
+        for (auto& c : h) c = (float) (c / sum);
+
+        const int n = (int) in.size();
+        std::vector<float> out ((size_t) ((n + 1) / 2), 0.0f);
+        for (int i = 0; i < (int) out.size(); ++i)
+        {
+            float acc = 0.0f;
+            for (int k = -half; k <= half; ++k)
+            {
+                const int j = 2 * i + k;
+                if (j >= 0 && j < n)
+                    acc += in[(size_t) j] * h[(size_t) (k + half)];
+            }
+            out[(size_t) i] = acc;
+        }
+        return out;
+    }
+
+    inline void buildMips (Sample& s)
+    {
+        s.numLevels = 1;
+        for (int i = 1; i < kMipLevels && s.mip[(size_t) i - 1].l.size() > 64; ++i)
+        {
+            const auto& prev = s.mip[(size_t) i - 1];
+            s.mip[(size_t) i].l = decimateByTwo (prev.l);
+            if (! prev.r.empty())
+                s.mip[(size_t) i].r = decimateByTwo (prev.r);
+            ++s.numLevels;
+        }
+    }
+
+    // ---------------------------------------------------------------- Reproduccion
+    struct LoopSettings
+    {
+        bool forceLoop = false;           // boton LOOP del sampler
+        float start01 = 0.0f, end01 = 1.0f;
+        bool oneShot = false;
+    };
+
+    struct Reader
+    {
+        const Sample* s = nullptr;
+        double pos = 0.0;                 // en frames del nivel original
+
+        static float hermite (const float* d, int n, double p) noexcept
+        {
+            const int i = (int) p;
+            const float t = (float) (p - i);
+            auto at = [d, n] (int k) { return d[k < 0 ? 0 : (k >= n ? n - 1 : k)]; };
+            const float xm1 = at (i - 1), x0 = at (i), x1 = at (i + 1), x2 = at (i + 2);
+            const float c1 = 0.5f * (x1 - xm1);
+            const float c2 = xm1 - 2.5f * x0 + 2.0f * x1 - 0.5f * x2;
+            const float c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
+            return ((c3 * t + c2) * t + c1) * t + x0;
+        }
+
+        void readAt (double p, int level, float& l, float& r) const noexcept
+        {
+            const auto& m = s->mip[(size_t) level];
+            const double q = p / (double) (1 << level);
+            const int n = (int) m.l.size();
+            l = hermite (m.l.data(), n, q);
+            r = m.r.empty() ? l : hermite (m.r.data(), n, q);
+        }
+
+        // Devuelve false cuando la muestra ha terminado. inc = frames originales por muestra de salida.
+        bool next (double inc, const LoopSettings& ls, float& outL, float& outR) noexcept
+        {
+            outL = outR = 0.0f;
+            if (s == nullptr || s->frames < 8)
+                return false;
+
+            int level = 0;
+            for (double v = inc; v > 1.5 && level < s->numLevels - 1; v *= 0.5)
+                ++level;
+
+            double a = 0.0, b = 0.0, fade = 0.0;
+            bool looping = false, equalPower = false;
+
+            if (! ls.oneShot)
+            {
+                if (ls.forceLoop && (ls.start01 > 0.0005f || ls.end01 < 0.9995f || s->loopEnd < 0))
+                {
+                    // Bucle definido con los knobs
+                    a = ls.start01 * (double) (s->frames - 1);
+                    b = std::max (a + 64.0, ls.end01 * (double) (s->frames - 1));
+                    b = std::min (b, (double) s->frames);
+                    // Con inicio en 0 se deja hueco para el material previo del crossfade
+                    a = std::max (a, std::min (0.25 * b, 0.25 * s->sampleRate));
+                    fade = std::min ({ 0.25 * s->sampleRate, 0.5 * (b - a), a });
+                    looping = b > a + 8.0;
+                    equalPower = true;
+                }
+                else if (s->loopEnd > s->loopStart && s->loopStart >= 0)
+                {
+                    a = s->loopStart;
+                    b = s->loopEnd;
+                    fade = std::min ({ 0.01 * s->sampleRate, 0.5 * (b - a), a });
+                    looping = true;
+                }
+            }
+
+            if (looping && pos >= b)
+                pos = a + std::fmod (pos - a, b - a);
+
+            if (! looping && pos >= (double) (s->frames - 1))
+                return false;
+
+            readAt (pos, level, outL, outR);
+
+            if (looping && fade >= 1.0 && pos > b - fade)
+            {
+                float l2 = 0.0f, r2 = 0.0f;
+                readAt (pos - (b - a), level, l2, r2);
+                const float t = (float) ((pos - (b - fade)) / fade);
+                const float g1 = equalPower ? std::cos (t * 1.5707963f) : 1.0f - t;
+                const float g2 = equalPower ? std::sin (t * 1.5707963f) : t;
+                outL = outL * g1 + l2 * g2;
+                outR = outR * g1 + r2 * g2;
+            }
+            else if (! looping)
+            {
+                const double remaining = (double) (s->frames - 1) - pos;
+                if (remaining < 64.0) // evita el clic al final
+                {
+                    const float g = (float) (remaining / 64.0);
+                    outL *= g;
+                    outR *= g;
+                }
+            }
+
+            pos += inc;
+            return true;
+        }
+    };
+}
