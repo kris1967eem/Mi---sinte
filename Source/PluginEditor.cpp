@@ -3054,17 +3054,22 @@ void MiSinteEditor::resized()
     nsSmpLedBtn.setBounds   (S (504), S (116), S (14), S (18));
     nsSmpBtn.setBounds      (S (520), S (115), S (130), S (20));
 
-    // Controles Noise en columna central
+  // Controles Noise en columna central
     for (int i = 0; i < 6; ++i)
     {
         const int col = i % 3;
         const int row = i / 3;
-        noiseTypeBtn[i].setBounds (S (306 + col * 132), S (144 + row * 24), S (124), S (20));
+        noiseTypeBtn[i].setBounds (S (306 + col 
+    * 132), S (140 + row * 48), S (124), S (45));
     }
-    placeKnob (noiseLp,    308, 240, 88, 86, s);
-    placeKnob (noiseHp,    406, 240, 88, 86, s);
-    placeKnob (noiseWidth, 504, 240, 88, 86, s);
-    placeKnob (noiseRate,  602, 240, 88, 86, s);
+     placeKnob (noiseLp,    308, 240, 88, 80, 
+ s);   
+     placeKnob (noiseHp,    406, 240, 88, 80,
+ s);
+     placeKnob (noiseWidth, 504, 240, 88, 80, 
+ s);
+     placeKnob (noiseRate,  602, 240, 88, 80, 
+ s);
 
     // Visor y controles Sampler en columna central
     samplerDisplay.setBounds (S (304), S (140), S (392), S (116));
