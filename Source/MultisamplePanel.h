@@ -12,40 +12,33 @@ public:
     explicit MultisamplePanel (MiSinteProcessor& p)
         : proc (p), loopAttach (p.apvts, "smp_loop", loopBtn)
     {
-        for (auto* b : std::initializer_list<juce::Button*> { &loopBtn, &loadBtn, &addBtn, &octBtn,
+        for (auto* b : std::initializer_list<juce::Button*> { &fileBtn, &loopBtn, &octBtn, &relBtn,
                                                               &stretchBtn, &deleteBtn, &undoBtn, &closeBtn })
             addAndMakeVisible (*b);
 
-        loadBtn.onClick = [this]
+        fileBtn.onClick = [this]
         {
-            chooser = std::make_unique<juce::FileChooser> ("Select a sample folder");
-            chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
-                                  [this] (const juce::FileChooser& fc)
-                                  {
-                                      const auto dir = fc.getResult();
-                                      if (dir.isDirectory())
-                                      {
-                                          selected = -1;
-                                          proc.loadMultisampleFolder (dir);
-                                      }
-                                  });
+            juce::PopupMenu menu;
+            menu.addItem (1, "Load folder...");
+            menu.addItem (2, "Add files...");
+            menu.addSeparator();
+            menu.addItem (3, "Open instrument...");
+            menu.addItem (4, "Save instrument...", proc.getMultisample() != nullptr);
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (fileBtn),
+                                [safe = juce::Component::SafePointer<MultisamplePanel> (this)] (int result)
+                                {
+                                    if (safe != nullptr && result > 0)
+                                        safe->chooseFile (result);
+                                });
         };
-        addBtn.onClick = [this]
+        relBtn.onClick = [this]
         {
-            chooser = std::make_unique<juce::FileChooser> ("Add samples", juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
-            chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
-                                      | juce::FileBrowserComponent::canSelectMultipleItems,
-                                  [this] (const juce::FileChooser& fc)
-                                  {
-                                      const auto files = fc.getResults();
-                                      if (files.isEmpty())
-                                          return;
-                                      int key = 60;
-                                      const auto inst = proc.getMultisample();
-                                      if (inst != nullptr && isValid (*inst, selected))
-                                          key = juce::jmin (127, inst->zones[(size_t) selected].hiKey + 1);
-                                      proc.addMultisampleFiles (files, key);
-                                  });
+            const auto inst = proc.getMultisample();
+            if (inst == nullptr || ! isValid (*inst, selected))
+                return;
+            auto z = inst->zones[(size_t) selected];
+            z.release = ! z.release;
+            commit (z, true);
         };
         octBtn.onClick = [this] { proc.setMultisampleMiddleC (proc.getMultisampleMiddleC() == 3 ? 4 : 3); };
         stretchBtn.onClick = [this]
@@ -56,15 +49,16 @@ public:
         undoBtn.onClick = [this] { proc.undoMultisample(); };
         closeBtn.onClick = [this] { setVisible (false); };
 
-        static const char* names[kFields] = { "ROOT", "KEY LO", "KEY HI", "VEL LO", "VEL HI", "GAIN dB", "TUNE ct" };
-        static const double lo[kFields] = { 0, 0, 0, 1, 1, -48, -100 };
-        static const double hi[kFields] = { 127, 127, 127, 127, 127, 12, 100 };
+        static const char* names[kFields] = { "ROOT", "KEY LO", "KEY HI", "VEL LO", "VEL HI", "GAIN dB", "TUNE ct",
+                                              "LOOP A %", "LOOP B %", "VEL XFADE" };
+        static const double lo[kFields] = { 0, 0, 0, 1, 1, -48, -100, 0, 0, 0 };
+        static const double hi[kFields] = { 127, 127, 127, 127, 127, 12, 100, 100, 100, 48 };
         for (int f = 0; f < kFields; ++f)
         {
             auto& s = sliders[(size_t) f];
             auto& l = labels[(size_t) f];
             s.setSliderStyle (juce::Slider::LinearBar);
-            s.setRange (lo[f], hi[f], f == 5 ? 0.1 : 1.0);
+            s.setRange (lo[f], hi[f], (f == 5 || f == 7 || f == 8) ? 0.1 : 1.0);
             s.onDragStart = [this] { dragPushed = false; sliderDragging = true; };
             s.onDragEnd = [this] { sliderDragging = false; };
             s.onValueChange = [this, f] { sliderChanged (f); };
@@ -179,7 +173,7 @@ public:
         auto top = area.removeFromTop (28);
         closeBtn.setBounds (top.removeFromRight (70));
         loopBtn.setBounds (top.removeFromLeft (70));
-        for (auto* b : std::initializer_list<juce::Button*> { &loadBtn, &addBtn, &octBtn, &stretchBtn, &deleteBtn, &undoBtn })
+        for (auto* b : std::initializer_list<juce::Button*> { &fileBtn, &octBtn, &relBtn, &stretchBtn, &deleteBtn, &undoBtn })
             b->setBounds (top.removeFromLeft (112).reduced (3, 0));
 
         auto bottom = area.removeFromBottom (48);
@@ -233,13 +227,13 @@ public:
 
         for (int i = 0; i < (int) inst->zones.size(); ++i)
             if (i != selected)
-                drawZone (g, inst->zones[(size_t) i], juce::Colour (0xfff2ba49));
+                drawZone (g, inst->zones[(size_t) i], juce::Colour (inst->zones[(size_t) i].release ? 0xffc48bff : 0xfff2ba49));
         if (isValid (*inst, selected))
             drawZone (g, mode != Drag::none ? draft : inst->zones[(size_t) selected], juce::Colour (0xff36d8e6));
     }
 
 private:
-    static constexpr int kFields = 7;
+    static constexpr int kFields = 10;
     enum class Drag { none, move, left, right, top, bottom };
 
     static bool isValid (const msampler::Instrument& i, int index)
@@ -304,10 +298,63 @@ private:
         }, true);
     }
 
+    void chooseFile (int action)
+    {
+        using Flags = juce::FileBrowserComponent;
+        const char* audio = "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3";
+        chooser = std::make_unique<juce::FileChooser> (
+            action == 1 ? "Select a sample folder" : action == 2 ? "Add samples"
+                        : action == 3 ? "Open instrument" : "Save instrument",
+            juce::File(), action == 2 ? audio : action >= 3 ? "*.diffmulti" : "*");
+
+        int flags = Flags::openMode | Flags::canSelectFiles;
+        if (action == 1) flags = Flags::openMode | Flags::canSelectDirectories;
+        if (action == 2) flags |= Flags::canSelectMultipleItems;
+        if (action == 4) flags = Flags::saveMode | Flags::canSelectFiles | Flags::warnAboutOverwriting;
+
+        chooser->launchAsync (flags, [this, action] (const juce::FileChooser& fc)
+        {
+            const auto files = fc.getResults();
+            if (files.isEmpty())
+                return;
+            const auto file = files[0];
+            if (action == 1 && file.isDirectory())
+            {
+                selected = -1;
+                proc.loadMultisampleFolder (file);
+            }
+            if (action == 2)
+            {
+                int key = 60;
+                const auto inst = proc.getMultisample();
+                if (inst != nullptr && isValid (*inst, selected))
+                    key = juce::jmin (127, inst->zones[(size_t) selected].hiKey + 1);
+                proc.addMultisampleFiles (files, key);
+            }
+            if (action == 3)
+            {
+                selected = -1;
+                proc.openMultisampleFile (file);
+            }
+            if (action == 4)
+                proc.saveMultisampleFile (file.withFileExtension ("diffmulti"));
+        });
+    }
+
     void sliderChanged (int field)
     {
         const auto inst = proc.getMultisample();
-        if (inst == nullptr || ! isValid (*inst, selected))
+        if (inst == nullptr)
+            return;
+        if (field == 9) // ajuste de todo el instrumento
+        {
+            const int width = juce::roundToInt (sliders[9].getValue());
+            proc.editMultisample ([width] (msampler::Instrument& i) { i.velFade = width; },
+                                  ! sliderDragging || ! dragPushed);
+            dragPushed = true;
+            return;
+        }
+        if (! isValid (*inst, selected))
             return;
         auto z = inst->zones[(size_t) selected];
         const double v = sliders[(size_t) field].getValue();
@@ -319,6 +366,8 @@ private:
         if (field == 4) { z.hiVel = n; z.loVel = juce::jmin (z.loVel, n); }
         if (field == 5) z.gainDb = (float) v;
         if (field == 6) z.tuneCents = (float) v;
+        if (field == 7) z.loopA = (float) v / 100.0f;
+        if (field == 8) z.loopB = (float) v / 100.0f;
         commit (z, ! sliderDragging || ! dragPushed);
         dragPushed = true;
         repaint();
@@ -331,13 +380,19 @@ private:
         for (auto& s : sliders)
             s.setEnabled (ok);
         deleteBtn.setEnabled (ok);
+        relBtn.setEnabled (ok);
+        relBtn.setToggleState (ok && inst->zones[(size_t) selected].release, juce::dontSendNotification);
+        sliders[9].setEnabled (inst != nullptr);
+        if (inst != nullptr)
+            sliders[9].setValue (inst->velFade, juce::dontSendNotification);
         if (! ok)
             return;
         const auto& z = inst->zones[(size_t) selected];
-        const double values[kFields] = { (double) z.rootKey, (double) z.loKey, (double) z.hiKey,
+        const double values[9] = { (double) z.rootKey, (double) z.loKey, (double) z.hiKey,
                                          (double) z.loVel, (double) z.hiVel,
-                                         (double) z.gainDb, (double) z.tuneCents };
-        for (int f = 0; f < kFields; ++f)
+                                         (double) z.gainDb, (double) z.tuneCents,
+                                   z.loopA * 100.0, z.loopB * 100.0 };
+        for (int f = 0; f < 9; ++f)
             sliders[(size_t) f].setValue (values[f], juce::dontSendNotification);
     }
 
@@ -353,7 +408,7 @@ private:
 
     MiSinteProcessor& proc;
     juce::ToggleButton loopBtn { "LOOP" };
-    juce::TextButton loadBtn { "LOAD FOLDER" }, addBtn { "ADD FILES" }, octBtn { "Middle C = C3" },
+    juce::TextButton fileBtn { "FILE" }, relBtn { "RELEASE ZONE" }, octBtn { "Middle C = C3" },
                      stretchBtn { "STRETCH KEYS" }, deleteBtn { "DELETE ZONE" }, undoBtn { "UNDO" },
                      closeBtn { "CLOSE" };
     juce::AudioProcessorValueTreeState::ButtonAttachment loopAttach;

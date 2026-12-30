@@ -31,13 +31,13 @@ public:
         });
     }
 
-    void restore (const juce::String& xml, std::function<void (InstrumentPtr)> onDone)
+    void restore (const juce::String& xml, std::function<void (InstrumentPtr)> onDone, const juce::File& baseDir = {})
     {
         const int id = ++generation;
         setStatus ("Loading...");
-        pool.addJob ([this, xml, onDone, id]
+        pool.addJob ([this, xml, onDone, id, baseDir]
         {
-            auto inst = buildFromXml (xml, id);
+            auto inst = buildFromXml (xml, id, baseDir);
             if (inst != nullptr && ! cancelled (id))
                 onDone (inst);
         });
@@ -92,6 +92,7 @@ public:
             z.sample = (int) inst.samples.size();
             z.rootKey = info.note >= 0 ? info.note : k;
             z.loKey = z.hiKey = k;
+            z.release = info.release;
             inst.samples.push_back (s);
             inst.zones.push_back (z);
             ++placed;
@@ -102,15 +103,21 @@ public:
                    + (placed < (int) added.size() ? " | some files did not fit" : ""));
     }
 
-    static juce::String toXml (const msampler::Instrument& inst)
+    // Con baseDir las rutas se guardan relativas al archivo del instrumento
+    static juce::String toXml (const msampler::Instrument& inst, const juce::File& baseDir = {})
     {
         juce::XmlElement root ("MULTI");
         root.setAttribute ("name", juce::String::fromUTF8 (inst.name.c_str()));
         root.setAttribute ("edited", inst.edited ? 1 : 0);
+        root.setAttribute ("velFade", inst.velFade);
         for (const auto& z : inst.zones)
         {
             auto* e = root.createNewChildElement ("Z");
-            e->setAttribute ("file", juce::String::fromUTF8 (inst.samples[(size_t) z.sample]->path.c_str()));
+            const auto path = juce::String::fromUTF8 (inst.samples[(size_t) z.sample]->path.c_str());
+            e->setAttribute ("file", baseDir == juce::File() ? path : juce::File (path).getRelativePathFrom (baseDir));
+            e->setAttribute ("rel", z.release ? 1 : 0);
+            e->setAttribute ("la", (double) z.loopA);
+            e->setAttribute ("lb", (double) z.loopB);
             e->setAttribute ("root", z.rootKey);
             e->setAttribute ("lo", z.loKey);
             e->setAttribute ("hi", z.hiKey);
@@ -246,7 +253,7 @@ private:
         return inst;
     }
 
-    InstrumentPtr buildFromXml (const juce::String& xml, int id)
+    InstrumentPtr buildFromXml (const juce::String& xml, int id, const juce::File& baseDir)
     {
         const auto root = juce::parseXML (xml);
         if (root == nullptr || ! root->hasTagName ("MULTI"))
@@ -255,6 +262,8 @@ private:
         auto inst = std::make_shared<msampler::Instrument>();
         inst->name = root->getStringAttribute ("name").toStdString();
         inst->edited = root->getIntAttribute ("edited") != 0;
+        inst->velFade = juce::jlimit (0, 48, root->getIntAttribute ("velFade"));
+        juce::int64 bytes = 0;
         std::map<juce::String, int> loaded;
         int missing = 0;
 
@@ -266,9 +275,21 @@ private:
             auto it = loaded.find (path);
             if (it == loaded.end())
             {
-                auto s = juce::File::isAbsolutePath (path) ? decode (juce::File (path)) : nullptr;
+                SamplePtr s;
+                if (juce::File::isAbsolutePath (path))
+                    s = decode (juce::File (path));
+                else if (baseDir != juce::File())
+                    s = decode (baseDir.getChildFile (path));
                 if (s != nullptr)
+                {
+                    bytes += sizeOf (*s);
+                    if (bytes > kMaxBytes)
+                    {
+                        setStatus ("Error: instrument needs more than 1 GB of RAM");
+                        return nullptr;
+                    }
                     inst->samples.push_back (s);
+                }
                 it = loaded.emplace (path, s != nullptr ? (int) inst->samples.size() - 1 : -1).first;
             }
             if (it->second < 0)
@@ -286,6 +307,9 @@ private:
             z.rr = e->getIntAttribute ("rr", 0);
             z.gainDb = (float) e->getDoubleAttribute ("gain", 0.0);
             z.tuneCents = (float) e->getDoubleAttribute ("tune", 0.0);
+            z.release = e->getIntAttribute ("rel") != 0;
+            z.loopA = (float) e->getDoubleAttribute ("la", 0.0);
+            z.loopB = (float) e->getDoubleAttribute ("lb", 0.0);
             inst->zones.push_back (msampler::clampZone (z));
         }
 

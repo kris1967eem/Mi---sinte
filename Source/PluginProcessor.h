@@ -144,6 +144,8 @@ public:
     void addMultisampleFiles (const juce::Array<juce::File>& files, int key);
     void editMultisample (const std::function<void (msampler::Instrument&)>& change, bool pushHistory);
     void undoMultisample();
+    void saveMultisampleFile (const juce::File& file);
+    void openMultisampleFile (const juce::File& file);
     void setMultisampleMiddleC (int octave);
     int getMultisampleMiddleC() const noexcept { return multiMiddleC.load(); }
     juce::String getMultisampleStatus() const { return multiLoader.getStatus(); }

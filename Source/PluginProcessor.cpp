@@ -1378,6 +1378,27 @@ void MiSinteProcessor::undoMultisample()
     publishMultisample (std::move (previous));
 }
 
+void MiSinteProcessor::saveMultisampleFile (const juce::File& file)
+{
+    if (const auto inst = getMultisample())
+        file.replaceWithText (MultisampleLoader::toXml (*inst, file.getParentDirectory()));
+}
+
+void MiSinteProcessor::openMultisampleFile (const juce::File& file)
+{
+    const auto xml = file.loadFileAsString();
+    if (xml.isEmpty())
+        return;
+    {
+        const juce::ScopedLock sl (multiEditLock);
+        multiPath.clear();
+        multiStateXml.clear();
+    }
+    const auto dir = file.getParentDirectory();
+    multiLoader.restore (xml, [this] (MultisampleLoader::InstrumentPtr i) { loadedMultisample (std::move (i)); }, dir);
+    enableMultisample();
+}
+
 void MiSinteProcessor::enableMultisample()
 {
     for (const auto* id : { "smp_on", "smp_multi" })

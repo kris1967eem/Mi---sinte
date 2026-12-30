@@ -1243,20 +1243,44 @@ public:
 
     void setInstrument (std::shared_ptr<const msampler::Instrument> newInstrument)
     {
-        // Las notas en curso siguen sonando si su muestra continua en el instrumento
-        if (multiActive && (newInstrument == nullptr || ! newInstrument->contains (multiReader.s)))
+        // Las notas en curso siguen sonando si sus muestras continuan en el instrumento
+        auto missing = [&newInstrument] (const MultiLayer& l)
+        {
+            return l.reader.s != nullptr && (newInstrument == nullptr || ! newInstrument->contains (l.reader.s));
+        };
+        if (multiActive && (missing (multiLayers[0]) || missing (multiLayers[1]) || missing (releaseLayer)))
             reset();
         if (! multiActive)
-            multiReader.s = nullptr;
+        {
+            multiLayers[0].reader.s = multiLayers[1].reader.s = releaseLayer.reader.s = nullptr;
+        }
         instrument = std::move (newInstrument);
+    }
+
+    struct MultiLayer
+    {
+        msampler::Reader reader;
+        double rootPitch = 60.0;
+        float gain = 1.0f, loopA = 0.0f, loopB = 0.0f;
+        bool playing = false;
+    };
+
+    void setMultiLayer (MultiLayer& layer, const msampler::Zone& zone, float gain) noexcept
+    {
+        layer.reader.s = instrument->samples[(size_t) zone.sample].get();
+        layer.reader.pos = 0.0;
+        layer.rootPitch = (double) zone.rootKey - (double) zone.tuneCents / 100.0;
+        layer.gain = gain * std::pow (10.0f, zone.gainDb / 20.0f);
+        layer.loopA = zone.loopA;
+        layer.loopB = zone.loopB;
+        layer.playing = true;
     }
 
     void startMultiNote (int midiNote, float velocity, const SamplerParams& p) noexcept
     {
-        const msampler::Zone* zone = instrument != nullptr
-                                         ? instrument->pick (midiNote, (int) std::lround (velocity * 127.0f))
-                                         : nullptr;
-        if (zone == nullptr)
+        const int vel = (int) std::lround (velocity * 127.0f);
+        const auto pick = instrument != nullptr ? instrument->pick (midiNote, vel) : msampler::Pick {};
+        if (pick.count == 0)
         {
             reset();
             return;
@@ -1272,11 +1296,31 @@ public:
         multiActive = true;
         active = true;
         baseNote = midiNote;
-        velGain = velocity * 0.45f * std::pow (10.0f, zone->gainDb / 20.0f);
-        multiRoot = (double) zone->rootKey - (double) zone->tuneCents / 100.0;
-        multiReader.s = instrument->samples[(size_t) zone->sample].get();
+        velGain = velocity * 0.45f;
+
         const double start01 = (p.start != nullptr) ? static_cast<double> (p.start->load()) : 0.0;
-        multiReader.pos = std::clamp (start01, 0.0, 0.98) * (double) (multiReader.s->frames - 1);
+        for (size_t i = 0; i < multiLayers.size(); ++i)
+        {
+            auto& layer = multiLayers[i];
+            layer.playing = false;
+            layer.reader.s = nullptr;
+            if ((int) i < pick.count)
+            {
+                setMultiLayer (layer, *pick.zone[i], pick.gain[i]);
+                layer.reader.pos = std::clamp (start01, 0.0, 0.98) * (double) (layer.reader.s->frames - 1);
+            }
+        }
+
+        releaseLayer.playing = false;
+        releaseLayer.reader.s = nullptr;
+        releaseArmed = false;
+        const auto rel = instrument->pick (midiNote, vel, true);
+        if (rel.count > 0)
+        {
+            setMultiLayer (releaseLayer, *rel.zone[0], rel.gain[0]);
+            releaseLayer.playing = false; // espera al note-off
+            releaseArmed = true;
+        }
 
         filter.reset();
         panSmooth = (p.pan != nullptr) ? p.pan->load (std::memory_order_relaxed) : 0.0f;
@@ -1292,7 +1336,7 @@ public:
     {
         const bool isOn = p.on != nullptr && p.on->load (std::memory_order_relaxed) > 0.5f
                           && p.multi != nullptr && p.multi->load (std::memory_order_relaxed) > 0.5f;
-        if (! isOn || multiReader.s == nullptr)
+        if (! isOn)
         {
             reset();
             return;
@@ -1317,16 +1361,37 @@ public:
         const float dGLL = (tGLL - panGLL) * inv, dGLR = (tGLR - panGLR) * inv;
         const float dGRL = (tGRL - panGRL) * inv, dGRR = (tGRR - panGRR) * inv;
 
-        const double semis = std::clamp (((double) baseNote - multiRoot)
-                                             + (double) p.oct->load() * 12.0 + (double) p.semi->load()
-                                             + (double) p.fine->load() / 100.0, -48.0, 48.0);
-        const double inc = std::exp2 (semis / 12.0) * (multiReader.s->sampleRate / hostSr);
+        const double offset = (double) p.oct->load() * 12.0 + (double) p.semi->load()
+                              + (double) p.fine->load() / 100.0;
+        auto increment = [this, offset] (const MultiLayer& l)
+        {
+            if (l.reader.s == nullptr) return 0.0;
+            const double semis = std::clamp ((double) baseNote - l.rootPitch + offset, -48.0, 48.0);
+            return std::exp2 (semis / 12.0) * (l.reader.s->sampleRate / hostSr);
+        };
 
-        msampler::LoopSettings loop;
-        loop.forceLoop = p.loopOn->load() > 0.5f;
-        loop.oneShot   = p.oneShot->load() > 0.5f;
-        loop.start01   = std::clamp (p.loopStart->load(), 0.0f, 0.98f);
-        loop.end01     = std::clamp (p.loopEnd->load(), 0.02f, 1.0f);
+        msampler::LoopSettings global;
+        global.forceLoop = p.loopOn->load() > 0.5f;
+        global.oneShot   = p.oneShot->load() > 0.5f;
+        global.start01   = std::clamp (p.loopStart->load(), 0.0f, 0.98f);
+        global.end01     = std::clamp (p.loopEnd->load(), 0.02f, 1.0f);
+
+        std::array<double, 2> incs {};
+        std::array<msampler::LoopSettings, 2> loops { global, global };
+        for (size_t k = 0; k < multiLayers.size(); ++k)
+        {
+            const auto& l = multiLayers[k];
+            incs[k] = increment (l);
+            if (l.loopB > l.loopA) // el bucle de la zona tiene prioridad
+            {
+                loops[k].forceLoop = true;
+                loops[k].start01 = l.loopA;
+                loops[k].end01 = l.loopB;
+            }
+        }
+        const double relInc = increment (releaseLayer);
+        msampler::LoopSettings noLoop;
+        noLoop.oneShot = true;
 
         float* outL = out.getWritePointer (0);
         float* outR = (out.getNumChannels() > 1) ? out.getWritePointer (1) : nullptr;
@@ -1335,7 +1400,35 @@ public:
         {
             const float env  = ampEnv.getNextSample();
             const float fenv = filtEnv.getNextSample();
-            if (! ampEnv.isActive())
+            const bool envActive = ampEnv.isActive();
+            float sL = 0.0f, sR = 0.0f;
+            bool sustaining = false;
+
+            if (envActive)
+                for (size_t k = 0; k < multiLayers.size(); ++k)
+                {
+                    auto& l = multiLayers[k];
+                    float a = 0.0f, b = 0.0f;
+                    if (l.playing)
+                        l.playing = l.reader.next (incs[k], loops[k], a, b);
+                    if (l.playing)
+                    {
+                        sustaining = true;
+                        sL += a * l.gain * env;
+                        sR += b * l.gain * env;
+                    }
+                }
+
+            if (releaseLayer.playing)
+            {
+                float a = 0.0f, b = 0.0f;
+                releaseLayer.playing = releaseLayer.reader.next (relInc, noLoop, a, b);
+                sL += a * releaseLayer.gain;
+                sR += b * releaseLayer.gain;
+            }
+
+            // La voz sigue viva si algo suena o si espera su muestra de release
+            if (! releaseLayer.playing && (! envActive || (! sustaining && ! releaseArmed)))
             {
                 reset();
                 break;
@@ -1343,17 +1436,11 @@ public:
             if (i == 0)
                 updateFilterAndDisplay (p, ftype, cutBase, reso, envAmt, keyTrack, fenv, publishDisplays, p.dispFilter);
 
-            float sL = 0.0f, sR = 0.0f;
-            if (! multiReader.next (inc, loop, sL, sR))
-            {
-                reset();
-                break;
-            }
             float fL = 0.0f, fR = 0.0f;
             filter.processStereo (static_cast<double> (sL), static_cast<double> (sR), fL, fR);
 
             panGLL += dGLL; panGLR += dGLR; panGRL += dGRL; panGRR += dGRR;
-            const float g = env * velGain * vol;
+            const float g = velGain * vol;
             outL[startPos + i] += (panGLL * fL + panGLR * fR) * g;
             if (outR != nullptr)
                 outR[startPos + i] += (panGRL * fL + panGRR * fR) * g;
@@ -1633,6 +1720,11 @@ public:
 
         if (allowTailOff)
         {
+            if (multiActive && releaseArmed)
+            {
+                releaseArmed = false; // noteOff puede llegar varias veces
+                releaseLayer.playing = true;
+            }
             ampEnv.noteOff();
             filtEnv.noteOff();
         }
@@ -1670,7 +1762,7 @@ public:
         panGLL = 1.0f; panGLR = 0.0f; panGRL = 0.0f; panGRR = 1.0f;
     }
 
-    bool isActive() const noexcept { return active && ampEnv.isActive(); }
+    bool isActive() const noexcept { return active && (ampEnv.isActive() || (multiActive && releaseLayer.playing)); }
 
     void renderChunk (const SamplerParams& p, juce::AudioBuffer<float>& out,
                       int startPos, int chunk, bool publishDisplays) noexcept
@@ -2812,9 +2904,10 @@ private:
 
     std::shared_ptr<const SamplerData> data;
     std::shared_ptr<const msampler::Instrument> instrument;
-    msampler::Reader multiReader;
+    std::array<MultiLayer, 2> multiLayers;
+    MultiLayer releaseLayer;
+    bool releaseArmed = false;
     bool multiActive = false;
-    double multiRoot = 60.0;
     double hostSr = 44100.0;
     double preparedSr = 0.0;
     double pos = 0.0;

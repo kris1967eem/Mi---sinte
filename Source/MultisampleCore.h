@@ -36,6 +36,15 @@ namespace msampler
         int rr = 0;
         float gainDb = 0.0f;
         float tuneCents = 0.0f;
+        bool release = false;              // suena al soltar la tecla
+        float loopA = 0.0f, loopB = 0.0f;  // bucle propio (0..1); B <= A = sin bucle propio
+    };
+
+    struct Pick
+    {
+        std::array<const Zone*, 2> zone {};
+        std::array<float, 2> gain {};
+        int count = 0;
     };
 
     struct Instrument
@@ -44,6 +53,8 @@ namespace msampler
         std::vector<Zone> zones;
         std::string name;
         bool edited = false;
+        int velFade = 0; // ancho del crossfade entre capas de velocity
+        mutable std::array<std::atomic<uint32_t>, 128> releaseCounter {};
         mutable std::array<std::atomic<uint32_t>, 128> rrCounter {};
 
         bool contains (const Sample* s) const noexcept
@@ -61,33 +72,79 @@ namespace msampler
             c->zones = zones;
             c->name = name;
             c->edited = edited;
+            c->velFade = velFade;
             return c;
         }
 
-        // Sin reservas de memoria: se llama desde el hilo de audio.
-        const Zone* pick (int note, int vel) const noexcept
+        // Peso de una zona para nota y velocity (crossfade de potencia constante)
+        float weight (const Zone& z, int note, int vel, bool release) const noexcept
         {
+            if (z.release != release || note < z.loKey || note > z.hiKey)
+                return 0.0f;
+            const float x = (float) velFade, v = (float) vel;
+            if (x <= 0.0f)
+                return (vel >= z.loVel && vel <= z.hiVel) ? 1.0f : 0.0f;
+
+            float g = 1.0f;
+            if (z.loVel > 1)
+            {
+                const float t = (v - ((float) z.loVel - 0.5f - x)) / (2.0f * x);
+                if (t <= 0.0f) return 0.0f;
+                if (t < 1.0f) g *= std::sin (t * 1.5707963f);
+            }
+            if (z.hiVel < 127)
+            {
+                const float t = (v - ((float) z.hiVel + 0.5f - x)) / (2.0f * x);
+                if (t >= 1.0f) return 0.0f;
+                if (t > 0.0f) g *= std::cos (t * 1.5707963f);
+            }
+            return g;
+        }
+
+        // Hasta dos capas (rangos de velocity distintos); round robin dentro de cada una.
+        // Sin reservas de memoria: se llama desde el hilo de audio.
+        Pick pick (int note, int vel, bool release = false) const noexcept
+        {
+            Pick result;
             note = std::clamp (note, 0, 127);
             vel  = std::clamp (vel, 1, 127);
-            auto hit = [note, vel] (const Zone& z)
+            auto sameRange = [] (const Zone& a, const Zone& b) { return a.loVel == b.loVel && a.hiVel == b.hiVel; };
+            const Zone* first = nullptr;
+            const Zone* second = nullptr;
+            for (const auto& z : zones)
             {
-                return note >= z.loKey && note <= z.hiKey && vel >= z.loVel && vel <= z.hiVel;
-            };
-            int count = 0;
-            for (const auto& z : zones)
-                if (hit (z)) ++count;
-            if (count == 0)
-                return nullptr;
-            int target = (int) (rrCounter[(size_t) note].fetch_add (1, std::memory_order_relaxed) % (uint32_t) count);
-            for (const auto& z : zones)
-                if (hit (z) && target-- == 0)
-                    return &z;
-            return nullptr;
+                if (weight (z, note, vel, release) <= 0.0f) continue;
+                if (first == nullptr) first = &z;
+                else if (second == nullptr && ! sameRange (z, *first)) second = &z;
+            }
+            if (first == nullptr)
+                return result;
+
+            auto& counter = release ? releaseCounter : rrCounter;
+            const uint32_t n = counter[(size_t) note].fetch_add (1, std::memory_order_relaxed);
+
+            for (const Zone* layer : { first, second })
+            {
+                if (layer == nullptr) continue;
+                int count = 0;
+                for (const auto& z : zones)
+                    if (sameRange (z, *layer) && weight (z, note, vel, release) > 0.0f) ++count;
+                int target = (int) (n % (uint32_t) count);
+                for (const auto& z : zones)
+                    if (sameRange (z, *layer) && weight (z, note, vel, release) > 0.0f && target-- == 0)
+                    {
+                        result.zone[(size_t) result.count] = &z;
+                        result.gain[(size_t) result.count] = weight (z, note, vel, release);
+                        ++result.count;
+                        break;
+                    }
+            }
+            return result;
         }
     };
 
     // ---------------------------------------------------------------- Nombres
-    struct NameInfo { int note = -1; int vel = -1; int rr = -1; std::string base; };
+    struct NameInfo { int note = -1; int vel = -1; int rr = -1; bool release = false; std::string base; };
 
     inline bool allDigits (const std::string& s)
     {
@@ -134,6 +191,7 @@ namespace msampler
         {
             std::string low = t;
             for (auto& c : low) c = (char) std::tolower ((unsigned char) c);
+            if (low == "rel" || low == "release") { info.release = true; return true; }
             if (low.rfind ("rr", 0) == 0 && allDigits (low.substr (2)))  { info.rr  = std::stoi (low.substr (2)); return true; }
             if (low.rfind ("vel", 0) == 0 && allDigits (low.substr (3))) { info.vel = std::stoi (low.substr (3)); return true; }
             if (low.rfind ("v", 0) == 0 && allDigits (low.substr (1)))   { info.vel = std::stoi (low.substr (1)); return true; }
@@ -167,12 +225,9 @@ namespace msampler
     struct MapResult { std::vector<Zone> zones; int ignored = 0; bool drumMode = false; };
 
     // stems[i] corresponde a samples[i]
-    inline MapResult autoMap (const std::vector<std::string>& stems, int middleCOctave)
+    inline MapResult mapInfos (const std::vector<NameInfo>& infos, const std::vector<int>& indices)
     {
         MapResult res;
-        std::vector<NameInfo> infos;
-        for (const auto& s : stems)
-            infos.push_back (parseName (s, middleCOctave));
 
         res.drumMode = std::none_of (infos.begin(), infos.end(), [] (const NameInfo& n) { return n.note >= 0; });
 
@@ -189,7 +244,7 @@ namespace msampler
             {
                 const int key = keys[infos[i].base];
                 if (key > 127) { ++res.ignored; continue; }
-                tree[key][infos[i].vel].push_back ({ infos[i].rr, (int) i });
+                tree[key][infos[i].vel].push_back ({ infos[i].rr, indices[i] });
             }
         }
         else
@@ -197,7 +252,7 @@ namespace msampler
             for (size_t i = 0; i < infos.size(); ++i)
             {
                 if (infos[i].note < 0) { ++res.ignored; continue; }
-                tree[infos[i].note][infos[i].vel].push_back ({ infos[i].rr, (int) i });
+                tree[infos[i].note][infos[i].vel].push_back ({ infos[i].rr, indices[i] });
             }
         }
 
@@ -234,6 +289,23 @@ namespace msampler
         return res;
     }
 
+    inline MapResult autoMap (const std::vector<std::string>& stems, int middleCOctave)
+    {
+        std::vector<NameInfo> main, rel;
+        std::vector<int> mainIdx, relIdx;
+        for (size_t i = 0; i < stems.size(); ++i)
+        {
+            auto info = parseName (stems[i], middleCOctave);
+            (info.release ? rel : main).push_back (info);
+            (info.release ? relIdx : mainIdx).push_back ((int) i);
+        }
+        auto res = mapInfos (main, mainIdx);
+        auto r = mapInfos (rel, relIdx);
+        for (auto& z : r.zones) { z.release = true; res.zones.push_back (z); }
+        res.ignored += r.ignored;
+        return res;
+    }
+
     // ---------------------------------------------------------------- Edicion
     inline Zone clampZone (Zone z)
     {
@@ -244,6 +316,8 @@ namespace msampler
         z.hiVel = std::clamp (z.hiVel, z.loVel, 127);
         z.gainDb = std::clamp (z.gainDb, -48.0f, 12.0f);
         z.tuneCents = std::clamp (z.tuneCents, -100.0f, 100.0f);
+        z.loopA = std::clamp (z.loopA, 0.0f, 1.0f);
+        z.loopB = std::clamp (z.loopB, 0.0f, 1.0f);
         return z;
     }
 
