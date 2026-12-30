@@ -10,6 +10,7 @@
 #include "UserChord.h"
 #include "EffectChain.h"
 #include "FilterResponseDisplay.h"
+#include "NoiseScopeDisplay.h"
 #include "NoiseSamplerEngine.h"
 #include "MultisampleLoader.h"
 #include "GranularParams.h"
@@ -162,6 +163,7 @@ public:
     void syncSamplerSlicesFromParam();
     void reclaimSamplerSlices() { samplerSliceSlot.reclaim(); }
     FilterDisplayState& getNoiseFilterDisplay()   { return noiseFilterDisplay; }
+    NoiseScopeBuffer& getNoiseScopeBuffer() noexcept { return noiseScopeBuffer; }
     FilterDisplayState& getSamplerFilterDisplay() { return samplerFilterDisplay; }
     custom_filter::CustomFilterStore& getUnitCustomFilter (int layer, int osc)
     {
@@ -236,6 +238,7 @@ private:
     NoiseEngine noiseEngine;
     NoiseParams noiseParams;
     FilterDisplayState noiseFilterDisplay;
+    NoiseScopeBuffer noiseScopeBuffer;
     FilterDisplayState samplerFilterDisplay;
     std::array<std::array<custom_filter::CustomFilterStore, diffrakt::kNumOscKinds>, diffrakt::kNumLayers> unitCustomFilters;
     custom_filter::CustomFilterStore noiseCustomFilter;

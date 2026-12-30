@@ -22,6 +22,7 @@
 #include "KloudsDisplay.h"
 #include "KloudsBigView.h"
 #include "NoiseTypeButton.h"
+#include "NoiseScopeDisplay.h"
 
 class MiSinteEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
@@ -214,6 +215,8 @@ private:
     };
     juce::RangedAudioParameter* noiseTypeParam = nullptr;
     Knob noiseLp, noiseHp, noiseWidth, noiseRate;
+    NoiseScopeDisplay noiseScopeDisplay;
+    NoiseScopeOrbButton noiseScopeFreezeBtn;
 
     // --- Controles de SAMPLER ---
     SamplerWaveDisplay samplerDisplay;

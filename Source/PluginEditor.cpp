@@ -138,6 +138,7 @@ namespace
 
 MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     : AudioProcessorEditor (&p), proc (p),
+      noiseScopeDisplay (p.getNoiseScopeBuffer()),
       samplerDisplay (p.apvts,
                       p.getSamplerPlayheadPtr(),
                       p.getSamplerActiveSlicePtr(),
@@ -347,6 +348,14 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     addToPage (0, nsSmpBtn);
     nsNoiseBtn.onClick = [this] { selectNsSubTab (0); };
     nsSmpBtn.onClick   = [this] { selectNsSubTab (1); };
+
+    addToPage (0, noiseScopeDisplay);
+    noiseScopeFreezeBtn.setTooltip ("Congelar / reanudar osciloscopio (0% CPU pausado)");
+    noiseScopeFreezeBtn.onClick = [this]
+    {
+        noiseScopeDisplay.setFrozen (! noiseScopeFreezeBtn.getToggleState());
+    };
+    addToPage (0, noiseScopeFreezeBtn);
 
     for (int i = 0; i < 6; ++i)
     {
@@ -2214,6 +2223,8 @@ void MiSinteEditor::updateOscVisibility()
     nsSmpLedBtn.setVisible   (onOsc && isNs);
     nsSmpBtn.setVisible      (onOsc && isNs);
 
+    noiseScopeDisplay.setVisible   (onOsc && isNoise);
+    noiseScopeFreezeBtn.setVisible (onOsc && isNoise);
     for (int i = 0; i < 6; ++i)
         noiseTypeBtn[i].setVisible (onOsc && isNoise);
     setKnobVisible (noiseLp,    onOsc && isNoise);
@@ -3071,6 +3082,10 @@ void MiSinteEditor::resized()
     nsNoiseBtn.setBounds    (S (336), S (115), S (120), S (20));
     nsSmpLedBtn.setBounds   (S (504), S (116), S (14), S (18));
     nsSmpBtn.setBounds      (S (520), S (115), S (130), S (20));
+
+    // Osciloscopio post-filtro en panel izquierdo NOISE + boton orb congelar/reanudar
+    noiseScopeDisplay.setBounds   (S (22),  S (252), S (252), S (114));
+    noiseScopeFreezeBtn.setBounds (S (256), S (231), S (18),  S (18));
 
     // Controles Noise en columna central (V3: iconos grandes con degradado + valores sin knob)
     for (int i = 0; i < 6; ++i)

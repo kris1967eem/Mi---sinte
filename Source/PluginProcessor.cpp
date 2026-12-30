@@ -483,6 +483,15 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     arpNoiseMidi.clear();
     arpSystem.processBlock (synth, buffer, midi, transport, maxPoly, arpNoiseMidi);
 
+    // Captura real post-filtro de NOISE (solo cuando el osciloscopio esta visible y activo)
+    {
+        const size_t nIdx = (size_t) (diffrakt::kNumLayers * diffrakt::kNumOscKinds);
+        if (unitBusBuffers[nIdx].getNumSamples() >= numSamples)
+            noiseScopeBuffer.pushStereo (unitBusBuffers[nIdx].getReadPointer (0),
+                                         unitBusBuffers[nIdx].getReadPointer (1),
+                                         numSamples);
+    }
+
     // Audicion lock-free al pinchar sobre una slice (funciona incluso con el DAW parado)
     {
         const uint32_t trigSeq = samplerSliceSlot.audition.triggerSeq.load (std::memory_order_acquire);
