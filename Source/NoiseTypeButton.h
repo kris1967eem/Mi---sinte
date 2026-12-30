@@ -52,18 +52,18 @@ public:
         const juce::Rectangle<float> labelRect (0.0f, h * 0.70f, w, h * 0.27f);
         const float px = juce::jmax (0.65f, iconH / 29.0f);
 
-        // Paleta: blanco puro al seleccionar, gris apagado cuando esta inactivo
+        // Paleta: blanco puro al seleccionar, gris medio legible cuando esta inactivo
         const juce::Colour baseCol = active
             ? juce::Colours::white
-            : (hovered ? juce::Colour (0xffc9cfd9) : juce::Colour (0xff7e8490));
+            : (hovered ? juce::Colour (0xffc8ced8) : juce::Colour (0xff9aa1ad));
 
         const float iconAlpha = active
-            ? (pressed ? 0.90f : 1.00f)
-            : (pressed ? 0.82f : (hovered ? 0.72f : 0.42f));
+            ? (pressed ? 0.92f : 1.00f)
+            : (pressed ? 0.86f : (hovered ? 0.80f : 0.68f));
 
         const float textAlpha = active
             ? 1.00f
-            : (pressed ? 0.85f : (hovered ? 0.78f : 0.48f));
+            : (pressed ? 0.88f : (hovered ? 0.84f : 0.74f));
 
         // Halo sutil detras del icono activo (sin caja gruesa)
         if (active)
