@@ -25,6 +25,7 @@ namespace msampler
         int frames = 0;
         double sampleRate = 44100.0;
         std::string path; // archivo de origen
+        int detectedRoot = -1; // nota deducida del audio si el nombre no la lleva
         int loopStart = -1, loopEnd = -1; // frames; loopEnd exclusivo; -1 = sin bucle
     };
 
@@ -40,6 +41,7 @@ namespace msampler
         float loopA = 0.0f, loopB = 0.0f;  // bucle propio (0..1); B <= A = sin bucle propio
         int loopMode = 0;                  // ver LoopMode
         int loopDir = 0;                   // ver LoopDir
+        bool autoRange = false;            // rango de teclas calculado solo
     };
 
     enum LoopMode { loopAuto = 0, loopOff, loopSustain, loopSustainRelease };
@@ -235,7 +237,7 @@ namespace msampler
     {
         MapResult res;
 
-        res.drumMode = std::none_of (infos.begin(), infos.end(), [] (const NameInfo& n) { return n.note >= 0; });
+        res.drumMode = ! infos.empty() && std::none_of (infos.begin(), infos.end(), [] (const NameInfo& n) { return n.note >= 0; });
 
         // root -> velocity -> (rr, sample)
         std::map<int, std::map<int, std::vector<std::pair<int, int>>>> tree;
@@ -287,6 +289,7 @@ namespace msampler
                     z.loVel = 1 + (127 * layer) / layers;
                     z.hiVel = (127 * (layer + 1)) / layers;
                     z.rr = std::max (0, rr);
+                    z.autoRange = ! res.drumMode;
                     res.zones.push_back (z);
                 }
                 ++layer;
@@ -295,21 +298,140 @@ namespace msampler
         return res;
     }
 
-    inline MapResult autoMap (const std::vector<std::string>& stems, int middleCOctave)
+    inline bool looksPercussive (std::string name)
     {
+        for (auto& c : name) c = (char) std::tolower ((unsigned char) c);
+        for (const char* word : { "kick", "snare", "hat", "clap", "tom", "perc", "cymbal", "crash", "shaker", "bombo", "caja" })
+            for (const auto& token : split (name, "_ -.()[]0123456789"))
+                if (token == word || token == std::string (word) + "s" || token == std::string ("hi") + word)
+                    return true;
+        return false;
+    }
+
+    // detected[i]: nota deducida del audio (-1 si no hay)
+    inline MapResult autoMap (const std::vector<std::string>& stems, int middleCOctave,
+                              const std::vector<int>& detected = {})
+    {
+        std::vector<NameInfo> infos;
+        for (const auto& s : stems)
+            infos.push_back (parseName (s, middleCOctave));
+
+        if (detected.size() == stems.size())
+        {
+            bool anyNamed = false, allDetected = true;
+            for (size_t i = 0; i < infos.size(); ++i)
+            {
+                anyNamed = anyNamed || infos[i].note >= 0;
+                allDetected = allDetected && detected[i] >= 0;
+            }
+            // Sin ninguna nota en los nombres, solo se trata como afinado si todas se detectan
+            if (anyNamed || allDetected)
+                for (size_t i = 0; i < infos.size(); ++i)
+                    if (infos[i].note < 0)
+                        infos[i].note = detected[i];
+        }
+
         std::vector<NameInfo> main, rel;
         std::vector<int> mainIdx, relIdx;
-        for (size_t i = 0; i < stems.size(); ++i)
+        for (size_t i = 0; i < infos.size(); ++i)
         {
-            auto info = parseName (stems[i], middleCOctave);
-            (info.release ? rel : main).push_back (info);
-            (info.release ? relIdx : mainIdx).push_back ((int) i);
+            (infos[i].release ? rel : main).push_back (infos[i]);
+            (infos[i].release ? relIdx : mainIdx).push_back ((int) i);
         }
         auto res = mapInfos (main, mainIdx);
         auto r = mapInfos (rel, relIdx);
         for (auto& z : r.zones) { z.release = true; res.zones.push_back (z); }
         res.ignored += r.ignored;
         return res;
+    }
+
+    // Reparte el teclado de las zonas automaticas sin invadir las ajustadas a mano
+    inline void distribute (std::vector<Zone>& zones)
+    {
+        for (auto& z : zones)
+        {
+            if (! z.autoRange)
+                continue;
+            int lo = 0, hi = 127;
+            for (const auto& o : zones)
+            {
+                if (o.release != z.release || &o == &z)
+                    continue;
+                if (o.autoRange)
+                {
+                    if (o.rootKey < z.rootKey) lo = std::max (lo, (o.rootKey + z.rootKey) / 2 + 1);
+                    if (o.rootKey > z.rootKey) hi = std::min (hi, (z.rootKey + o.rootKey) / 2);
+                }
+                else if (o.loVel <= z.hiVel && o.hiVel >= z.loVel)
+                {
+                    if (z.rootKey >= o.loKey && z.rootKey <= o.hiKey) lo = hi = z.rootKey;
+                    else if (o.hiKey < z.rootKey) lo = std::max (lo, o.hiKey + 1);
+                    else hi = std::min (hi, o.loKey - 1);
+                }
+            }
+            z.loKey = std::min (lo, z.rootKey);
+            z.hiKey = std::max (hi, z.rootKey);
+        }
+    }
+
+    // ---------------------------------------------------------------- Deteccion de tono (YIN)
+    inline int detectRoot (const std::vector<float>& x, double sr)
+    {
+        const int n = (int) x.size();
+        float peak = 0.0f;
+        for (float v : x) peak = std::max (peak, std::abs (v));
+        if (peak < 1.0e-4f || sr <= 0.0)
+            return -1;
+        int onset = 0;
+        while (onset < n && std::abs (x[(size_t) onset]) < 0.2f * peak) ++onset;
+
+        const int tauMax = (int) (sr / 30.0), tauMin = std::max (2, (int) (sr / 4200.0));
+        const int window = (int) (sr * 0.08);
+        std::vector<int> notes;
+        std::vector<double> d ((size_t) tauMax + 1);
+
+        for (double offset : { 0.05, 0.2, 0.45 })
+        {
+            const int start = onset + (int) (offset * sr);
+            const int w = std::min (window, n - start - tauMax);
+            if (w < 512)
+                continue;
+            double running = 0.0;
+            int best = -1;
+            d[0] = 1.0;
+            for (int tau = 1; tau <= tauMax; ++tau)
+            {
+                double sum = 0.0;
+                for (int i = 0; i < w; ++i)
+                {
+                    const double diff = (double) x[(size_t) (start + i)] - (double) x[(size_t) (start + i + tau)];
+                    sum += diff * diff;
+                }
+                running += sum;
+                d[(size_t) tau] = running > 0.0 ? sum * tau / running : 1.0;
+                // primer minimo claro por debajo del umbral
+                if (tau > tauMin + 1 && d[(size_t) tau - 1] < 0.15 && d[(size_t) tau] >= d[(size_t) tau - 1])
+                {
+                    best = tau - 1;
+                    break;
+                }
+            }
+            if (best < 0)
+                continue;
+            double period = best;
+            const double a = d[(size_t) best - 1], b = d[(size_t) best], c = d[(size_t) best + 1];
+            if (std::abs (a - 2.0 * b + c) > 1.0e-12)
+                period += 0.5 * (a - c) / (a - 2.0 * b + c);
+            const int midi = (int) std::lround (69.0 + 12.0 * std::log2 (sr / period / 440.0));
+            if (midi >= 0 && midi <= 127)
+                notes.push_back (midi);
+        }
+        if (notes.empty())
+            return -1;
+        std::sort (notes.begin(), notes.end());
+        const int median = notes[notes.size() / 2];
+        const auto agree = std::count_if (notes.begin(), notes.end(), [median] (int v) { return std::abs (v - median) <= 1; });
+        return agree * 2 > (long) notes.size() ? median : -1;
     }
 
     // ---------------------------------------------------------------- Edicion

@@ -23,7 +23,11 @@ public:
         viewBtn.onClick = [this] { velView = ! velView; viewBtn.setButtonText (velView ? "VIEW: VEL" : "VIEW: KEY"); repaint(); };
         stretchBtn.onClick = [this]
         {
-            proc.editMultisample ([] (msampler::Instrument& i) { msampler::stretchKeys (i.zones); }, true);
+            proc.editMultisample ([] (msampler::Instrument& i)
+            {
+                msampler::stretchKeys (i.zones);
+                for (auto& z : i.zones) z.autoRange = true;
+            }, true);
         };
         deleteBtn.onClick = [this] { deleteSelected(); };
         undoBtn.onClick = [this] { proc.undoMultisample(); };
@@ -581,8 +585,13 @@ private:
         const int index = selected;
         proc.editMultisample ([index, zone] (msampler::Instrument& i)
         {
-            if (isValid (i, index))
-                i.zones[(size_t) index] = msampler::clampZone (zone);
+            if (! isValid (i, index))
+                return;
+            auto z = msampler::clampZone (zone);
+            const auto& old = i.zones[(size_t) index];
+            if (z.loKey != old.loKey || z.hiKey != old.hiKey)
+                z.autoRange = false;
+            i.zones[(size_t) index] = z;
         }, pushHistory);
     }
 

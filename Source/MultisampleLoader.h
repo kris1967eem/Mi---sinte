@@ -71,36 +71,68 @@ public:
         });
     }
 
-    // Una tecla por archivo a partir de "key"; la nota del nombre fija la raiz
+    // Con nota (nombre o audio): se coloca en su raiz y se reparte el teclado.
+    // Sin nota: una tecla por archivo a partir de "key".
     void place (msampler::Instrument& inst, const std::vector<SamplePtr>& added, int key, int middleCOctave)
     {
         juce::int64 bytes = 0;
         for (const auto& s : inst.samples)
             bytes += sizeOf (*s);
 
-        int placed = 0;
+        std::vector<msampler::NameInfo> sustain, release;
+        std::vector<int> sustainIdx, releaseIdx;
+        std::vector<msampler::Zone> loose;
+        int placed = 0, nextKey = key;
+
         for (const auto& s : added)
         {
-            const int k = key + placed;
-            if (k > 127 || bytes + sizeOf (*s) > kMaxBytes)
+            if (bytes + sizeOf (*s) > kMaxBytes)
                 break;
-            bytes += sizeOf (*s);
+            const auto stem = juce::File (juce::String::fromUTF8 (s->path.c_str())).getFileNameWithoutExtension().toStdString();
+            auto info = msampler::parseName (stem, middleCOctave);
+            if (info.note < 0 && ! msampler::looksPercussive (stem))
+                info.note = s->detectedRoot;
+            if (info.note < 0 && nextKey > 127)
+                continue;
 
-            const auto stem = juce::File (juce::String::fromUTF8 (s->path.c_str())).getFileNameWithoutExtension();
-            const auto info = msampler::parseName (stem.toStdString(), middleCOctave);
-            msampler::Zone z;
-            z.sample = (int) inst.samples.size();
-            z.rootKey = info.note >= 0 ? info.note : k;
-            z.loKey = z.hiKey = k;
-            z.release = info.release;
+            bytes += sizeOf (*s);
+            const int index = (int) inst.samples.size();
             inst.samples.push_back (s);
-            inst.zones.push_back (z);
             ++placed;
+
+            if (info.note < 0)
+            {
+                msampler::Zone z;
+                z.sample = index;
+                z.rootKey = z.loKey = z.hiKey = nextKey++;
+                z.release = info.release;
+                loose.push_back (z);
+            }
+            else
+            {
+                (info.release ? release : sustain).push_back (info);
+                (info.release ? releaseIdx : sustainIdx).push_back (index);
+            }
         }
+
+        const int pitched = (int) (sustain.size() + release.size());
+        inst.zones.insert (inst.zones.end(), loose.begin(), loose.end());
+        for (auto z : msampler::mapInfos (sustain, sustainIdx).zones)
+            inst.zones.push_back (z);
+        for (auto z : msampler::mapInfos (release, releaseIdx).zones)
+        {
+            z.release = true;
+            inst.zones.push_back (z);
+        }
+        msampler::distribute (inst.zones);
+
         if (inst.name.empty())
             inst.name = "Custom";
-        setStatus (juce::String ((int) inst.zones.size()) + " zones"
-                   + (placed < (int) added.size() ? " | some files did not fit" : ""));
+        juce::String msg = juce::String ((int) inst.zones.size()) + " zones";
+        if (pitched > 0)          msg << " | " << pitched << " mapped by root note";
+        if (! loose.empty())      msg << " | " << (int) loose.size() << " without note";
+        if (placed < (int) added.size()) msg << " | some files did not fit";
+        setStatus (msg);
     }
 
     // Con baseDir las rutas se guardan relativas al archivo del instrumento
@@ -116,6 +148,7 @@ public:
             const auto path = juce::String::fromUTF8 (inst.samples[(size_t) z.sample]->path.c_str());
             e->setAttribute ("file", baseDir == juce::File() ? path : juce::File (path).getRelativePathFrom (baseDir));
             e->setAttribute ("rel", z.release ? 1 : 0);
+            e->setAttribute ("auto", z.autoRange ? 1 : 0);
             e->setAttribute ("mode", z.loopMode);
             e->setAttribute ("dir", z.loopDir);
             e->setAttribute ("la", (double) z.loopA);
@@ -200,6 +233,16 @@ private:
             }
         }
         msampler::buildMips (*s);
+
+        const auto stem = file.getFileNameWithoutExtension().toStdString();
+        if (msampler::parseName (stem, 3).note < 0 && ! msampler::looksPercussive (stem))
+        {
+            // Primero la nota guardada en el WAV; el 60 sin bucle suele ser un valor por defecto
+            const int unity = meta.getValue ("MidiUnityNote", "-1").getIntValue();
+            const bool trusted = unity >= 0 && unity <= 127
+                                 && (unity != 60 || meta.getValue ("NumSampleLoops", "0").getIntValue() > 0);
+            s->detectedRoot = trusted ? unity : msampler::detectRoot (s->mip[0].l, s->sampleRate);
+        }
         return s;
     }
 
@@ -214,6 +257,7 @@ private:
         auto inst = std::make_shared<msampler::Instrument>();
         inst->name = folder.getFileName().toStdString();
         std::vector<std::string> stems;
+        std::vector<int> detected;
         juce::int64 bytes = 0;
         int failed = 0;
 
@@ -235,10 +279,11 @@ private:
             }
             inst->samples.push_back (s);
             stems.push_back (file.getFileNameWithoutExtension().toStdString());
+            detected.push_back (s->detectedRoot);
             setStatus ("Loading " + juce::String ((int) stems.size()) + " / " + juce::String (files.size()));
         }
 
-        auto map = msampler::autoMap (stems, middleCOctave);
+        auto map = msampler::autoMap (stems, middleCOctave, detected);
         inst->zones = std::move (map.zones);
         if (inst->zones.empty())
         {
@@ -310,6 +355,7 @@ private:
             z.gainDb = (float) e->getDoubleAttribute ("gain", 0.0);
             z.tuneCents = (float) e->getDoubleAttribute ("tune", 0.0);
             z.release = e->getIntAttribute ("rel") != 0;
+            z.autoRange = e->getIntAttribute ("auto", 0) != 0;
             z.loopMode = e->getIntAttribute ("mode", 0);
             z.loopDir = e->getIntAttribute ("dir", 0);
             z.loopA = (float) e->getDoubleAttribute ("la", 0.0);

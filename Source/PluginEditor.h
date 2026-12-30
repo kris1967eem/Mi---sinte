@@ -23,6 +23,7 @@
 #include "KloudsBigView.h"
 #include "NoiseTypeButton.h"
 #include "MultisamplePanel.h"
+#include "MultisampleMiniMap.h"
 #include "NoiseScopeDisplay.h"
 
 class MiSinteEditor : public juce::AudioProcessorEditor, private juce::Timer
@@ -232,7 +233,7 @@ private:
     FlatPillButton smpSlResetBtn { "AUTO",     juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
     FlatPillButton smpExpandBtn  { "EDIT",   juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
     juce::ComboBox smpWarpModeBox, smpSlModeBox, smpModeBox;
-    juce::Label smpMultiInfoLabel;
+    MultisampleMiniMap smpMiniMap { proc };
     juce::Label smpWarpInfoLabel, smpSlHintLabel;
     Knob smpSlBase, smpSlCount, smpSlDecay;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> smpWarpAttach, smpSyncAttach, smpSlicerAttach, smpSlChokeAttach;

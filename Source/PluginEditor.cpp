@@ -487,10 +487,8 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     };
     addToPage (0, smpModeBox);
 
-    smpMultiInfoLabel.setJustificationType (juce::Justification::centred);
-    smpMultiInfoLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.8f));
-    smpMultiInfoLabel.setColour (juce::Label::outlineColourId, juce::Colours::white.withAlpha (0.15f));
-    addToPage (0, smpMultiInfoLabel);
+    smpMiniMap.onEdit = [this] { multiOpenBtn.triggerClick(); };
+    addToPage (0, smpMiniMap);
 
     smpSlHintLabel.setText ("2x: ADD | R: DEL", juce::dontSendNotification);
     smpSlHintLabel.setJustificationType (juce::Justification::centred);
@@ -1990,12 +1988,6 @@ void MiSinteEditor::timerCallback()
     const int swm   = (smpWarpModeRaw != nullptr) ? (int) smpWarpModeRaw->load (std::memory_order_relaxed) : 2;
     const bool ssl  = (smpSlicerRaw != nullptr)   && (smpSlicerRaw->load (std::memory_order_relaxed) > 0.5f);
     const bool smm  = (smpMultiRaw != nullptr)    && (smpMultiRaw->load (std::memory_order_relaxed) > 0.5f);
-    if (smm)
-    {
-        const auto inst = proc.getMultisample();
-        const juce::String name = inst != nullptr ? juce::String (inst->name) + "\n" : juce::String ("No instrument loaded\n");
-        smpMultiInfoLabel.setText (name + proc.getMultisampleStatus(), juce::dontSendNotification);
-    }
     const int ssm   = (smpSlModeRaw != nullptr)   ? (int) smpSlModeRaw->load (std::memory_order_relaxed) : 0;
     const bool ssch = (smpSlChokeRaw == nullptr)  || (smpSlChokeRaw->load (std::memory_order_relaxed) > 0.5f);
     const bool gs   = (graSyncRaw != nullptr)     && (graSyncRaw->load (std::memory_order_relaxed) > 0.5f);
@@ -2319,7 +2311,7 @@ void MiSinteEditor::updateOscVisibility()
     setKnobVisible (smpSlDecay,  smpSlice);
 
     multiOpenBtn.setVisible      (false); // lo sustituye EDIT
-    smpMultiInfoLabel.setVisible (smpMulti);
+    smpMiniMap.setVisible        (smpMulti);
 
     const bool isFmAlgo = isFm && (fmSubTab == 1);
     fmSubOpsBtn.setButtonText   ("OPERATORS");
@@ -3183,7 +3175,7 @@ void MiSinteEditor::resized()
     smpWarpBtn.setBounds     (S (458), S (262), S (62),  S (22));
     smpWarpModeBox.setBounds (S (524), S (262), S (86),  S (22));
     smpSyncBtn.setBounds     (S (614), S (262), S (82),  S (22));
-    smpMultiInfoLabel.setBounds (S (304), S (140), S (392), S (116));
+    smpMiniMap.setBounds     (S (304), S (140), S (392), S (116));
     smpSlicerBtn.setBounds   (S (538), S (262), S (76),  S (22));
     smpSlChokeBtn.setBounds  (S (304), S (292), S (82),  S (22));
 
