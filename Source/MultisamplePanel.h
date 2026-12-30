@@ -9,9 +9,9 @@ class MultisamplePanel final : public juce::Component,
 {
 public:
     explicit MultisamplePanel (MiSinteProcessor& p)
-        : proc (p), onAttach (p.apvts, "smp_multi", onBtn)
+        : proc (p), loopAttach (p.apvts, "smp_loop", loopBtn)
     {
-        for (auto* b : { static_cast<juce::Button*> (&onBtn), static_cast<juce::Button*> (&loadBtn),
+        for (auto* b : { static_cast<juce::Button*> (&loopBtn), static_cast<juce::Button*> (&loadBtn),
                          static_cast<juce::Button*> (&octBtn), static_cast<juce::Button*> (&closeBtn) })
             addAndMakeVisible (*b);
 
@@ -44,7 +44,7 @@ public:
     void resized() override
     {
         auto top = getLocalBounds().reduced (16).removeFromTop (28);
-        onBtn.setBounds (top.removeFromLeft (130));
+        loopBtn.setBounds (top.removeFromLeft (130));
         loadBtn.setBounds (top.removeFromLeft (130).reduced (4, 0));
         octBtn.setBounds (top.removeFromLeft (130).reduced (4, 0));
         closeBtn.setBounds (top.removeFromRight (80));
@@ -107,8 +107,8 @@ private:
     }
 
     MiSinteProcessor& proc;
-    juce::ToggleButton onBtn { "MULTI ON" };
+    juce::ToggleButton loopBtn { "LOOP" };
     juce::TextButton loadBtn { "LOAD FOLDER" }, octBtn { "Middle C = C3" }, closeBtn { "CLOSE" };
-    juce::AudioProcessorValueTreeState::ButtonAttachment onAttach;
+    juce::AudioProcessorValueTreeState::ButtonAttachment loopAttach;
     std::unique_ptr<juce::FileChooser> chooser;
 };

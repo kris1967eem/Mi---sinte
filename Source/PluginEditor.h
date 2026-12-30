@@ -219,7 +219,7 @@ private:
     SamplerWaveDisplay samplerDisplay;
     SamplerBigView smpBig;
     MultisamplePanel multiPanel;
-    juce::TextButton multiOpenBtn { "MULTI" };
+    juce::TextButton multiOpenBtn { "LOAD / MAP" };
     Knob smpStart, smpFormants;
     FlatPillButton smpWarpBtn    { "WARP",     juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
     FlatPillButton smpSyncBtn    { "BPM SYNC", juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
@@ -227,7 +227,8 @@ private:
     FlatPillButton smpSlChokeBtn { "CHOKE",    juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
     FlatPillButton smpSlResetBtn { "AUTO",     juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
     FlatPillButton smpExpandBtn  { "EXPAND",   juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
-    juce::ComboBox smpWarpModeBox, smpSlModeBox;
+    juce::ComboBox smpWarpModeBox, smpSlModeBox, smpModeBox;
+    juce::Label smpMultiInfoLabel;
     juce::Label smpWarpInfoLabel, smpSlHintLabel;
     Knob smpSlBase, smpSlCount, smpSlDecay;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> smpWarpAttach, smpSyncAttach, smpSlicerAttach, smpSlChokeAttach;
@@ -364,6 +365,7 @@ private:
     std::atomic<float>* smpWarpRaw = nullptr;
     std::atomic<float>* smpWarpModeRaw = nullptr;
     std::atomic<float>* smpSlicerRaw = nullptr;
+    std::atomic<float>* smpMultiRaw = nullptr;
     std::atomic<float>* smpSlModeRaw = nullptr;
     std::atomic<float>* smpSlChokeRaw = nullptr;
     std::atomic<float>* graSyncRaw = nullptr;
@@ -381,6 +383,7 @@ private:
     int cachedWave = -1, cachedMode = -1, cachedWtMorph = -1, cachedWtWarp = -1, cachedNoiseType = -1, cachedChordVersion = -1;
     int cachedSmpWarpMode = -1, cachedSmpSlMode = -1;
     bool cachedSync = false, cachedUnitOn = true, cachedNoiseOn = false, cachedSmpOn = false, cachedValid = false, cachedGraSync = false, cachedSmpWarp = false;
+    bool cachedSmpMulti = false;
     bool cachedSmpSlicer = false, cachedSmpSlChoke = true;
     juce::String cachedWtName;
 };
