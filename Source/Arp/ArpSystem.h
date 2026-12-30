@@ -110,6 +110,14 @@ namespace arp_core
                     sv->releaseUnitIfStream (layer, osc, oldStream);
         }
 
+        void releaseNoiseIfStream (int oldStream)
+        {
+            const juce::ScopedLock sl (lock);
+            for (auto* v : voices)
+                if (auto* sv = dynamic_cast<SynthVoice*> (v))
+                    sv->releaseNoiseIfStream (oldStream);
+        }
+
         void renderSubBlock (juce::AudioBuffer<float>& out, int startSample, int numSamples)
         {
             if (numSamples <= 0)
@@ -120,6 +128,8 @@ namespace arp_core
             // para cada oscilador, para el sampler y para los MSEG en modo POLY.
             std::array<std::array<int, diffrakt::kNumOscKinds>, diffrakt::kNumLayers> bestUnitId {};
             std::array<std::array<SynthVoice*, diffrakt::kNumOscKinds>, diffrakt::kNumLayers> bestUnitVoice {};
+            int bestNoiseId = 0;
+            SynthVoice* bestNoiseVoice = nullptr;
             int bestSmpId = 0;
             SynthVoice* bestSmpVoice = nullptr;
             int bestMsegId = 0;
@@ -137,6 +147,15 @@ namespace arp_core
                     continue;
 
                 bool voiceHasActive = false;
+                if (sv->isNoiseActiveForDisplay())
+                {
+                    voiceHasActive = true;
+                    if (id >= bestNoiseId)
+                    {
+                        bestNoiseId = id;
+                        bestNoiseVoice = sv;
+                    }
+                }
                 if (sv->isSamplerActiveForDisplay())
                 {
                     voiceHasActive = true;
@@ -172,6 +191,8 @@ namespace arp_core
 
             if (bestMsegVoice != nullptr)
                 bestMsegVoice->setMsegDisplayOwner (true);
+            if (bestNoiseVoice != nullptr)
+                bestNoiseVoice->setNoiseDisplayOwner (true);
             if (bestSmpVoice != nullptr)
                 bestSmpVoice->setSamplerDisplayOwner (true);
             for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
@@ -288,6 +309,11 @@ namespace arp_core
             return &unitRouteAtomics[static_cast<size_t> (idx)];
         }
 
+        const std::atomic<int>* getNoiseRoutePtr() const noexcept
+        {
+            return &unitRouteAtomics[static_cast<size_t> (kNoiseRouteIndex)];
+        }
+
         const std::atomic<int>* getSamplerRoutePtr() const noexcept
         {
             return &unitRouteAtomics[static_cast<size_t> (kSamplerRouteIndex)];
@@ -381,7 +407,7 @@ namespace arp_core
                 }
                 const int prev = prevRoutes[static_cast<size_t> (u)];
                 unitRouteAtomics[static_cast<size_t> (u)].store (route, std::memory_order_relaxed);
-                if (u != kNoiseRouteIndex && route >= 0 && route <= kNumArps)
+                if (route >= 0 && route <= kNumArps)
                     streamUsed[static_cast<size_t> (route)] = true;
                 if (route != prev)
                 {
@@ -390,6 +416,10 @@ namespace arp_core
                         const int layer = u / diffrakt::kNumOscKinds;
                         const int osc   = u % diffrakt::kNumOscKinds;
                         synth.releaseUnitIfStream (layer, osc, prev);
+                    }
+                    else if (u == kNoiseRouteIndex)
+                    {
+                        synth.releaseNoiseIfStream (prev);
                     }
                     prevRoutes[static_cast<size_t> (u)] = route;
                 }
@@ -464,20 +494,7 @@ namespace arp_core
             std::stable_sort (schedule.begin(), schedule.begin() + schedCount,
                               [] (const ArpEvent& a, const ArpEvent& b) { return a.sampleOffset < b.sampleOffset; });
 
-            const int noiseRoute = unitRouteAtomics[static_cast<size_t> (kNoiseRouteIndex)].load (std::memory_order_relaxed);
             outNoiseMidi.clear();
-            for (int i = 0; i < schedCount; ++i)
-            {
-                const auto& ev = schedule[static_cast<size_t> (i)];
-                if (ev.arpIndex != noiseRoute)
-                    continue;
-                if (ev.type == ArpEventType::NoteOn || ev.type == ArpEventType::Legato)
-                    outNoiseMidi.addEvent (juce::MidiMessage::noteOn (1, ev.noteNumber, ev.velocity1), ev.sampleOffset);
-                else if (ev.type == ArpEventType::NoteOff)
-                    outNoiseMidi.addEvent (juce::MidiMessage::noteOff (1, ev.noteNumber), ev.sampleOffset);
-                else if (ev.type == ArpEventType::AllNotesOff)
-                    outNoiseMidi.addEvent (juce::MidiMessage::allNotesOff (1), ev.sampleOffset);
-            }
 
             int cursor = 0;
             for (int i = 0; i < schedCount; ++i)
