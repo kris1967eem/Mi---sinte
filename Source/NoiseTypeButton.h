@@ -340,7 +340,8 @@ private:
 
 /**
     Estilo limpio sin knob para LOWPASS / HIGHPASS / WIDTH / RATE en NOISE V3.
-    Muestra unicamente el numero en blanco centrado (arrastre vertical nativo JUCE).
+    Pensado para RotaryVerticalDrag: respeta setMouseDragSensitivity() para un
+    recorrido suave paso a paso (0..100 sin saltos) mostrando solo el numero blanco.
 */
 class NoiseValueLookAndFeel : public juce::LookAndFeel_V4
 {
@@ -353,11 +354,11 @@ public:
         return layout;
     }
 
-    void drawLinearSlider (juce::Graphics& g, int x, int y, int width, int height,
-                           float sliderPos, float minSliderPos, float maxSliderPos,
-                           juce::Slider::SliderStyle style, juce::Slider& slider) override
+    void drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
+                           float sliderPosProportional, float rotaryStartAngle,
+                           float rotaryEndAngle, juce::Slider& slider) override
     {
-        juce::ignoreUnused (sliderPos, minSliderPos, maxSliderPos, style);
+        juce::ignoreUnused (sliderPosProportional, rotaryStartAngle, rotaryEndAngle);
         if (slider.isEnabled() && slider.isMouseOverOrDragging())
         {
             const auto r = juce::Rectangle<float> ((float) x, (float) y, (float) width, (float) height)
@@ -380,57 +381,5 @@ public:
     {
         const float fontH = juce::jmax (9.5f, static_cast<float> (label.getHeight()) * 0.66f);
         return juce::Font (juce::FontOptions (fontH, juce::Font::bold));
-    }
-};
-
-/**
-    Estilo luminoso amarillo DIFFRAKT para los sliders VOL y PAN del panel NOISE V3.
-    Solo se aplica mientras NOISE esta visible; el resto de osciladores conservan su aspecto.
-*/
-class NoiseOrbLookAndFeel : public juce::LookAndFeel_V4
-{
-public:
-    void drawLinearSlider (juce::Graphics& g, int x, int y, int width, int height,
-                           float sliderPos, float minSliderPos, float maxSliderPos,
-                           juce::Slider::SliderStyle style, juce::Slider& slider) override
-    {
-        juce::ignoreUnused (minSliderPos, maxSliderPos, style);
-
-        const auto area = juce::Rectangle<float> ((float) x, (float) y, (float) width, (float) height);
-        const float cy = area.getCentreY();
-        const float trackH = juce::jlimit (6.0f, 11.0f, area.getHeight() * 0.40f);
-        const auto track = juce::Rectangle<float> (area.getX() + 1.0f, cy - trackH * 0.5f,
-                                                   area.getWidth() - 2.0f, trackH);
-        const float rad = trackH * 0.5f;
-
-        // Carril oscuro hundido con borde fino
-        g.setColour (juce::Colour (0xff0c0d11));
-        g.fillRoundedRectangle (track, rad);
-        g.setColour (juce::Colour (0xff313540));
-        g.drawRoundedRectangle (track, rad, 1.0f);
-
-        // Posicion de la esfera luminosa
-        const float thumbR = juce::jlimit (5.0f, 8.2f, area.getHeight() * 0.30f);
-        const float tx = juce::jlimit (track.getX() + thumbR, track.getRight() - thumbR, sliderPos);
-        const float hoverBoost = slider.isMouseOverOrDragging() ? 0.14f : 0.0f;
-        const juce::Colour amber (0xfff2ba49);
-
-        // Halo exterior e interior (limitado al alto para evitar recortes)
-        const float outerGlowR = juce::jmin (area.getHeight() * 0.49f, thumbR * 2.1f);
-        juce::ColourGradient outerGlow (amber.withAlpha (0.48f + hoverBoost), tx, cy,
-                                        amber.withAlpha (0.00f), tx + outerGlowR, cy, true);
-        outerGlow.addColour (0.48, amber.withAlpha (0.20f + hoverBoost * 0.5f));
-        g.setGradientFill (outerGlow);
-        g.fillEllipse (tx - outerGlowR, cy - outerGlowR, outerGlowR * 2.0f, outerGlowR * 2.0f);
-
-        // Esfera ambar brillante con nucleo calido
-        juce::ColourGradient orb (juce::Colour (0xffffeaa8), tx - thumbR * 0.22f, cy - thumbR * 0.22f,
-                                  juce::Colour (0xffd59226), tx + thumbR * 0.85f, cy + thumbR * 0.85f, true);
-        orb.addColour (0.58, amber);
-        g.setGradientFill (orb);
-        g.fillEllipse (tx - thumbR, cy - thumbR, thumbR * 2.0f, thumbR * 2.0f);
-
-        g.setColour (juce::Colour (0xffffe599).withAlpha (0.72f));
-        g.drawEllipse (tx - thumbR, cy - thumbR, thumbR * 2.0f, thumbR * 2.0f, 0.9f);
     }
 };

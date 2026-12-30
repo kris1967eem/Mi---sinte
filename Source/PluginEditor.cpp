@@ -371,13 +371,15 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     {
         nk->accent = kAmber;
         nk->label.setColour (juce::Label::textColourId, kAmber);
-        nk->slider.setSliderStyle (juce::Slider::LinearBarVertical);
+        nk->slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
         nk->slider.setVelocityBasedMode (false);
-        nk->slider.setMouseDragSensitivity (160);
+        nk->slider.setMouseDragSensitivity (260);
+        nk->slider.setScrollWheelEnabled (true);
         nk->slider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white);
         nk->slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
         nk->slider.setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
         nk->slider.setLookAndFeel (&noiseValueLAF);
+        nk->slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 90, 22);
         nk->slider.setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
     }
 
@@ -2112,8 +2114,6 @@ void MiSinteEditor::updateOscVisibility()
     auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
 
     const juce::Colour accent = isNs ? kAmber : diffrakt::oscAccent (juce::jmin (diffrakt::kNumOscKinds - 1, activeOscTab));
-    oscVolSlider.setLookAndFeel (isNoise ? &noiseOrbLAF : nullptr);
-    oscPanSlider.setLookAndFeel (isNoise ? &noiseOrbLAF : nullptr);
     oscVolSlider.setColour (juce::Slider::trackColourId, accent);
     oscVolSlider.setAlpha ((isNoise || cachedUnitOn) ? 1.0f : 0.45f);
     oscVolLabel.setAlpha (cachedUnitOn ? 0.85f : 0.45f);
@@ -2143,16 +2143,14 @@ void MiSinteEditor::updateOscVisibility()
     for (int i = 0; i < 4; ++i)
         routeArpBtn[i].setVisible (onOsc);
 
-    // Fila VOL + PAN (siempre en la parte inferior del panel central)
+    // Fila VOL + PAN (siempre en la parte inferior del panel central, mismo diseno que VA)
     const int rowY = 356;
-    const int slH  = isNoise ? 28 : 22;
-    const int slY  = rowY - (slH / 2);
-    oscVolLabel.setBounds      (S (303), S (rowY - 8), S (32),  S (16));
-    oscVolSlider.setBounds     (S (337), S (slY),      S (137), S (slH));
-    oscPanLabel.setBounds      (S (496), S (rowY - 8), S (32),  S (16));
-    oscPanSlider.setBounds     (S (530), S (slY),      S (138), S (slH));
-    oscPanLeftLabel.setBounds  (S (534), S (rowY + 8), S (14),  S (11));
-    oscPanRightLabel.setBounds (S (650), S (rowY + 8), S (14),  S (11));
+    oscVolLabel.setBounds      (S (303), S (rowY - 8),  S (32),  S (16));
+    oscVolSlider.setBounds     (S (337), S (rowY - 11), S (137), S (22));
+    oscPanLabel.setBounds      (S (496), S (rowY - 8),  S (32),  S (16));
+    oscPanSlider.setBounds     (S (530), S (rowY - 11), S (138), S (22));
+    oscPanLeftLabel.setBounds  (S (534), S (rowY + 8),  S (14),  S (11));
+    oscPanRightLabel.setBounds (S (650), S (rowY + 8),  S (14),  S (11));
 
     waveDisplay.setVisible (onOsc && ! isNs && ! isFm && ! isGra && ! isSp && ! isFrk && ! isKld);
 
@@ -3085,6 +3083,7 @@ void MiSinteEditor::resized()
     {
         k.label.setFont (juce::Font (juce::FontOptions (10.5f * s, juce::Font::bold)));
         k.label.setBounds  (S (x), S (291), S (90), S (16));
+        k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, S (90), S (22));
         k.slider.setBounds (S (x), S (307), S (90), S (22));
     };
     placeNoiseValue (noiseLp,    308);

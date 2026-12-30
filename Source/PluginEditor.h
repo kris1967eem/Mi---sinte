@@ -204,7 +204,6 @@ private:
 
     // --- Controles de NOISE ---
     NoiseValueLookAndFeel noiseValueLAF;
-    NoiseOrbLookAndFeel   noiseOrbLAF;
     NoiseTypeButton noiseTypeBtn[6] {
         NoiseTypeButton (NoiseTypeButton::Type::White, "WHITE"),
         NoiseTypeButton (NoiseTypeButton::Type::Pink,  "PINK"),
