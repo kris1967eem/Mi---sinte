@@ -47,77 +47,131 @@ public:
             onEdit();
     }
 
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w) override
+    {
+        if (w.deltaY == 0.0f)
+            return;
+        firstRow += w.deltaY > 0.0f ? -1 : 1; // se limita al dibujar
+        repaint();
+    }
+
+    // Mismo aspecto que la ventana EDIT: teclado arriba y una linea por muestra
     void paint (juce::Graphics& g) override
     {
+        const float u = unit();
         auto area = getLocalBounds().toFloat();
-        g.setColour (juce::Colour (0xff0d0e12));
+        g.setColour (juce::Colour (0xff15161a));
         g.fillRect (area);
 
-        const float unit = juce::jmax (0.5f, area.getHeight() / 116.0f);
-        g.setFont (juce::Font (juce::FontOptions (11.0f * unit)));
         const auto inst = proc.getMultisample();
-        auto header = area.removeFromTop (16.0f * unit);
+        auto header = area.removeFromTop (16.0f * u);
         juce::String title = inst != nullptr ? juce::String::fromUTF8 (inst->name.c_str()) + "  -  " : juce::String();
         title << proc.getMultisampleStatus();
         if (hoverKey >= 0)
             title = "DROP AT " + noteName (hoverKey);
-        g.setColour (juce::Colours::white.withAlpha (0.85f));
-        g.drawText (title, header.reduced (4.0f, 0.0f), juce::Justification::centredLeft);
+        g.setColour (juce::Colours::white);
+        g.setFont (juce::Font (juce::FontOptions (10.5f * u)));
+        g.drawText (title, header.reduced (4.0f * u, 0.0f), juce::Justification::centredLeft);
 
-        const auto keys = area.removeFromBottom (24.0f * unit);
-        const float keyW = keys.getWidth() / 128.0f;
+        auto keys = area.removeFromTop (28.0f * u);
+        keys.removeFromLeft (nameWidth());
+        drawKeyboard (g, keys, u);
+        area.removeFromTop (2.0f * u);
 
+        g.setColour (juce::Colour (0xff1f2126));
+        g.fillRect (area);
         if (inst == nullptr || inst->zones.empty())
         {
             g.setColour (juce::Colours::grey);
+            g.setFont (juce::Font (juce::FontOptions (12.0f * u)));
             g.drawText ("Drop samples or a folder here", area, juce::Justification::centred);
+            return;
         }
-        else
+
+        const float keyW = keys.getWidth() / 128.0f;
+        g.setColour (juce::Colours::white.withAlpha (0.12f));
+        for (int k = 0; k < 128; k += 12)
+            g.drawVerticalLine ((int) (keys.getX() + (float) k * keyW), area.getY(), area.getBottom());
+
+        const float rowH = 17.0f * u;
+        const int rows = juce::jmax (1, (int) (area.getHeight() / rowH));
+        const int total = (int) inst->zones.size();
+        firstRow = juce::jlimit (0, juce::jmax (0, total - rows), firstRow);
+
+        for (int i = firstRow; i < juce::jmin (total, firstRow + rows); ++i)
         {
-            for (const auto& z : inst->zones)
+            const auto& z = inst->zones[(size_t) i];
+            const float y = area.getY() + (float) (i - firstRow) * rowH;
+            const juce::Colour colour (z.release ? 0xffc48bff : 0xfff2ba49);
+            const auto file = juce::File (juce::String::fromUTF8 (inst->samples[(size_t) z.sample]->path.c_str()));
+
+            g.setColour (juce::Colours::white.withAlpha (0.8f));
+            g.setFont (juce::Font (juce::FontOptions (9.5f * u)));
+            g.drawText (file.getFileName(),
+                        juce::Rectangle<float> (area.getX() + 3.0f * u, y, nameWidth() - 6.0f * u, rowH),
+                        juce::Justification::centredLeft, true);
+
+            const juce::Rectangle<float> r (keys.getX() + (float) z.loKey * keyW, y + 2.0f * u,
+                                            juce::jmax (3.0f, (float) (z.hiKey - z.loKey + 1) * keyW), rowH - 4.0f * u);
+            g.setColour (colour.withAlpha (0.45f));
+            g.fillRect (r);
+            g.setColour (colour);
+            g.drawRect (r, 1.0f);
+            g.fillRect (keys.getX() + (float) z.rootKey * keyW, r.getY(), juce::jmax (2.0f, keyW), r.getHeight());
+            if (r.getWidth() > 56.0f * u)
             {
-                const juce::Rectangle<float> r (keys.getX() + (float) z.loKey * keyW,
-                                                area.getBottom() - (float) z.hiVel / 127.0f * area.getHeight(),
-                                                (float) (z.hiKey - z.loKey + 1) * keyW,
-                                                (float) (z.hiVel - z.loVel + 1) / 127.0f * area.getHeight());
-                const juce::Colour colour (z.release ? 0xffc48bff : 0xfff2ba49);
-                g.setColour (colour.withAlpha (0.3f));
-                g.fillRect (r);
-                g.setColour (colour);
-                g.drawRect (r, 1.0f);
-                g.fillRect (keys.getX() + (float) z.rootKey * keyW, r.getY() + 1.0f, juce::jmax (1.5f, keyW), 4.0f * unit);
+                g.setColour (juce::Colours::white);
+                g.drawText (noteName (z.loKey) + " - " + noteName (z.hiKey), r, juce::Justification::centred);
             }
         }
 
+        if (total > rows) // indicador de desplazamiento
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.35f));
+            g.fillRect (area.getRight() - 3.0f * u, area.getY() + area.getHeight() * (float) firstRow / (float) total,
+                        3.0f * u, area.getHeight() * (float) rows / (float) total);
+        }
+    }
+
+private:
+    float unit() const      { return juce::jmax (0.5f, (float) getWidth() / 392.0f); }
+    float nameWidth() const { return 76.0f * unit(); }
+
+    int keyAt (float x) const
+    {
+        const float w = juce::jmax (1.0f, (float) getWidth() - nameWidth());
+        return juce::jlimit (0, 127, (int) ((x - nameWidth()) / w * 128.0f));
+    }
+
+    void drawKeyboard (juce::Graphics& g, juce::Rectangle<float> area, float u) const
+    {
+        const float keyW = area.getWidth() / 128.0f;
         g.setColour (juce::Colour (0xffd8d8dc));
-        g.fillRect (keys);
+        g.fillRect (area);
         for (int k = 0; k < 128; ++k)
         {
             const int n = k % 12;
-            const float x = keys.getX() + (float) k * keyW;
-            if (n == 1 || n == 3 || n == 6 || n == 8 || n == 10)
+            const float x = area.getX() + (float) k * keyW;
+            const bool black = n == 1 || n == 3 || n == 6 || n == 8 || n == 10;
+            if (black)
             {
                 g.setColour (juce::Colour (0xff26272c));
-                g.fillRect (x, keys.getY(), keyW, keys.getHeight() * 0.55f);
+                g.fillRect (x, area.getY(), keyW, area.getHeight() * 0.6f);
             }
+            g.setColour (juce::Colours::black.withAlpha (0.25f));
+            g.drawVerticalLine ((int) x, n == 0 || n == 5 ? area.getY() : area.getY() + area.getHeight() * 0.6f, area.getBottom());
         }
         if (hoverKey >= 0)
         {
             g.setColour (juce::Colour (0xff36d8e6));
-            g.fillRect (keys.getX() + (float) hoverKey * keyW, keys.getY(), juce::jmax (2.0f, keyW), keys.getHeight());
+            g.fillRect (area.getX() + (float) hoverKey * keyW, area.getY(), juce::jmax (2.0f, keyW), area.getHeight());
         }
         g.setColour (juce::Colours::black);
-        g.setFont (juce::Font (juce::FontOptions (9.0f * unit, juce::Font::bold)));
+        g.setFont (juce::Font (juce::FontOptions (8.5f * u, juce::Font::bold)));
         for (int k = 0; k < 128; k += 12)
-            g.drawText (noteName (k), juce::Rectangle<float> (keys.getX() + (float) k * keyW + 1.0f,
-                                                             keys.getBottom() - 11.0f * unit, 30.0f * unit, 10.0f * unit),
+            g.drawText (noteName (k), juce::Rectangle<float> (area.getX() + (float) k * keyW + 1.0f,
+                                                             area.getBottom() - 10.0f * u, 28.0f * u, 10.0f * u),
                         juce::Justification::centredLeft);
-    }
-
-private:
-    int keyAt (float x) const
-    {
-        return juce::jlimit (0, 127, (int) (x / (float) juce::jmax (1, getWidth()) * 128.0f));
     }
 
     juce::String noteName (int n) const
@@ -134,4 +188,5 @@ private:
 
     MiSinteProcessor& proc;
     int hoverKey = -1;
+    int firstRow = 0;
 };

@@ -3170,30 +3170,31 @@ void MiSinteEditor::resized()
     placeNoiseValue (noiseRate,  602);
 
     // Visor y controles Sampler en columna central
-    samplerDisplay.setBounds (S (304), S (140), S (392), S (116));
-    smpModeBox.setBounds     (S (304), S (262), S (150), S (22));
-    smpWarpBtn.setBounds     (S (458), S (262), S (62),  S (22));
-    smpWarpModeBox.setBounds (S (524), S (262), S (86),  S (22));
-    smpSyncBtn.setBounds     (S (614), S (262), S (82),  S (22));
-    smpMiniMap.setBounds     (S (304), S (140), S (392), S (116));
+    // Pantalla grande; el selector de modo comparte la fila de los knobs
+    samplerDisplay.setBounds (S (304), S (140), S (392), S (142));
+    smpMiniMap.setBounds     (S (304), S (140), S (392), S (168)); // Multi no usa la fila Warp/Sync
+    smpWarpBtn.setBounds     (S (304), S (286), S (62),  S (22));
+    smpWarpModeBox.setBounds (S (370), S (286), S (86),  S (22));
+    smpSyncBtn.setBounds     (S (460), S (286), S (82),  S (22));
     smpSlicerBtn.setBounds   (S (538), S (262), S (76),  S (22));
-    smpSlChokeBtn.setBounds  (S (304), S (292), S (82),  S (22));
+    smpSlChokeBtn.setBounds  (S (546), S (286), S (82),  S (22));
+    smpSlHintLabel.setFont   (juce::Font (juce::FontOptions (8.5f * s)));
+    smpSlHintLabel.setBounds (S (630), S (286), S (66),  S (22));
+    smpModeBox.setBounds     (S (304), S (326), S (116), S (22));
 
     // Fila 2 clasica (Slicer OFF)
-    placeKnob (smpStart,    306, 288, 64, 46, s);
-    placeKnob (smpFormants, 374, 288, 64, 46, s);
-    smpWarpInfoLabel.setFont (juce::Font (juce::FontOptions (10.0f * s)));
-    smpWarpInfoLabel.setBounds (S (446), S (290), S (158), S (52));
+    placeKnob (smpStart,    426, 312, 64, 46, s);
+    placeKnob (smpFormants, 494, 312, 64, 46, s);
+    smpWarpInfoLabel.setFont (juce::Font (juce::FontOptions (9.0f * s)));
+    smpWarpInfoLabel.setBounds (S (562), S (310), S (134), S (30));
 
     // Fila 2 Modo Slicer (Slicer ON)
     smpSlModeBox.setBounds   (S (304), S (292), S (82), S (22));
-    smpSlHintLabel.setFont   (juce::Font (juce::FontOptions (8.5f * s)));
-    smpSlHintLabel.setBounds (S (304), S (316), S (82), S (20));
-    placeKnob (smpSlBase,  392, 286, 66, 36, s);
-    placeKnob (smpSlCount, 464, 286, 66, 36, s);
-    placeKnob (smpSlDecay, 536, 286, 66, 36, s);
-    smpSlResetBtn.setBounds  (S (610), S (292), S (86), S (22));
-    smpExpandBtn.setBounds   (S (610), S (316), S (86), S (20));
+    placeKnob (smpSlBase,  424, 312, 66, 36, s);
+    placeKnob (smpSlCount, 490, 312, 66, 36, s);
+    placeKnob (smpSlDecay, 556, 312, 66, 36, s);
+    smpSlResetBtn.setBounds  (S (626), S (314), S (70), S (20));
+    smpExpandBtn.setBounds   (S (626), S (340), S (70), S (20));
     smpBig.setBounds         (getLocalBounds());
     multiOpenBtn.setBounds   (S (586), S (292), S (110), S (22));
     multiPanel.setBounds     (0, 0, kDesignW, kDesignH);
