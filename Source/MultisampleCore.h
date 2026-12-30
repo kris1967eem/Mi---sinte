@@ -53,6 +53,7 @@ namespace msampler
         std::vector<Zone> zones;
         std::string name;
         bool edited = false;
+        int missingFiles = 0; // zonas guardadas cuyo audio no se encontro
         int velFade = 0; // ancho del crossfade entre capas de velocity
         mutable std::array<std::atomic<uint32_t>, 128> releaseCounter {};
         mutable std::array<std::atomic<uint32_t>, 128> rrCounter {};

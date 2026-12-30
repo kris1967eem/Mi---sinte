@@ -282,7 +282,7 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MiSinteProcessor)
 
     void publishMultisample (std::shared_ptr<const msampler::Instrument> instrument);
-    void loadedMultisample (std::shared_ptr<const msampler::Instrument> instrument);
+    void loadedMultisample (std::shared_ptr<const msampler::Instrument> instrument, const juce::String& keepXml = {});
     void enableMultisample();
     juce::CriticalSection multiEditLock; // serializa las ediciones (nunca en el hilo de audio)
     std::vector<std::shared_ptr<const msampler::Instrument>> multiHistory;

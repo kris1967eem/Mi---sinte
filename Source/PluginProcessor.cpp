@@ -905,7 +905,11 @@ void MiSinteProcessor::setStateInformation (const void* data, int size)
             {
                 const auto path = restored.getProperty ("multiPath").toString();
                 const auto xml = restored.getProperty ("multiState").toString();
-                const auto done = [this] (MultisampleLoader::InstrumentPtr i) { loadedMultisample (std::move (i)); };
+                const auto done = [this, xml] (MultisampleLoader::InstrumentPtr i)
+                {
+                    const bool incomplete = i != nullptr && i->missingFiles > 0;
+                    loadedMultisample (std::move (i), incomplete ? xml : juce::String());
+                };
                 const juce::ScopedLock sl (multiEditLock);
                 multiPath = path;
                 multiStateXml = xml;
@@ -1341,11 +1345,14 @@ void MiSinteProcessor::publishMultisample (std::shared_ptr<const msampler::Instr
 }
 
 // Instrumento recien cargado o vaciado
-void MiSinteProcessor::loadedMultisample (std::shared_ptr<const msampler::Instrument> instrument)
+void MiSinteProcessor::loadedMultisample (std::shared_ptr<const msampler::Instrument> instrument, const juce::String& keepXml)
 {
     const juce::ScopedLock sl (multiEditLock);
     multiHistory.clear();
-    multiStateXml = instrument != nullptr ? MultisampleLoader::toXml (*instrument) : juce::String();
+    if (keepXml.isNotEmpty())
+        multiStateXml = keepXml;
+    else
+        multiStateXml = instrument != nullptr ? MultisampleLoader::toXml (*instrument) : juce::String();
     publishMultisample (std::move (instrument));
 }
 
@@ -1389,13 +1396,13 @@ void MiSinteProcessor::openMultisampleFile (const juce::File& file)
     const auto xml = file.loadFileAsString();
     if (xml.isEmpty())
         return;
+    const auto dir = file.getParentDirectory();
+    multiLoader.restore (xml, [this] (MultisampleLoader::InstrumentPtr i)
     {
         const juce::ScopedLock sl (multiEditLock);
         multiPath.clear();
-        multiStateXml.clear();
-    }
-    const auto dir = file.getParentDirectory();
-    multiLoader.restore (xml, [this] (MultisampleLoader::InstrumentPtr i) { loadedMultisample (std::move (i)); }, dir);
+        loadedMultisample (std::move (i));
+    }, dir);
     enableMultisample();
 }
 
@@ -1412,13 +1419,12 @@ void MiSinteProcessor::enableMultisample()
 
 void MiSinteProcessor::loadMultisampleFolder (const juce::File& folder, bool enableUnit)
 {
+    multiLoader.load (folder, multiMiddleC.load(), [this, folder] (MultisampleLoader::InstrumentPtr i)
     {
         const juce::ScopedLock sl (multiEditLock);
         multiPath = folder.getFullPathName();
-        multiStateXml.clear();
-    }
-    multiLoader.load (folder, multiMiddleC.load(),
-                      [this] (MultisampleLoader::InstrumentPtr i) { loadedMultisample (std::move (i)); });
+        loadedMultisample (std::move (i));
+    });
     if (enableUnit)
         enableMultisample();
 }

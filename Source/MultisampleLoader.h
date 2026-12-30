@@ -313,6 +313,7 @@ private:
             inst->zones.push_back (msampler::clampZone (z));
         }
 
+        inst->missingFiles = missing;
         juce::String msg = juce::String ((int) inst->zones.size()) + " zones";
         if (missing > 0) msg << " | " << missing << " missing files";
         if (! cancelled (id))
