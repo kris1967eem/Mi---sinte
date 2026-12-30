@@ -542,6 +542,331 @@ private:
     float panGLL = 1.0f, panGLR = 0.0f, panGRL = 0.0f, panGRR = 1.0f;
 };
 
+class NoiseVoiceEngine
+{
+public:
+    enum NoiseType { White = 0, Pink, Brown, Blue, Vinyl, SampleAndHold };
+
+    void setVoiceSeed (std::uint32_t seed) noexcept
+    {
+        voiceSeed = hash32 (seed ^ 0x517cc1b7u);
+    }
+
+    void setSampleRate (double sr)
+    {
+        if (sr > 0.0)
+        {
+            sampleRate = sr;
+            ampEnv.setSampleRate (sr);
+            filtEnv.setSampleRate (sr);
+            filter.prepare (sr);
+        }
+    }
+
+    void reset()
+    {
+        active = false;
+        ampEnv.reset();
+        filtEnv.reset();
+        filter.reset();
+        ch[0] = ChannelState();
+        ch[1] = ChannelState();
+        shPhase = 0.0;
+        shValL = shValR = 0.0f;
+    }
+
+    bool isActive() const noexcept { return active && ampEnv.isActive(); }
+
+    void setLegatoNote (int midiNote, float velocity) noexcept
+    {
+        baseNote = midiNote;
+        velGain = std::clamp (velocity, 0.0f, 1.0f);
+    }
+
+    void startNote (int midiNote, float velocity, const NoiseParams& p)
+    {
+        baseNote = midiNote;
+        velGain = std::clamp (velocity, 0.0f, 1.0f);
+        active = true;
+
+        ++triggerCount;
+        const std::uint32_t h = hash32 (voiceSeed
+                                        ^ (triggerCount * 0x9e3779b9u)
+                                        ^ (static_cast<std::uint32_t> (midiNote + 1) * 0x85ebca6bu));
+        rngL = h;
+        rngR = hash32 (h ^ 0xa511e9b3u);
+
+        ch[0] = ChannelState();
+        ch[1] = ChannelState();
+        filter.reset();
+        shPhase = 0.0;
+        shValL = nextWhite (rngL) * 0.65f;
+        shValR = nextWhite (rngR) * 0.65f;
+
+        ampEnv.reset();
+        filtEnv.reset();
+        if (p.attack != nullptr && p.decay != nullptr && p.sustain != nullptr && p.release != nullptr)
+            ampEnv.setParameters (p.attack->load (std::memory_order_relaxed),
+                                  p.decay->load (std::memory_order_relaxed),
+                                  p.sustain->load (std::memory_order_relaxed),
+                                  p.release->load (std::memory_order_relaxed));
+        if (p.fattack != nullptr && p.fdecay != nullptr && p.fsustain != nullptr && p.frelease != nullptr)
+            filtEnv.setParameters (p.fattack->load (std::memory_order_relaxed),
+                                   p.fdecay->load (std::memory_order_relaxed),
+                                   p.fsustain->load (std::memory_order_relaxed),
+                                   p.frelease->load (std::memory_order_relaxed));
+        ampEnv.noteOn();
+        filtEnv.noteOn();
+    }
+
+    void noteOff (bool allowTailOff)
+    {
+        if (! active)
+            return;
+        if (allowTailOff)
+        {
+            ampEnv.noteOff();
+            filtEnv.noteOff();
+        }
+        else
+        {
+            reset();
+        }
+    }
+
+    void renderChunk (const NoiseParams& p, juce::AudioBuffer<float>& out,
+                      int startPos, int chunk, bool publishDisplay) noexcept
+    {
+        if (! isActive())
+        {
+            reset();
+            return;
+        }
+
+        const bool enabled = (p.on != nullptr) && (p.on->load (std::memory_order_relaxed) > 0.5f);
+        if (! enabled)
+        {
+            reset();
+            return;
+        }
+
+        const int numCh = out.getNumChannels();
+        if (startPos < 0 || chunk <= 0 || numCh < 1 || startPos + chunk > out.getNumSamples())
+            return;
+
+        if (p.attack != nullptr && p.decay != nullptr && p.sustain != nullptr && p.release != nullptr)
+            ampEnv.setParameters (p.attack->load (std::memory_order_relaxed),
+                                  p.decay->load (std::memory_order_relaxed),
+                                  p.sustain->load (std::memory_order_relaxed),
+                                  p.release->load (std::memory_order_relaxed));
+        if (p.fattack != nullptr && p.fdecay != nullptr && p.fsustain != nullptr && p.frelease != nullptr)
+            filtEnv.setParameters (p.fattack->load (std::memory_order_relaxed),
+                                   p.fdecay->load (std::memory_order_relaxed),
+                                   p.fsustain->load (std::memory_order_relaxed),
+                                   p.frelease->load (std::memory_order_relaxed));
+
+        const float vol       = (p.vol != nullptr)      ? p.vol->load (std::memory_order_relaxed)      : 0.7f;
+        const int type        = (p.type != nullptr)     ? static_cast<int> (p.type->load (std::memory_order_relaxed)) : 0;
+        const float lpHz      = (p.lp != nullptr)       ? p.lp->load (std::memory_order_relaxed)       : 20000.0f;
+        const float hpHz      = (p.hp != nullptr)       ? p.hp->load (std::memory_order_relaxed)       : 20.0f;
+        const float width     = ((p.width != nullptr)   ? std::clamp (p.width->load (std::memory_order_relaxed), 0.0f, 1.0f) : 1.0f) * 1.4f;
+        const float rateHz    = (p.rate != nullptr)     ? p.rate->load (std::memory_order_relaxed)     : 1000.0f;
+        const int ftype       = (p.ftype != nullptr)    ? static_cast<int> (p.ftype->load (std::memory_order_relaxed)) : 0;
+        const double cutBase  = (p.cutoff != nullptr)   ? static_cast<double> (p.cutoff->load (std::memory_order_relaxed)) : 12000.0;
+        const double reso     = (p.resonance != nullptr)? static_cast<double> (p.resonance->load (std::memory_order_relaxed)) : 0.0;
+        const double envAmt   = (p.envamt != nullptr)   ? static_cast<double> (p.envamt->load (std::memory_order_relaxed)) : 0.0;
+        const double keyTrack = (p.keytrack != nullptr) ? static_cast<double> (p.keytrack->load (std::memory_order_relaxed)) : 0.0;
+        const double driveDb  = (p.drive != nullptr)    ? static_cast<double> (p.drive->load (std::memory_order_relaxed)) : 0.0;
+        const double morphVal = (p.morph != nullptr)    ? static_cast<double> (p.morph->load (std::memory_order_relaxed)) : 0.0;
+        filter.setDrive (driveDb);
+
+        updateToneFilters (lpHz, hpHz);
+
+        const double shInc = static_cast<double> (std::clamp (rateHz, 20.0f, 20000.0f)) / sampleRate;
+        const float vinylProb = std::clamp ((rateHz - 20.0f) / 19980.0f, 0.01f, 1.0f) * 0.0035f;
+
+        float* outL = out.getWritePointer (0);
+        float* outR = (numCh > 1) ? out.getWritePointer (1) : nullptr;
+
+        for (int i = 0; i < chunk; ++i)
+        {
+            const float env  = ampEnv.getNextSample();
+            const float fenv = filtEnv.getNextSample();
+            if (! ampEnv.isActive())
+            {
+                reset();
+                break;
+            }
+
+            if (i == 0)
+            {
+                const double mod = std::pow (2.0, envAmt * 7.0 * static_cast<double> (fenv));
+                const double keyOctaves = ((static_cast<double> (baseNote) - 60.0) / 12.0) * keyTrack;
+                const double fc = std::clamp (cutBase * mod * std::exp2 (keyOctaves), 20.0, 0.45 * sampleRate);
+                filter.setCustomStore (p.customStore);
+                filter.setCustomMorph (morphVal);
+                filter.setParams (ftype, fc, reso);
+
+                if (publishDisplay && p.dispFilter != nullptr)
+                {
+                    p.dispFilter->cutoff.store (static_cast<float> (fc), std::memory_order_relaxed);
+                    p.dispFilter->reso.store (static_cast<float> (reso), std::memory_order_relaxed);
+                    p.dispFilter->morph.store (static_cast<float> (morphVal), std::memory_order_relaxed);
+                    p.dispFilter->writes.fetch_add (1, std::memory_order_relaxed);
+                }
+            }
+
+            float l = 0.0f, r = 0.0f;
+            const float wL = nextWhite (rngL);
+            const float wR = nextWhite (rngR);
+
+            switch (type)
+            {
+                case White:
+                    l = wL * 0.55f;
+                    r = wR * 0.55f;
+                    break;
+                case Pink:
+                    l = nextPink (ch[0], wL) * 0.45f;
+                    r = nextPink (ch[1], wR) * 0.45f;
+                    break;
+                case Brown:
+                    ch[0].brown = (ch[0].brown + 0.035f * wL) / 1.035f;
+                    ch[1].brown = (ch[1].brown + 0.035f * wR) / 1.035f;
+                    l = ch[0].brown * 2.8f;
+                    r = ch[1].brown * 2.8f;
+                    break;
+                case Blue:
+                    l = (wL - ch[0].prevWhite) * 0.42f;
+                    r = (wR - ch[1].prevWhite) * 0.42f;
+                    ch[0].prevWhite = wL;
+                    ch[1].prevWhite = wR;
+                    break;
+                case Vinyl:
+                {
+                    const float baseL = nextPink (ch[0], wL) * 0.12f;
+                    const float baseR = nextPink (ch[1], wR) * 0.12f;
+                    float popL = 0.0f, popR = 0.0f;
+                    if ((nextWhite (rngL) * 0.5f + 0.5f) < vinylProb) popL = nextWhite (rngL) * 0.85f;
+                    if ((nextWhite (rngR) * 0.5f + 0.5f) < vinylProb) popR = nextWhite (rngR) * 0.85f;
+                    ch[0].crackle = ch[0].crackle * 0.82f + popL;
+                    ch[1].crackle = ch[1].crackle * 0.82f + popR;
+                    l = baseL + ch[0].crackle;
+                    r = baseR + ch[1].crackle;
+                    break;
+                }
+                case SampleAndHold:
+                default:
+                    shPhase += shInc;
+                    if (shPhase >= 1.0)
+                    {
+                        shPhase -= std::floor (shPhase);
+                        shValL = wL * 0.65f;
+                        shValR = wR * 0.65f;
+                    }
+                    l = shValL;
+                    r = shValR;
+                    break;
+            }
+
+            const float mid  = 0.5f * (l + r);
+            const float side = 0.5f * (l - r) * width;
+            l = processToneFilters (ch[0], mid + side);
+            r = processToneFilters (ch[1], mid - side);
+
+            float outLVal = 0.0f, outRVal = 0.0f;
+            filter.processStereo (static_cast<double> (l), static_cast<double> (r), outLVal, outRVal);
+
+            // El PAN global de NOISE se aplica en el bus de PluginProcessor.cpp
+            const float g = env * velGain * vol * 0.42f;
+            outL[startPos + i] += outLVal * g;
+            if (outR != nullptr)
+                outR[startPos + i] += outRVal * g;
+        }
+    }
+
+private:
+    struct ChannelState
+    {
+        float b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+        float brown = 0.0f, prevWhite = 0.0f, crackle = 0.0f;
+        float lp1 = 0.0f, lp2 = 0.0f, hp1 = 0.0f, hp2 = 0.0f;
+    };
+
+    static std::uint32_t hash32 (std::uint32_t x) noexcept
+    {
+        x ^= x >> 16;
+        x *= 0x7feb352du;
+        x ^= x >> 15;
+        x *= 0x846ca68bu;
+        x ^= x >> 16;
+        return (x == 0u) ? 0x6d2b79f5u : x;
+    }
+
+    static float nextWhite (std::uint32_t& state) noexcept
+    {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        return static_cast<float> (static_cast<std::int32_t> (state)) * (1.0f / 2147483648.0f);
+    }
+
+    static float nextPink (ChannelState& s, float w) noexcept
+    {
+        s.b0 = 0.99886f * s.b0 + w * 0.0555179f;
+        s.b1 = 0.99332f * s.b1 + w * 0.0750759f;
+        s.b2 = 0.96900f * s.b2 + w * 0.1538520f;
+        s.b3 = 0.86650f * s.b3 + w * 0.3104856f;
+        s.b4 = 0.55000f * s.b4 + w * 0.5329522f;
+        s.b5 = -0.7616f * s.b5 - w * 0.0168980f;
+        const float pink = s.b0 + s.b1 + s.b2 + s.b3 + s.b4 + s.b5 + s.b6 + w * 0.5362f;
+        s.b6 = w * 0.115926f;
+        return pink * 0.18f;
+    }
+
+    void updateToneFilters (float lpHz, float hpHz) noexcept
+    {
+        const double fcLp = std::clamp (static_cast<double> (lpHz), 60.0, 0.48 * sampleRate);
+        const double gLp = std::tan (ns_dsp::kPi * fcLp / sampleRate);
+        lpG = static_cast<float> (gLp / (1.0 + gLp));
+
+        const double fcHp = std::clamp (static_cast<double> (hpHz), 20.0, 0.45 * sampleRate);
+        const double gHp = std::tan (ns_dsp::kPi * fcHp / sampleRate);
+        hpG = static_cast<float> (gHp / (1.0 + gHp));
+    }
+
+    float processToneFilters (ChannelState& s, float x) const noexcept
+    {
+        float v = (x - s.lp1) * lpG;
+        float y = v + s.lp1; s.lp1 = y + v;
+        v = (y - s.lp2) * lpG;
+        y = v + s.lp2; s.lp2 = y + v;
+
+        float vh = (y - s.hp1) * hpG;
+        float lp = vh + s.hp1; s.hp1 = lp + vh;
+        float h1 = y - lp;
+
+        vh = (h1 - s.hp2) * hpG;
+        lp = vh + s.hp2; s.hp2 = lp + vh;
+        return h1 - lp;
+    }
+
+    double sampleRate = 44100.0;
+    ChannelState ch[2];
+    ns_dsp::Env ampEnv, filtEnv;
+    CreativeFilter filter;
+    std::uint32_t voiceSeed = 0x12345678u;
+    std::uint32_t triggerCount = 0u;
+    std::uint32_t rngL = 0x12345678u;
+    std::uint32_t rngR = 0x9abcdef1u;
+    double shPhase = 0.0;
+    float shValL = 0.0f, shValR = 0.0f;
+    float lpG = 0.9f, hpG = 0.01f;
+    int baseNote = 60;
+    float velGain = 1.0f;
+    bool active = false;
+};
+
 struct TransientCandidate
 {
     float pos01 = 0.0f;

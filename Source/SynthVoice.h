@@ -127,6 +127,10 @@ struct OscUnitParams
 struct VoiceParams
 {
     OscUnitParams units[diffrakt::kNumLayers][diffrakt::kNumOscKinds];
+    NoiseParams noise;
+    juce::AudioBuffer<float>* noiseBusBuffer = nullptr;
+    const std::atomic<int>*   noiseArpRoute  = nullptr;   // 0=NONE, 1..4=ARP 1..4
+
     SamplerParams sampler;
     juce::AudioBuffer<float>* samplerBusBuffer = nullptr;
     const std::atomic<int>*   samplerArpRoute  = nullptr;   // 0=NONE, 1..4=ARP 1..4
@@ -494,12 +498,25 @@ public:
         samplerEngine.setInstrument (std::move (instrument));
     }
 
+    void setNoiseVoiceSeed (std::uint32_t seed) noexcept { noiseEngine.setVoiceSeed (seed); }
+    bool isNoiseActiveForDisplay() const noexcept { return noiseEngine.isActive(); }
+    void setNoiseDisplayOwner (bool owner) noexcept { noiseDispOwner = owner; }
+
+    void releaseNoiseIfStream (int oldStream)
+    {
+        if (ownerStream != oldStream)
+            return;
+        if (noiseEngine.isActive())
+            noiseEngine.noteOff (true);
+    }
+
     bool isSamplerActiveForDisplay() const noexcept { return samplerEngine.isActive(); }
 
     void clearDisplayOwnership() noexcept
     {
         for (auto& row : unitDispOwner)
             row.fill (false);
+        noiseDispOwner = false;
         samplerDispOwner = false;
         msegDispOwner = false;
     }
@@ -530,6 +547,8 @@ public:
         arpSlideOverrideSec = slideOverrideSec;
         msegVelocity = velocity;
         msegNote = midiNote;
+        if (noiseEngine.isActive())
+            noiseEngine.setLegatoNote (midiNote, velocity);
         params.lastNote->store ((float) midiNote);
     }
 
@@ -567,6 +586,7 @@ public:
         juce::SynthesiserVoice::setCurrentPlaybackSampleRate (newRate);
         if (newRate > 0.0)
         {
+            noiseEngine.setSampleRate (newRate);
             samplerEngine.setSampleRate (newRate);
 
             for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
@@ -701,6 +721,18 @@ public:
             }
         }
 
+        const bool noiseRouteMatches = matchesStream (params.noiseArpRoute, ownerStream);
+        const bool noiseOn = noiseRouteMatches && (params.noise.on != nullptr) && (params.noise.on->load (std::memory_order_relaxed) > 0.5f);
+        if (noiseOn)
+        {
+            anyActive = true;
+            noiseEngine.startNote (midiNote, velocity, params.noise);
+        }
+        else
+        {
+            noiseEngine.reset();
+        }
+
         const bool smpRouteMatches = matchesStream (params.samplerArpRoute, ownerStream);
         const bool smpOn = smpRouteMatches && (params.sampler.on != nullptr) && (params.sampler.on->load (std::memory_order_relaxed) > 0.5f);
         if (smpOn)
@@ -775,6 +807,7 @@ public:
                         rt.filterAdsr.noteOff();
                     }
                 }
+            noiseEngine.noteOff (true);
             samplerEngine.noteOff (true, params.sampler);
         }
         else
@@ -793,6 +826,7 @@ public:
                     if (osc == diffrakt::OscGRA)
                         granEngines[(size_t) layer].reset();
                 }
+            noiseEngine.reset();
             samplerEngine.reset();
             arpSlideOverrideSec = -1.0f;
             clearCurrentNote();
@@ -931,6 +965,18 @@ public:
                 }
             }
 
+            if (noiseEngine.isActive())
+            {
+                if (! matchesStream (params.noiseArpRoute, ownerStream))
+                    noiseEngine.noteOff (true);
+
+                auto& targetBuf = (params.noiseBusBuffer != nullptr && params.noiseBusBuffer->getNumSamples() >= out.getNumSamples())
+                                      ? *params.noiseBusBuffer
+                                      : out;
+                noiseEngine.renderChunk (params.noise, targetBuf, startSample + blockOff, chunk,
+                                         noiseDispOwner && (blockOff + chunk >= numSamples));
+            }
+
             if (samplerEngine.isActive())
             {
                 if (! matchesStream (params.samplerArpRoute, ownerStream))
@@ -944,7 +990,7 @@ public:
             }
         }
 
-        bool anyAlive = samplerEngine.isActive();
+        bool anyAlive = noiseEngine.isActive() || samplerEngine.isActive();
         for (int layer = 0; layer < diffrakt::kNumLayers && ! anyAlive; ++layer)
             for (int osc = 0; osc < diffrakt::kNumOscKinds && ! anyAlive; ++osc)
             {
@@ -1817,6 +1863,7 @@ private:
     std::array<std::shared_ptr<const resynth::Analysis>, diffrakt::kNumLayers> rsHeld;
     std::array<double, diffrakt::kNumLayers> rsPlayhead {};
     std::array<bool, diffrakt::kNumLayers> rsNeedStart {};
+    NoiseVoiceEngine noiseEngine;
     SamplerVoiceEngine samplerEngine;
 
     LfoCfg lfo[kNumLfos];
@@ -1848,6 +1895,7 @@ private:
     int noteId = 0;
 
     std::array<std::array<bool, diffrakt::kNumOscKinds>, diffrakt::kNumLayers> unitDispOwner {};
+    bool noiseDispOwner = false;
     bool samplerDispOwner = false;
     bool msegDispOwner = false;
 

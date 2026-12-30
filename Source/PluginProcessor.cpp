@@ -172,6 +172,9 @@ MiSinteProcessor::MiSinteProcessor()
             unitFxRaws[nIdx][(size_t) fx] = apvts.getRawParameterValue ("noise_fx" + juce::String (fx));
         for (int fx = 0; fx < 10; ++fx)
             unitFxAmtRaws[nIdx][(size_t) fx] = apvts.getRawParameterValue ("noise_fxmix" + juce::String (fx));
+        vp.noise          = noiseParams;
+        vp.noiseBusBuffer = &unitBusBuffers[nIdx];
+        vp.noiseArpRoute  = arpSystem.getNoiseRoutePtr();
     }
 
     vp.sampler.on              = apvts.getRawParameterValue ("smp_on");
@@ -279,7 +282,11 @@ MiSinteProcessor::MiSinteProcessor()
     effectChain.setModule (EffectId::Compressor, std::make_unique<CompressorModule> (apvts));
 
     for (int i = 0; i < kNumVoices; ++i)
-        synth.addVoice (new SynthVoice (vp));
+    {
+        auto* v = new SynthVoice (vp);
+        v->setNoiseVoiceSeed (static_cast<std::uint32_t> (i + 1));
+        synth.addVoice (v);
+    }
 
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
     {
@@ -473,19 +480,8 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         if (b.getNumSamples() >= numSamples)
             b.clear (0, numSamples);
 
-    const bool noiseOn = (noiseParams.on != nullptr) && (noiseParams.on->load (std::memory_order_relaxed) > 0.5f);
     arpNoiseMidi.clear();
     arpSystem.processBlock (synth, buffer, midi, transport, maxPoly, arpNoiseMidi);
-    noiseEngine.processMidi (arpNoiseMidi, noiseOn);
-
-    {
-        const size_t nIdx = (size_t) (diffrakt::kNumLayers * diffrakt::kNumOscKinds);
-        if (unitBusBuffers[nIdx].getNumSamples() >= numSamples)
-        {
-            juce::AudioBuffer<float> noiseView (unitBusBuffers[nIdx].getArrayOfWritePointers(), 2, numSamples);
-            noiseEngine.process (noiseView, noiseParams);
-        }
-    }
 
     // Audicion lock-free al pinchar sobre una slice (funciona incluso con el DAW parado)
     {
