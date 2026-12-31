@@ -64,17 +64,21 @@ public:
         g.fillRect (area);
 
         const auto inst = proc.getMultisample();
-        auto header = area.removeFromTop (16.0f * u);
-        juce::String title = inst != nullptr ? juce::String::fromUTF8 (inst->name.c_str()) + "  -  " : juce::String();
-        title << proc.getMultisampleStatus();
-        if (hoverKey >= 0)
-            title = "DROP AT " + noteName (hoverKey);
-        g.setColour (juce::Colours::white);
-        g.setFont (juce::Font (juce::FontOptions (10.5f * u)));
-        g.drawText (title, header.reduced (4.0f * u, 0.0f), juce::Justification::centredLeft);
+        auto keys = area.removeFromTop (30.0f * u);
+        const auto corner = keys.removeFromLeft (nameWidth());
 
-        auto keys = area.removeFromTop (28.0f * u);
-        keys.removeFromLeft (nameWidth());
+        // Solo avisos temporales o problemas, en el hueco junto al teclado
+        const auto status = proc.getMultisampleStatus();
+        juce::String notice;
+        if (hoverKey >= 0)
+            notice = "DROP AT " + noteName (hoverKey);
+        else if (status.startsWith ("Loading") || status.startsWith ("Error"))
+            notice = status;
+        else if (status.contains ("missing") || status.contains ("did not fit"))
+            notice = "Some files missing";
+        g.setColour (juce::Colours::white);
+        g.setFont (juce::Font (juce::FontOptions (9.5f * u)));
+        g.drawFittedText (notice, corner.reduced (3.0f * u).toNearestInt(), juce::Justification::centredLeft, 2);
         drawKeyboard (g, keys, u);
         area.removeFromTop (2.0f * u);
 

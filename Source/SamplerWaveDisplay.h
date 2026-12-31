@@ -104,10 +104,13 @@ public:
     void paint (juce::Graphics& g) override
     {
         const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
-        g.setColour (juce::Colour (0xff0b0e16));
-        g.fillRoundedRectangle (bounds, 6.0f);
-        g.setColour (dragHover ? juce::Colour (0xff36d8e6) : juce::Colour (0xff2b466b));
-        g.drawRoundedRectangle (bounds, 6.0f, dragHover ? 2.2f : 1.1f);
+        g.setColour (juce::Colour (0xff15161a));
+        g.fillRect (bounds);
+        if (dragHover)
+        {
+            g.setColour (juce::Colour (0xff36d8e6));
+            g.drawRect (bounds, 2.2f);
+        }
 
         const auto data     = getSamplerData ? getSamplerData() : nullptr;
         const bool isOn     = (onRaw != nullptr) && (onRaw->load (std::memory_order_relaxed) > 0.5f);
@@ -131,8 +134,8 @@ public:
         g.drawText (title, 8, 4, 114, 16, juce::Justification::centredLeft, true);
 
         const auto waveArea = getWaveArea();
-        g.setColour (juce::Colour (0xff07090f));
-        g.fillRoundedRectangle (waveArea, 4.0f);
+        g.setColour (juce::Colour (0xff1f2126));
+        g.fillRect (waveArea);
 
         if (data == nullptr || data->numSamples < 8)
         {

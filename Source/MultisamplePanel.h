@@ -4,6 +4,27 @@
 #include <vector>
 #include "PluginProcessor.h"
 
+// Caja numerica: un control rotatorio por dentro (admite arrastrar arriba/abajo y a los lados)
+class MultiValueBoxLookAndFeel final : public juce::LookAndFeel_V4
+{
+public:
+    void drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height, float position,
+                           float, float, juce::Slider& s) override
+    {
+        const juce::Rectangle<float> r ((float) x, (float) y, (float) width, (float) height);
+        const float alpha = s.isEnabled() ? 1.0f : 0.35f;
+        g.setColour (juce::Colour (0xff1f2126));
+        g.fillRect (r);
+        g.setColour (juce::Colour (0xff36d8e6).withAlpha (0.25f * alpha));
+        g.fillRect (r.withWidth (r.getWidth() * position));
+        g.setColour (juce::Colours::white.withAlpha (0.3f * alpha));
+        g.drawRect (r, 1.0f);
+        g.setColour (juce::Colours::white.withAlpha (alpha));
+        g.setFont (juce::Font (juce::FontOptions (14.0f, juce::Font::bold)));
+        g.drawText (s.getTextFromValue (s.getValue()), r, juce::Justification::centred);
+    }
+};
+
 // Editor de zonas al estilo Sampler: teclado arriba, una fila por muestra,
 // forma de onda con bucle abajo. Se dibuja a 1000 x 656 y el editor lo escala.
 class MultisamplePanel final : public juce::Component,
@@ -59,7 +80,10 @@ public:
         {
             auto& s = sliders[(size_t) f];
             auto& l = labels[(size_t) f];
-            s.setSliderStyle (juce::Slider::LinearBar);
+            s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+            s.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+            if (f != kGain)
+                s.setLookAndFeel (&valueBoxLook);
             if (f == kGain)
             {
                 s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
@@ -76,6 +100,8 @@ public:
                 };
             }
             s.setRange (lo[f], hi[f], f == 5 ? 0.1 : 1.0);
+            if (f != kGain) // unos 5 pixeles de arrastre por paso
+                s.setMouseDragSensitivity (juce::jmax (250, (int) (hi[f] - lo[f]) * 5));
             s.onDragStart = [this] { dragPushed = false; sliderDragging = true; };
             s.onDragEnd = [this] { sliderDragging = false; };
             s.onValueChange = [this, f] { sliderChanged (f); };
@@ -105,7 +131,12 @@ public:
         startTimerHz (10);
     }
 
-    ~MultisamplePanel() override { scroll.removeListener (this); }
+    ~MultisamplePanel() override
+    {
+        scroll.removeListener (this);
+        for (auto& s : sliders)
+            s.setLookAndFeel (nullptr);
+    }
 
     bool isInterestedInFileDrag (const juce::StringArray& paths) override
     {
@@ -774,6 +805,7 @@ private:
     juce::ComboBox modeBox, dirBox;
     juce::Slider zoom;
     juce::ScrollBar scroll { true };
+    MultiValueBoxLookAndFeel valueBoxLook; // declarado antes que los sliders
     std::array<juce::Slider, kFields> sliders;
     std::array<juce::Label, kFields> labels;
     std::unique_ptr<juce::FileChooser> chooser;
