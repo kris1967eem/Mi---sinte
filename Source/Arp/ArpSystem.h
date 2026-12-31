@@ -15,7 +15,7 @@ namespace arp_core
     public:
         void setMaxPolyphony (int maxVoices) noexcept
         {
-            maxPoly = std::clamp (maxVoices, 1, 16);
+            maxPoly = std::clamp (maxVoices, 1, 32);
         }
 
         void noteOnStream (int stream, int midiChannel, int midiNote, float vel1, float vel2, float slideSec)
