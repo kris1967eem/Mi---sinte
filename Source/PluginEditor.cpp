@@ -1478,8 +1478,8 @@ void MiSinteEditor::rebindActiveUnit()
     oscKldBtn.setToggleState (activeOscTab == diffrakt::OscKLD, juce::dontSendNotification);
     oscNsBtn.setToggleState  (activeOscTab == kTabNs, juce::dontSendNotification);
 
-    nsNoiseBtn.setToggleState (nsSubTab == 0, juce::dontSendNotification);
-    nsSmpBtn.setToggleState   (nsSubTab == 1, juce::dontSendNotification);
+    nsNoiseBtn.setToggleState (activeOscTab == kTabNs && nsSubTab == 0, juce::dontSendNotification);
+    nsSmpBtn.setToggleState   (activeOscTab == kTabNs && nsSubTab == 1, juce::dontSendNotification);
 
     for (int k = 0; k < diffrakt::kNumOscKinds; ++k)
     {
@@ -2271,10 +2271,18 @@ void MiSinteEditor::updateOscVisibility()
     granKeyBtn.setVisible   (onOsc && isGra);
     granLoadBtn.setVisible  (onOsc && isGra);
 
-    nsNoiseLedBtn.setVisible (onOsc && isNs);
-    nsNoiseBtn.setVisible    (onOsc && isNs);
-    nsSmpLedBtn.setVisible   (onOsc && isNs);
-    nsSmpBtn.setVisible      (onOsc && isNs);
+    // NOISE y SAMPLER estan siempre en la fila de generadores
+    nsNoiseLedBtn.setVisible (onOsc);
+    nsNoiseBtn.setVisible    (onOsc);
+    nsSmpLedBtn.setVisible   (onOsc);
+    nsSmpBtn.setVisible      (onOsc);
+
+    // Sustituidos u ocultos: N/S, SP y KLD (el motor se conserva)
+    oscNsBtn.setVisible (false);
+    oscSpBtn.setVisible (false);
+    oscKldBtn.setVisible (false);
+    oscLedBtn[diffrakt::OscSP].setVisible (false);
+    oscLedBtn[diffrakt::OscKLD].setVisible (false);
 
     noiseScopeDisplay.setVisible   (onOsc && isNoise);
     noiseScopeFreezeBtn.setVisible (onOsc && isNoise);
@@ -3002,12 +3010,6 @@ void MiSinteEditor::paint (juce::Graphics& g)
         // Columna central: visor y controles propios del oscilador (x = 292, w = 416)
         drawGlassPanel (292, 82, 416, 294, {});
 
-        if (cachedNoiseOn || cachedSmpOn)
-        {
-            g.setColour (kOrange);
-            g.fillEllipse ((float) S (700), (float) S (87), 4.5f * s, 4.5f * s);
-        }
-
         // Columna derecha: FILTER (x = 716, w = 272)
         drawGlassPanel (716, 82, 272, 294, isNoise ? "NOISE FILTER" : (isSampler ? "SAMPLER FILTER" : "FILTER"));
 
@@ -3125,26 +3127,19 @@ void MiSinteEditor::resized()
 
     // --- Columna central: Pestanas de motor (x = 292, w = 416) ---
     oscLedBtn[0].setBounds (S (298), S (90), S (10), S (18));
-    oscVaBtn.setBounds     (S (309), S (89), S (34), S (20));
-    oscLedBtn[1].setBounds (S (346), S (90), S (10), S (18));
-    oscWtBtn.setBounds     (S (357), S (89), S (34), S (20));
-    oscLedBtn[2].setBounds (S (394), S (90), S (10), S (18));
-    oscFmBtn.setBounds     (S (405), S (89), S (34), S (20));
-    oscLedBtn[3].setBounds (S (442), S (90), S (10), S (18));
-    oscGraBtn.setBounds    (S (453), S (89), S (38), S (20));
-    oscLedBtn[4].setBounds (S (494), S (90), S (10), S (18));
-    oscSpBtn.setBounds     (S (505), S (89), S (34), S (20));
-    oscLedBtn[5].setBounds (S (542), S (90), S (10), S (18));
-    oscFrkBtn.setBounds    (S (553), S (89), S (38), S (20));
-    oscLedBtn[6].setBounds (S (594), S (90), S (10), S (18));
-    oscKldBtn.setBounds    (S (605), S (89), S (38), S (20));
-    oscNsBtn.setBounds     (S (648), S (89), S (52), S (20));
-
-    // --- Sub-conmutador N/S en columna central ---
-    nsNoiseLedBtn.setBounds (S (320), S (116), S (14), S (18));
-    nsNoiseBtn.setBounds    (S (336), S (115), S (120), S (20));
-    nsSmpLedBtn.setBounds   (S (504), S (116), S (14), S (18));
-    nsSmpBtn.setBounds      (S (520), S (115), S (130), S (20));
+    oscVaBtn.setBounds     (S (309), S (89), S (32), S (20));
+    oscLedBtn[1].setBounds (S (347), S (90), S (10), S (18));
+    oscWtBtn.setBounds     (S (358), S (89), S (32), S (20));
+    oscLedBtn[2].setBounds (S (396), S (90), S (10), S (18));
+    oscFmBtn.setBounds     (S (407), S (89), S (32), S (20));
+    oscLedBtn[3].setBounds (S (445), S (90), S (10), S (18));
+    oscGraBtn.setBounds    (S (456), S (89), S (36), S (20));
+    oscLedBtn[5].setBounds (S (498), S (90), S (10), S (18));
+    oscFrkBtn.setBounds    (S (509), S (89), S (36), S (20));
+    nsNoiseLedBtn.setBounds (S (551), S (90), S (10), S (18));
+    nsNoiseBtn.setBounds    (S (562), S (89), S (52), S (20));
+    nsSmpLedBtn.setBounds   (S (620), S (90), S (10), S (18));
+    nsSmpBtn.setBounds      (S (631), S (89), S (69), S (20));
 
     // Osciloscopio post-filtro en panel izquierdo NOISE + boton orb congelar/reanudar
     noiseScopeDisplay.setBounds   (S (22),  S (252), S (252), S (114));
@@ -3170,31 +3165,31 @@ void MiSinteEditor::resized()
     placeNoiseValue (noiseRate,  602);
 
     // Visor y controles Sampler en columna central
-    // Pantalla grande; el selector de modo comparte la fila de los knobs
-    samplerDisplay.setBounds (S (304), S (140), S (392), S (142));
-    smpMiniMap.setBounds     (S (304), S (140), S (392), S (168)); // Multi no usa la fila Warp/Sync
-    smpWarpBtn.setBounds     (S (304), S (286), S (62),  S (22));
-    smpWarpModeBox.setBounds (S (370), S (286), S (86),  S (22));
-    smpSyncBtn.setBounds     (S (460), S (286), S (82),  S (22));
+    // Pantalla grande; la fila de knobs termina antes de VOL / PAN
+    samplerDisplay.setBounds (S (304), S (116), S (392), S (146));
+    smpMiniMap.setBounds     (S (304), S (116), S (392), S (172)); // Multi no usa la fila Warp/Sync
+    smpWarpBtn.setBounds     (S (304), S (266), S (62),  S (22));
+    smpWarpModeBox.setBounds (S (370), S (266), S (86),  S (22));
+    smpSyncBtn.setBounds     (S (460), S (266), S (82),  S (22));
     smpSlicerBtn.setBounds   (S (538), S (262), S (76),  S (22));
-    smpSlChokeBtn.setBounds  (S (546), S (286), S (82),  S (22));
+    smpSlChokeBtn.setBounds  (S (546), S (266), S (82),  S (22));
     smpSlHintLabel.setFont   (juce::Font (juce::FontOptions (8.5f * s)));
-    smpSlHintLabel.setBounds (S (630), S (286), S (66),  S (22));
-    smpModeBox.setBounds     (S (304), S (326), S (116), S (22));
+    smpSlHintLabel.setBounds (S (630), S (266), S (66),  S (22));
+    smpModeBox.setBounds     (S (304), S (306), S (116), S (22));
 
     // Fila 2 clasica (Slicer OFF)
-    placeKnob (smpStart,    426, 312, 64, 46, s);
-    placeKnob (smpFormants, 494, 312, 64, 46, s);
+    placeKnob (smpStart,    426, 292, 64, 46, s);
+    placeKnob (smpFormants, 494, 292, 64, 46, s);
     smpWarpInfoLabel.setFont (juce::Font (juce::FontOptions (9.0f * s)));
-    smpWarpInfoLabel.setBounds (S (562), S (310), S (134), S (30));
+    smpWarpInfoLabel.setBounds (S (562), S (290), S (134), S (26));
 
     // Fila 2 Modo Slicer (Slicer ON)
     smpSlModeBox.setBounds   (S (304), S (292), S (82), S (22));
-    placeKnob (smpSlBase,  424, 312, 66, 36, s);
-    placeKnob (smpSlCount, 490, 312, 66, 36, s);
-    placeKnob (smpSlDecay, 556, 312, 66, 36, s);
-    smpSlResetBtn.setBounds  (S (626), S (314), S (70), S (20));
-    smpExpandBtn.setBounds   (S (626), S (340), S (70), S (20));
+    placeKnob (smpSlBase,  424, 292, 66, 36, s);
+    placeKnob (smpSlCount, 490, 292, 66, 36, s);
+    placeKnob (smpSlDecay, 556, 292, 66, 36, s);
+    smpSlResetBtn.setBounds  (S (626), S (294), S (70), S (20));
+    smpExpandBtn.setBounds   (S (626), S (318), S (70), S (20));
     smpBig.setBounds         (getLocalBounds());
     multiOpenBtn.setBounds   (S (586), S (292), S (110), S (22));
     multiPanel.setBounds     (0, 0, kDesignW, kDesignH);
