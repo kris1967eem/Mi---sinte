@@ -1580,6 +1580,12 @@ public:
             multiLayers[0].reader.s = multiLayers[1].reader.s = releaseLayer.reader.s = nullptr;
         }
         instrument = std::move (newInstrument);
+        if (multiActive && instrument != nullptr)
+        {
+            refreshMultiLayer (multiLayers[0]);
+            refreshMultiLayer (multiLayers[1]);
+            refreshMultiLayer (releaseLayer);
+        }
     }
 
     struct MultiLayer
@@ -1588,6 +1594,8 @@ public:
         double rootPitch = 60.0;
         float gain = 1.0f, loopA = 0.0f, loopB = 0.0f;
         int loopMode = 0, loopDir = 0;
+        int zoneIndex = -1;
+        float fade = 1.0f; // peso del crossfade de velocity
         bool playing = false;
     };
 
@@ -1595,6 +1603,8 @@ public:
     {
         layer.reader.s = instrument->samples[(size_t) zone.sample].get();
         layer.reader.restart();
+        layer.zoneIndex = (int) (&zone - instrument->zones.data());
+        layer.fade = gain;
         layer.loopMode = zone.loopMode;
         layer.loopDir = zone.loopDir;
         layer.rootPitch = (double) zone.rootKey - (double) zone.tuneCents / 100.0;
@@ -1602,6 +1612,40 @@ public:
         layer.loopA = zone.loopA;
         layer.loopB = zone.loopB;
         layer.playing = true;
+    }
+
+    // Copia a una nota en curso los ajustes editados de su zona (se llama bajo el lock de audio)
+    void refreshMultiLayer (MultiLayer& layer) noexcept
+    {
+        if (layer.reader.s == nullptr)
+            return;
+        const auto& zones = instrument->zones;
+        auto usesSample = [this, &layer] (const msampler::Zone& z)
+        {
+            return instrument->samples[(size_t) z.sample].get() == layer.reader.s;
+        };
+        const msampler::Zone* zone = nullptr;
+        if (layer.zoneIndex >= 0 && layer.zoneIndex < (int) zones.size() && usesSample (zones[(size_t) layer.zoneIndex]))
+            zone = &zones[(size_t) layer.zoneIndex];
+        else
+            for (const auto& z : zones) // la zona ha cambiado de posicion (se borro otra)
+                if (usesSample (z))
+                {
+                    zone = &z;
+                    layer.zoneIndex = (int) (&z - zones.data());
+                    break;
+                }
+        if (zone == nullptr)
+            return;
+
+        layer.loopMode = zone->loopMode;
+        layer.loopDir = zone->loopDir;
+        layer.loopA = zone->loopA;
+        layer.loopB = zone->loopB;
+        layer.rootPitch = (double) zone->rootKey - (double) zone->tuneCents / 100.0;
+        layer.gain = layer.fade * std::pow (10.0f, zone->gainDb / 20.0f);
+        if (! multiReleased)
+            layer.reader.exited = false; // permite volver a entrar en el bucle
     }
 
     void startMultiNote (int midiNote, float velocity, const SamplerParams& p) noexcept

@@ -188,6 +188,7 @@ public:
         grabKeyboardFocus();
         mode = Drag::none;
         hoverKey = -1;
+        loopPushed = false;
         const auto inst = proc.getMultisample();
         if (inst == nullptr)
             return;
@@ -238,6 +239,8 @@ public:
             else                         draft.loopB = juce::jmax (v, draft.loopA + 0.001f);
             if (draft.loopMode == msampler::loopAuto || draft.loopMode == msampler::loopOff)
                 draft.loopMode = msampler::loopSustainRelease;
+            commit (draft, ! loopPushed); // se oye en la nota que ya suena
+            loopPushed = true;
         }
         else
         {
@@ -270,8 +273,9 @@ public:
 
     void mouseUp (const juce::MouseEvent& e) override
     {
-        if (mode != Drag::none && e.mouseWasDraggedSinceMouseDown())
+        if (mode != Drag::none && e.mouseWasDraggedSinceMouseDown() && ! loopPushed)
             commit (draft, true);
+        loopPushed = false;
         mode = Drag::none;
         refreshControls();
         repaint();
@@ -815,5 +819,5 @@ private:
     Drag mode = Drag::none;
     float viewLo = 0.0f, viewHi = 128.0f;
     int selected = -1, hoverKey = -1, firstRow = 0, shownOctave = 3;
-    bool velView = false, sliderDragging = false, dragPushed = false;
+    bool velView = false, sliderDragging = false, dragPushed = false, loopPushed = false;
 };
