@@ -20,12 +20,12 @@ struct FilterDisplayState
 class FilterResponseDisplay : public juce::Component, private juce::Timer
 {
 public:
-    using DisplayMatrix = std::array<std::array<FilterDisplayState, diffrakt::kNumOscKinds>, diffrakt::kNumLayers>;
+    using DisplayMatrix = std::array<std::array<FilterDisplayState, diffrakt::kNumSlots>, diffrakt::kNumLayers>;
 
     FilterResponseDisplay (juce::AudioProcessorValueTreeState& state, DisplayMatrix& sharedMatrix)
         : apvts (state), displays (sharedMatrix)
     {
-        setActiveUnit (0, 0);
+        setActiveUnit (0, 0, diffrakt::OscVA);
         startTimerHz (30);
     }
 
@@ -34,12 +34,12 @@ public:
         if (accent != col) { accent = col; repaint(); }
     }
 
-    void setActiveUnit (int layer, int osc)
+    void setActiveUnit (int layer, int slot, int oscKind = diffrakt::OscVA)
     {
         const int l = juce::jlimit (0, diffrakt::kNumLayers - 1, layer);
-        const int o = juce::jlimit (0, diffrakt::kNumOscKinds - 1, osc);
-        setAccentColour (diffrakt::oscAccent (o));
-        setCustomPrefix (diffrakt::unitPrefix (l, o), displays[(size_t) l][(size_t) o], nullptr);
+        const int s = juce::jlimit (0, diffrakt::kNumSlots - 1, slot);
+        setAccentColour (diffrakt::oscAccent (oscKind));
+        setCustomPrefix (diffrakt::unitPrefix (l, s), displays[(size_t) l][(size_t) s], nullptr);
     }
 
     void setCustomPrefix (const juce::String& prefix, FilterDisplayState& stateRef,
@@ -539,4 +539,3 @@ private:
     uint32_t drawnStoreVer = 0;
     int lastWrites = 0, idleTicks = 1000;
 };
-
