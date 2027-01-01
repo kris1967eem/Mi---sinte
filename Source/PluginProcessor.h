@@ -66,42 +66,48 @@ public:
 
     int getMidiInPulse() const  { return midiInPulse.load (std::memory_order_relaxed); }
     float getOutputPeak() const { return outputPeak.load (std::memory_order_relaxed); }
-    // --- Wavetable por capa ---
-    std::shared_ptr<const wavetable::WavetableData> getWavetable (int layer) const
+    // --- Wavetable por capa y slot ---
+    std::shared_ptr<const wavetable::WavetableData> getWavetable (int layer, int slot) const
     {
         const int l = juce::jlimit (0, diffrakt::kNumLayers - 1, layer);
+        const int s = juce::jlimit (0, diffrakt::kNumSlots - 1, slot);
         const juce::ScopedLock sl (getCallbackLock());
-        return layerWavetables[(size_t) l];
+        return layerWavetables[(size_t) l][(size_t) s];
     }
-    bool loadWavetable (int layer, const juce::File& file);
-    juce::String getWavetableName (int layer) const;
-    const WtDisplayState& getWtDisplay (int layer) const
+    bool loadWavetable (int layer, int slot, const juce::File& file);
+    juce::String getWavetableName (int layer, int slot) const;
+    const WtDisplayState& getWtDisplay (int layer, int slot) const
     {
-        return wtDisplays[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
+        return wtDisplays[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)]
+                         [(size_t) juce::jlimit (0, diffrakt::kNumSlots - 1, slot)];
     }
 
-    // --- Oscilador granular (un sample por capa) ---
-    std::shared_ptr<const SamplerData> getGranularData (int layer) const
+    // --- Oscilador granular por capa y slot ---
+    std::shared_ptr<const SamplerData> getGranularData (int layer, int slot) const
     {
         const int l = juce::jlimit (0, diffrakt::kNumLayers - 1, layer);
+        const int s = juce::jlimit (0, diffrakt::kNumSlots - 1, slot);
         const juce::ScopedLock sl (getCallbackLock());
-        return granularData[(size_t) l];
+        return granularData[(size_t) l][(size_t) s];
     }
-    bool loadGranularFile (int layer, const juce::File& file, bool enableUnit = true);
-    const granular::GranularDisplayState& getGranularDisplay (int layer) const
+    bool loadGranularFile (int layer, int slot, const juce::File& file, bool enableUnit = true);
+    const granular::GranularDisplayState& getGranularDisplay (int layer, int slot) const
     {
-        return granDisplays[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
+        return granDisplays[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)]
+                           [(size_t) juce::jlimit (0, diffrakt::kNumSlots - 1, slot)];
     }
-    const granular::GranularSampleInfo& getGranularInfo (int layer) const
+    const granular::GranularSampleInfo& getGranularInfo (int layer, int slot) const
     {
-        return granInfo[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
+        return granInfo[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)]
+                       [(size_t) juce::jlimit (0, diffrakt::kNumSlots - 1, slot)];
     }
-    // --- Oscilador FRAKMENTS (nube espectral y linea de tiempo por capa) ---
-    frakments::FrakmentsStore& getFrakmentsStore (int layer)
+    // --- Oscilador FRAKMENTS por capa y slot ---
+    frakments::FrakmentsStore& getFrakmentsStore (int layer, int slot)
     {
-        return frakmentsStores[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
+        return frakmentsStores[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)]
+                              [(size_t) juce::jlimit (0, diffrakt::kNumSlots - 1, slot)];
     }
-    bool loadFrakmentsFile (int layer, const juce::File& file, bool enableUnit = true);
+    bool loadFrakmentsFile (int layer, int slot, const juce::File& file, bool enableUnit = true);
 
     // --- Sampler ---
     std::shared_ptr<const SamplerData> getSamplerData() const
@@ -136,10 +142,10 @@ public:
     FilterDisplayState& getNoiseFilterDisplay()   { return noiseFilterDisplay; }
     NoiseScopeBuffer& getNoiseScopeBuffer() noexcept { return noiseScopeBuffer; }
     FilterDisplayState& getSamplerFilterDisplay() { return samplerFilterDisplay; }
-    custom_filter::CustomFilterStore& getUnitCustomFilter (int layer, int osc)
+    custom_filter::CustomFilterStore& getUnitCustomFilter (int layer, int slot)
     {
         return unitCustomFilters[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)]
-                                [(size_t) juce::jlimit (0, diffrakt::kNumOscKinds - 1, osc)];
+                                [(size_t) juce::jlimit (0, diffrakt::kNumSlots - 1, slot)];
     }
     custom_filter::CustomFilterStore& getNoiseCustomFilter()   { return noiseCustomFilter; }
     custom_filter::CustomFilterStore& getSamplerCustomFilter() { return samplerCustomFilter; }
@@ -171,7 +177,7 @@ private:
     std::atomic<float> lastNote { -1.0f };
     std::atomic<float> hostBpm { 120.0f };
 
-    std::array<std::shared_ptr<const wavetable::WavetableData>, diffrakt::kNumLayers> layerWavetables;
+    std::array<std::array<std::shared_ptr<const wavetable::WavetableData>, diffrakt::kNumSlots>, diffrakt::kNumLayers> layerWavetables;
     std::shared_ptr<const SamplerData> samplerData;
     juce::String samplerPath;
     std::atomic<float> samplerPlayhead01 { -1.0f };
@@ -187,12 +193,12 @@ private:
     uint32_t lastAuditionTriggerSeq = 0u;
     uint32_t lastAuditionStopSeq = 0u;
 
-    std::array<std::shared_ptr<const SamplerData>, diffrakt::kNumLayers> granularData;
-    std::array<juce::String, diffrakt::kNumLayers> granularPath;
-    std::array<granular::GranularDisplayState, diffrakt::kNumLayers> granDisplays;
-    std::array<granular::GranularSampleInfo, diffrakt::kNumLayers> granInfo;
+    std::array<std::array<std::shared_ptr<const SamplerData>, diffrakt::kNumSlots>, diffrakt::kNumLayers> granularData;
+    std::array<std::array<juce::String, diffrakt::kNumSlots>, diffrakt::kNumLayers> granularPath;
+    std::array<std::array<granular::GranularDisplayState, diffrakt::kNumSlots>, diffrakt::kNumLayers> granDisplays;
+    std::array<std::array<granular::GranularSampleInfo, diffrakt::kNumSlots>, diffrakt::kNumLayers> granInfo;
 
-    std::array<frakments::FrakmentsStore, diffrakt::kNumLayers> frakmentsStores;
+    std::array<std::array<frakments::FrakmentsStore, diffrakt::kNumSlots>, diffrakt::kNumLayers> frakmentsStores;
     frakments::FrakmentsPreviewPlayer frkPreview;
 
     diffrakt::GlobalTuningEngine globalTuning;
@@ -214,12 +220,12 @@ private:
     FilterDisplayState noiseFilterDisplay;
     NoiseScopeBuffer noiseScopeBuffer;
     FilterDisplayState samplerFilterDisplay;
-    std::array<std::array<custom_filter::CustomFilterStore, diffrakt::kNumOscKinds>, diffrakt::kNumLayers> unitCustomFilters;
+    std::array<std::array<custom_filter::CustomFilterStore, diffrakt::kNumSlots>, diffrakt::kNumLayers> unitCustomFilters;
     custom_filter::CustomFilterStore noiseCustomFilter;
     custom_filter::CustomFilterStore samplerCustomFilter;
 
     FilterResponseDisplay::DisplayMatrix filterDisplays;
-    std::array<WtDisplayState, diffrakt::kNumLayers> wtDisplays;
+    std::array<std::array<WtDisplayState, diffrakt::kNumSlots>, diffrakt::kNumLayers> wtDisplays;
     EffectChain effectChain { apvts };
     UserChord userChord;
     ChordCapture chordCapture;
@@ -239,7 +245,7 @@ private:
     std::atomic<int>   midiInPulse { 0 };
     std::atomic<float> outputPeak { 0.0f };
 
-    static constexpr int kNumRoutingUnits = diffrakt::kNumLayers * diffrakt::kNumOscKinds + 2;
+    static constexpr int kNumRoutingUnits = diffrakt::kNumLayers * diffrakt::kNumSlots + 2;
     std::array<juce::AudioBuffer<float>, kNumRoutingUnits> unitBusBuffers;
     juce::AudioBuffer<float> fxSendBuffer;
     std::bitset<128> heldKeys;
@@ -270,4 +276,3 @@ private:
     MultisampleLoader multiLoader; // ultimo miembro: se destruye primero y detiene la carga
 
 };
-
