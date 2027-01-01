@@ -24,9 +24,9 @@ class GranularWaveDisplay final : public juce::Component,
                                   private juce::Timer
 {
 public:
-    using DataGetter  = std::function<std::shared_ptr<const SamplerData> (int)>;
-    using StateGetter = std::function<const granular::GranularDisplayState& (int)>;
-    using DropFn      = std::function<void (int, const juce::File&)>;
+    using DataGetter  = std::function<std::shared_ptr<const SamplerData> (int, int)>;
+    using StateGetter = std::function<const granular::GranularDisplayState& (int, int)>;
+    using DropFn      = std::function<void (int, int, const juce::File&)>;
 
     GranularWaveDisplay (juce::AudioProcessorValueTreeState& state,
                          DataGetter dataGetterFn,
@@ -37,15 +37,16 @@ public:
           getState (std::move (stateGetterFn)),
           onFileDrop (std::move (onDropFn))
     {
-        setActiveLayer (0);
+        setActiveUnit (0, 0);
     }
 
     ~GranularWaveDisplay() override { stopTimer(); }
 
-    void setActiveLayer (int newLayer)
+    void setActiveUnit (int newLayer, int newSlot)
     {
         layer = juce::jlimit (0, diffrakt::kNumLayers - 1, newLayer);
-        const auto p = diffrakt::unitPrefix (layer, diffrakt::OscGRA);
+        slot  = juce::jlimit (0, diffrakt::kNumSlots - 1, newSlot);
+        const auto p = diffrakt::unitPrefix (layer, slot);
         onRaw    = apvts.getRawParameterValue (p + "on");
         posRaw   = apvts.getRawParameterValue (p + "pos");
         posParam = apvts.getParameter (p + "pos");
@@ -71,7 +72,7 @@ public:
     {
         dragHover = false;
         if (! files.isEmpty() && onFileDrop)
-            onFileDrop (layer, juce::File (files[0]));
+            onFileDrop (layer, slot, juce::File (files[0]));
         repaint();
     }
 
@@ -126,7 +127,7 @@ public:
         g.setColour (dragHover ? accent : juce::Colour (0xff2b466b));
         g.drawRoundedRectangle (bounds, 6.0f, dragHover ? 2.2f : 1.1f);
 
-        const auto data = getData ? getData (layer) : nullptr;
+        const auto data = getData ? getData (layer, slot) : nullptr;
         const bool isOn = (onRaw != nullptr) && (onRaw->load (std::memory_order_relaxed) > 0.5f);
 
         // Nombre del sample
@@ -177,7 +178,7 @@ public:
 
         if (playing)
         {
-            const auto& ds = getState (layer);
+            const auto& ds = getState (layer, slot);
 
             // Granos vivos: X = posicion, Y = panorama, tamano/opacidad = envolvente
             for (int i = 0; i < granular::kMaxGrains; ++i)
@@ -264,7 +265,7 @@ private:
 
     void timerCallback() override
     {
-        const int w = getState (layer).writes.load (std::memory_order_relaxed);
+        const int w = getState (layer, slot).writes.load (std::memory_order_relaxed);
         if (w != lastWrites)
         {
             lastWrites = w;
@@ -289,6 +290,7 @@ private:
     DropFn      onFileDrop;
 
     int layer = 0;
+    int slot = 0;
     std::atomic<float>* onRaw  = nullptr;
     std::atomic<float>* posRaw = nullptr;
     juce::RangedAudioParameter* posParam = nullptr;
