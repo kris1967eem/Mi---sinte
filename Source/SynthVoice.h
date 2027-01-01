@@ -49,6 +49,7 @@ struct GlobalLfoBank;
 
 struct OscUnitParams
 {
+    std::atomic<float>* slotType = nullptr;
     std::atomic<float>* on       = nullptr;
     std::atomic<float>* vol      = nullptr;
     std::atomic<float>* reset    = nullptr;
@@ -116,7 +117,7 @@ struct OscUnitParams
 };
 struct VoiceParams
 {
-    OscUnitParams units[diffrakt::kNumLayers][diffrakt::kNumOscKinds];
+    OscUnitParams units[diffrakt::kNumLayers][diffrakt::kNumSlots];
     NoiseParams noise;
     juce::AudioBuffer<float>* noiseBusBuffer = nullptr;
     const std::atomic<int>*   noiseArpRoute  = nullptr;   // 0=NONE, 1..4=ARP 1..4
@@ -405,39 +406,42 @@ public:
     explicit SynthVoice (const VoiceParams& p) : params (p)
     {
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
-            for (auto& osc : wtOscs[(size_t) layer])
-                osc.setWavetable (params.units[layer][diffrakt::OscWT].wavetableData);
+        {
+            for (int slot = 0; slot < diffrakt::kNumSlots; ++slot)
+            {
+                for (auto& wt : wtOscs[(size_t) layer][(size_t) slot])
+                    wt.setWavetable (params.units[layer][slot].wavetableData);
+                granEngines[(size_t) layer][(size_t) slot].setData (params.units[layer][slot].granData);
+            }
+        }
 
         samplerEngine.setData (params.sampler.data);
-
-        for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
-            granEngines[(size_t) layer].setData (params.units[layer][diffrakt::OscGRA].granData);
     }
 
-    void setFrakmentsSnapshot (int layer, std::shared_ptr<const frakments::Snapshot> snap)
+    void setFrakmentsSnapshot (int layer, int slot, std::shared_ptr<const frakments::Snapshot> snap)
     {
-        if (layer < 0 || layer >= diffrakt::kNumLayers)
+        if (layer < 0 || layer >= diffrakt::kNumLayers || slot < 0 || slot >= diffrakt::kNumSlots)
             return;
 
-        params.units[layer][diffrakt::OscFRK].frkSnapshot = snap;
+        params.units[layer][slot].frkSnapshot = std::move (snap);
     }
 
-    void setGranularData (int layer, std::shared_ptr<const SamplerData> data)
+    void setGranularData (int layer, int slot, std::shared_ptr<const SamplerData> data)
     {
-        if (layer < 0 || layer >= diffrakt::kNumLayers)
+        if (layer < 0 || layer >= diffrakt::kNumLayers || slot < 0 || slot >= diffrakt::kNumSlots)
             return;
 
-        params.units[layer][diffrakt::OscGRA].granData = data;
-        granEngines[(size_t) layer].setData (data);
+        params.units[layer][slot].granData = data;
+        granEngines[(size_t) layer][(size_t) slot].setData (std::move (data));
     }
 
-    void setWavetable (int layer, std::shared_ptr<const wavetable::WavetableData> wt)
+    void setWavetable (int layer, int slot, std::shared_ptr<const wavetable::WavetableData> wt)
     {
-        if (layer < 0 || layer >= diffrakt::kNumLayers)
+        if (layer < 0 || layer >= diffrakt::kNumLayers || slot < 0 || slot >= diffrakt::kNumSlots)
             return;
 
-        params.units[layer][diffrakt::OscWT].wavetableData = wt;
-        for (auto& osc : wtOscs[(size_t) layer])
+        params.units[layer][slot].wavetableData = wt;
+        for (auto& osc : wtOscs[(size_t) layer][(size_t) slot])
             osc.setWavetable (wt);
     }
 
@@ -460,11 +464,11 @@ public:
 
     int getNoteId() const noexcept { return noteId; }
 
-    bool isUnitActiveForDisplay (int layer, int osc) const noexcept
+    bool isUnitActiveForDisplay (int layer, int slot) const noexcept
     {
-        if (layer < 0 || layer >= diffrakt::kNumLayers || osc < 0 || osc >= diffrakt::kNumOscKinds)
+        if (layer < 0 || layer >= diffrakt::kNumLayers || slot < 0 || slot >= diffrakt::kNumSlots)
             return false;
-        return units[(size_t) layer][(size_t) osc].activeInNote;
+        return units[(size_t) layer][(size_t) slot].activeInNote;
     }
 
     void setSamplerInstrument (std::shared_ptr<const msampler::Instrument> instrument)
@@ -503,10 +507,10 @@ public:
         msegDispOwner = false;
     }
 
-    void setUnitDisplayOwner (int layer, int osc, bool owner) noexcept
+    void setUnitDisplayOwner (int layer, int slot, bool owner) noexcept
     {
-        if (layer >= 0 && layer < diffrakt::kNumLayers && osc >= 0 && osc < diffrakt::kNumOscKinds)
-            unitDispOwner[(size_t) layer][(size_t) osc] = owner;
+        if (layer >= 0 && layer < diffrakt::kNumLayers && slot >= 0 && slot < diffrakt::kNumSlots)
+            unitDispOwner[(size_t) layer][(size_t) slot] = owner;
     }
 
     void setSamplerDisplayOwner (bool owner) noexcept { samplerDispOwner = owner; }
@@ -534,21 +538,21 @@ public:
         params.lastNote->store ((float) midiNote);
     }
 
-    void releaseUnitIfStream (int layer, int osc, int oldStream)
+    void releaseUnitIfStream (int layer, int slot, int oldStream)
     {
         if (ownerStream != oldStream)
             return;
 
-        if (layer < 0 || layer >= diffrakt::kNumLayers || osc < 0 || osc >= diffrakt::kNumOscKinds)
+        if (layer < 0 || layer >= diffrakt::kNumLayers || slot < 0 || slot >= diffrakt::kNumSlots)
             return;
 
-        auto& rt = units[(size_t) layer][(size_t) osc];
+        auto& rt = units[(size_t) layer][(size_t) slot];
         if (! rt.activeInNote)
             return;
 
-        if (osc == diffrakt::OscFM)
+        if (rt.activeKind == diffrakt::OscFM)
         {
-            for (auto& fm : fmOscs[(size_t) layer])
+            for (auto& fm : fmOscs[(size_t) layer][(size_t) slot])
                 fm.noteOff (true);
         }
         else
@@ -573,27 +577,27 @@ public:
 
             for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
             {
-                for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
+                for (int slot = 0; slot < diffrakt::kNumSlots; ++slot)
                 {
-                    auto& rt = units[(size_t) layer][(size_t) osc];
+                    auto& rt = units[(size_t) layer][(size_t) slot];
                     rt.adsr.setSampleRate (newRate);
                     rt.filterAdsr.setSampleRate (newRate);
                     rt.filter.prepare (newRate);
+
+                    for (auto& wt : wtOscs[(size_t) layer][(size_t) slot])
+                    {
+                        wt.prepare (newRate);
+                        wt.setWavetable (params.units[layer][slot].wavetableData);
+                    }
+
+                    for (auto& fm : fmOscs[(size_t) layer][(size_t) slot])
+                        fm.prepare (newRate);
+
+                    for (auto& frk : frkOscs[(size_t) layer][(size_t) slot])
+                        frk.prepare (newRate);
+
+                    granEngines[(size_t) layer][(size_t) slot].prepare (newRate);
                 }
-
-                for (auto& wt : wtOscs[(size_t) layer])
-                {
-                    wt.prepare (newRate);
-                    wt.setWavetable (params.units[layer][diffrakt::OscWT].wavetableData);
-                }
-
-                for (auto& fm : fmOscs[(size_t) layer])
-                    fm.prepare (newRate);
-
-                for (auto& frk : frkOscs[(size_t) layer])
-                    frk.prepare (newRate);
-
-                granEngines[(size_t) layer].prepare (newRate);
             }
         }
     }
@@ -611,15 +615,17 @@ public:
 
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
         {
-            for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
+            for (int slot = 0; slot < diffrakt::kNumSlots; ++slot)
             {
-                const auto& up = params.units[layer][osc];
-                auto& rt = units[(size_t) layer][(size_t) osc];
+                const auto& up = params.units[layer][slot];
+                auto& rt = units[(size_t) layer][(size_t) slot];
 
-                const bool isImplemented = (osc == diffrakt::OscVA || osc == diffrakt::OscWT || osc == diffrakt::OscFM || osc == diffrakt::OscGRA || osc == diffrakt::OscFRK);
+                const int kind = readSlotKind (up);
+                const bool isImplemented = (kind != diffrakt::OscEmpty);
                 const bool routeMatches = matchesStream (up.arpRoute, ownerStream);
                 const bool isOn = isImplemented && routeMatches && (up.on != nullptr) && (up.on->load (std::memory_order_relaxed) > 0.5f);
 
+                rt.activeKind = kind;
                 rt.activeInNote = isOn;
                 if (isOn)
                     anyActive = true;
@@ -629,11 +635,9 @@ public:
                 {
                     rt.adsr.reset();
                     rt.filterAdsr.reset();
-                    if (osc == diffrakt::OscFM)
-                        for (auto& fm : fmOscs[(size_t) layer])
-                            fm.reset();
-                    if (osc == diffrakt::OscGRA)
-                        granEngines[(size_t) layer].reset();
+                    for (auto& fm : fmOscs[(size_t) layer][(size_t) slot])
+                        fm.reset();
+                    granEngines[(size_t) layer][(size_t) slot].reset();
                     continue;
                 }
 
@@ -644,12 +648,12 @@ public:
 
                 const int n = juce::jlimit (1, kMaxUnison, (up.unison != nullptr) ? (int) up.unison->load() : 1);
                 const bool resetPhase = (up.reset != nullptr) && (up.reset->load() > 0.5f);
-                const bool oneShot = (osc == diffrakt::OscWT) && (up.wtOneShot != nullptr) && (up.wtOneShot->load() > 0.5f);
+                const bool oneShot = (kind == diffrakt::OscWT) && (up.wtOneShot != nullptr) && (up.wtOneShot->load() > 0.5f);
                 rt.instantAttack = oneShot;
 
                 for (int u = 0; u < kMaxUnison; ++u)
                 {
-                    rt.phase[u] = (! resetPhase && (n > 1 || osc == diffrakt::OscWT)) ? (double) random.nextFloat() : 0.0;
+                    rt.phase[u] = (! resetPhase && (n > 1 || kind == diffrakt::OscWT)) ? (double) random.nextFloat() : 0.0;
                     rt.masterPhase[u] = rt.phase[u];
                     rt.syncDelta[u] = 0.0;
                     rt.driftVal[u] = rt.driftTarget[u] = random.nextFloat() * 2.0f - 1.0f;
@@ -657,34 +661,34 @@ public:
                     rt.dt[u] = 0.0;
                     rt.gainL[u] = rt.gainR[u] = 0.0f;
 
-                    if (osc == diffrakt::OscWT)
+                    if (kind == diffrakt::OscWT)
                     {
-                        auto& wt = wtOscs[(size_t) layer][(size_t) u];
+                        auto& wt = wtOscs[(size_t) layer][(size_t) slot][(size_t) u];
                         wt.setOneShot (oneShot);
                         wt.resetPhase (oneShot ? 0.0f : static_cast<float> (rt.phase[u]));
                     }
-                    else if (osc == diffrakt::OscFRK)
+                    else if (kind == diffrakt::OscFRK)
                     {
-                        frkOscs[(size_t) layer][(size_t) u].reset (static_cast<float> (rt.phase[u]));
+                        frkOscs[(size_t) layer][(size_t) slot][(size_t) u].reset (static_cast<float> (rt.phase[u]));
                     }
                 }
 
-                if (osc == diffrakt::OscFM)
+                if (kind == diffrakt::OscFM)
                 {
                     const auto fmP = up.fm.read();
                     rt.activeUnisonCount = n;
                     for (int u = 0; u < kMaxUnison; ++u)
                     {
                         const float rPh = (n > 1 && ! resetPhase) ? random.nextFloat() : 0.0f;
-                        fmOscs[(size_t) layer][(size_t) u].startNote (fmP, resetPhase, rPh);
+                        fmOscs[(size_t) layer][(size_t) slot][(size_t) u].startNote (fmP, resetPhase, rPh);
                     }
                     rt.filterAdsr.setParameters (up.fAttack->load(), up.fDecay->load(), up.fSustain->load(), up.fRelease->load());
                     rt.filterAdsr.noteOn();
                 }
                 else
                 {
-                    if (osc == diffrakt::OscGRA)
-                        granEngines[(size_t) layer].startNote();
+                    if (kind == diffrakt::OscGRA)
+                        granEngines[(size_t) layer][(size_t) slot].startNote();
 
                     updateUnitEnvelopes (up, rt);
                     rt.adsr.noteOn();
@@ -759,14 +763,14 @@ public:
                     msegPlayers[m].noteOff (params.msegEngine->getConfig (m).mode);
 
             for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
-                for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
+                for (int slot = 0; slot < diffrakt::kNumSlots; ++slot)
                 {
-                    auto& rt = units[(size_t) layer][(size_t) osc];
+                    auto& rt = units[(size_t) layer][(size_t) slot];
                     if (rt.activeInNote)
                     {
-                        if (osc == diffrakt::OscFM)
+                        if (rt.activeKind == diffrakt::OscFM)
                         {
-                            for (auto& fm : fmOscs[(size_t) layer])
+                            for (auto& fm : fmOscs[(size_t) layer][(size_t) slot])
                                 fm.noteOff (true);
                         }
                         else
@@ -782,18 +786,16 @@ public:
         else
         {
             for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
-                for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
+                for (int slot = 0; slot < diffrakt::kNumSlots; ++slot)
                 {
-                    auto& rt = units[(size_t) layer][(size_t) osc];
+                    auto& rt = units[(size_t) layer][(size_t) slot];
                     rt.adsr.reset();
                     rt.filterAdsr.reset();
                     rt.filter.reset();
                     rt.activeInNote = false;
-                    if (osc == diffrakt::OscFM)
-                        for (auto& fm : fmOscs[(size_t) layer])
-                            fm.reset();
-                    if (osc == diffrakt::OscGRA)
-                        granEngines[(size_t) layer].reset();
+                    for (auto& fm : fmOscs[(size_t) layer][(size_t) slot])
+                        fm.reset();
+                    granEngines[(size_t) layer][(size_t) slot].reset();
                 }
             noiseEngine.reset();
             samplerEngine.reset();
@@ -842,25 +844,38 @@ public:
 
             for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
             {
-                for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
+                for (int slot = 0; slot < diffrakt::kNumSlots; ++slot)
                 {
-                    const auto& up = params.units[layer][osc];
-                    auto& rt = units[(size_t) layer][(size_t) osc];
+                    const auto& up = params.units[layer][slot];
+                    auto& rt = units[(size_t) layer][(size_t) slot];
 
-                    const bool isOn = matchesStream (up.arpRoute, ownerStream)
+                    const int kind = readSlotKind (up);
+                    const bool isOn = (kind != diffrakt::OscEmpty)
+                                   && matchesStream (up.arpRoute, ownerStream)
                                    && (up.on != nullptr)
                                    && (up.on->load (std::memory_order_relaxed) > 0.5f);
+
+                    if (kind != rt.activeKind)
+                    {
+                        rt.activeKind = kind;
+                        rt.activeInNote = false;
+                        rt.filter.reset();
+                        rt.adsr.reset();
+                        rt.filterAdsr.reset();
+                        for (auto& fm : fmOscs[(size_t) layer][(size_t) slot])
+                            fm.reset();
+                        granEngines[(size_t) layer][(size_t) slot].reset();
+                    }
+
                     if (! isOn)
                     {
                         rt.activeInNote = false;
                         rt.filter.reset();
                         rt.adsr.reset();
                         rt.filterAdsr.reset();
-                        if (osc == diffrakt::OscFM)
-                            for (auto& fm : fmOscs[(size_t) layer])
-                                fm.reset();
-                        if (osc == diffrakt::OscGRA)
-                            granEngines[(size_t) layer].reset();
+                        for (auto& fm : fmOscs[(size_t) layer][(size_t) slot])
+                            fm.reset();
+                        granEngines[(size_t) layer][(size_t) slot].reset();
                         continue;
                     }
 
@@ -877,12 +892,12 @@ public:
                         const int nUni = juce::jlimit (1, kMaxUnison, (up.unison != nullptr) ? (int) up.unison->load() : 1);
                         const bool rst = (up.reset != nullptr) && (up.reset->load() > 0.5f);
 
-                        if (osc == diffrakt::OscFM)
+                        if (kind == diffrakt::OscFM)
                         {
                             const auto fmP = up.fm.read();
                             rt.activeUnisonCount = nUni;
                             for (int u = 0; u < kMaxUnison; ++u)
-                                fmOscs[(size_t) layer][(size_t) u].startNote (fmP, rst, (nUni > 1 && ! rst) ? random.nextFloat() : 0.0f);
+                                fmOscs[(size_t) layer][(size_t) slot][(size_t) u].startNote (fmP, rst, (nUni > 1 && ! rst) ? random.nextFloat() : 0.0f);
                             rt.filterAdsr.setParameters (up.fAttack->load(), up.fDecay->load(), up.fSustain->load(), up.fRelease->load());
                             rt.filterAdsr.noteOn();
                         }
@@ -892,13 +907,13 @@ public:
                             {
                                 rt.phase[u] = 0.0;
                                 rt.masterPhase[u] = 0.0;
-                                if (osc == diffrakt::OscWT)
-                                    wtOscs[(size_t) layer][(size_t) u].resetPhase (0.0f);
-                                else if (osc == diffrakt::OscFRK)
-                                    frkOscs[(size_t) layer][(size_t) u].reset (0.0f);
+                                if (kind == diffrakt::OscWT)
+                                    wtOscs[(size_t) layer][(size_t) slot][(size_t) u].resetPhase (0.0f);
+                                else if (kind == diffrakt::OscFRK)
+                                    frkOscs[(size_t) layer][(size_t) slot][(size_t) u].reset (0.0f);
                             }
-                            if (osc == diffrakt::OscGRA)
-                                granEngines[(size_t) layer].startNote();
+                            if (kind == diffrakt::OscGRA)
+                                granEngines[(size_t) layer][(size_t) slot].startNote();
 
                             updateUnitEnvelopes (up, rt);
                             rt.adsr.noteOn();
@@ -906,10 +921,10 @@ public:
                         }
                     }
 
-                    if (osc == diffrakt::OscFM)
+                    if (kind == diffrakt::OscFM)
                     {
                         rt.filterAdsr.setParameters (up.fAttack->load(), up.fDecay->load(), up.fSustain->load(), up.fRelease->load());
-                        if (! fmOscs[(size_t) layer][0].isActive (up.fm.read()))
+                        if (! fmOscs[(size_t) layer][(size_t) slot][0].isActive (up.fm.read()))
                         {
                             rt.activeInNote = false;
                             continue;
@@ -925,8 +940,8 @@ public:
                         }
                     }
 
-                    renderUnitChunk (up, rt, layer, osc, out, startSample + blockOff, chunk, sr,
-                                     unitDispOwner[(size_t) layer][(size_t) osc] && (blockOff + chunk >= numSamples));
+                    renderUnitChunk (up, rt, layer, slot, kind, out, startSample + blockOff, chunk, sr,
+                                     unitDispOwner[(size_t) layer][(size_t) slot] && (blockOff + chunk >= numSamples));
                 }
             }
 
@@ -957,16 +972,16 @@ public:
 
         bool anyAlive = noiseEngine.isActive() || samplerEngine.isActive();
         for (int layer = 0; layer < diffrakt::kNumLayers && ! anyAlive; ++layer)
-            for (int osc = 0; osc < diffrakt::kNumOscKinds && ! anyAlive; ++osc)
+            for (int slot = 0; slot < diffrakt::kNumSlots && ! anyAlive; ++slot)
             {
-                if (osc == diffrakt::OscFM)
+                const auto& rt = units[(size_t) layer][(size_t) slot];
+                if (rt.activeKind == diffrakt::OscFM)
                 {
-                    const auto& rt = units[(size_t) layer][(size_t) osc];
-                    const auto& up = params.units[layer][osc];
-                    if (rt.activeInNote && fmOscs[(size_t) layer][0].isActive (up.fm.read()))
+                    const auto& up = params.units[layer][slot];
+                    if (rt.activeInNote && fmOscs[(size_t) layer][(size_t) slot][0].isActive (up.fm.read()))
                         anyAlive = true;
                 }
-                else if (units[(size_t) layer][(size_t) osc].adsr.isActive())
+                else if (rt.adsr.isActive())
                 {
                     anyAlive = true;
                 }
@@ -1039,8 +1054,16 @@ private:
         double tuneOffset = 0.0;
         double glideNote = 60.0;
         int activeUnisonCount = 1;
+        int activeKind = diffrakt::OscEmpty;
         bool activeInNote = false;
     };
+
+    static int readSlotKind (const OscUnitParams& up) noexcept
+    {
+        if (up.slotType == nullptr)
+            return diffrakt::OscEmpty;
+        return diffrakt::slotTypeToOscKind (juce::roundToInt (up.slotType->load (std::memory_order_relaxed)));
+    }
 
     static bool matchesStream (const std::atomic<int>* routePtr, int stream) noexcept
     {
@@ -1287,7 +1310,7 @@ private:
     }
 
     void renderUnitChunk (const OscUnitParams& up, OscUnitRuntime& rt,
-                          int layer, int osc,
+                          int layer, int slot, int osc,
                           juce::AudioBuffer<float>& out, int startPos, int chunk, double sr,
                           bool publishDisplay)
     {
@@ -1330,7 +1353,7 @@ private:
 
             for (int u = 0; u < n; ++u)
             {
-                auto& wt = wtOscs[(size_t) layer][(size_t) u];
+                auto& wt = wtOscs[(size_t) layer][(size_t) slot][(size_t) u];
                 wt.setPosition (effWtPos);
                 wt.setInterpolation (wtInterp);
                 wt.setSpectralMode (wtSpec);
@@ -1343,7 +1366,7 @@ private:
                     wt.setIncrement (static_cast<float> (rt.dt[u]), sr);
             }
 
-            if (up.dispWt != nullptr && unitDispOwner[(size_t) layer][(size_t) osc])
+            if (up.dispWt != nullptr && unitDispOwner[(size_t) layer][(size_t) slot])
             {
                 up.dispWt->pos.store (effWtPos, std::memory_order_relaxed);
                 up.dispWt->warp.store (effWtWarp, std::memory_order_relaxed);
@@ -1354,9 +1377,9 @@ private:
             fmParams = up.fm.read();
             for (int u = 0; u < n; ++u)
             {
-                auto& fm = fmOscs[(size_t) layer][(size_t) u];
+                auto& fm = fmOscs[(size_t) layer][(size_t) slot][(size_t) u];
                 if (u >= rt.activeUnisonCount)
-                    fm.syncEnvelopesFrom (fmOscs[(size_t) layer][0]);
+                    fm.syncEnvelopesFrom (fmOscs[(size_t) layer][(size_t) slot][0]);
                 fm.updateControl (fmParams, rt.dt[u] * sr, chunk);
             }
             rt.activeUnisonCount = n;
@@ -1370,7 +1393,7 @@ private:
             const double semis = (double) bendSemitones + rt.tuneOffset + lfoPitch
                                + (gp.keyTrack ? (tunedNote - 60.0) : 0.0);
             const double sampleBpm = (up.infoGra != nullptr) ? (double) up.infoGra->bpm.load (std::memory_order_relaxed) : 0.0;
-            granEngines[(size_t) layer].updateControl (gp, std::exp2 (semis / 12.0), bpm, (float) lfoGraPos, sampleBpm);
+            granEngines[(size_t) layer][(size_t) slot].updateControl (gp, std::exp2 (semis / 12.0), bpm, (float) lfoGraPos, sampleBpm);
         }
         else if (isFrk)
         {
@@ -1427,7 +1450,7 @@ private:
                 rt.filter.setCustomMorph (morphEff);
                 rt.filter.setParams (filterType, fc, resoEff);
 
-                if (up.dispFilter != nullptr && unitDispOwner[(size_t) layer][(size_t) osc])
+                if (up.dispFilter != nullptr && unitDispOwner[(size_t) layer][(size_t) slot])
                 {
                     up.dispFilter->cutoff.store ((float) fc, std::memory_order_relaxed);
                     up.dispFilter->reso.store ((float) resoEff, std::memory_order_relaxed);
@@ -1445,7 +1468,7 @@ private:
                     if (rt.dt[u] <= 0.0)
                         continue;
 
-                    const double o = static_cast<double> (fmOscs[(size_t) layer][(size_t) u].processSample (fmParams));
+                    const double o = static_cast<double> (fmOscs[(size_t) layer][(size_t) slot][(size_t) u].processSample (fmParams));
                     sumL += o * static_cast<double> (rt.gainL[u]);
                     sumR += o * static_cast<double> (rt.gainR[u]);
                 }
@@ -1453,13 +1476,13 @@ private:
             else if (isGra)
             {
                 float gl = 0.0f, gr = 0.0f;
-                granEngines[(size_t) layer].process (gl, gr);
+                granEngines[(size_t) layer][(size_t) slot].process (gl, gr);
                 sumL = (double) gl;
                 sumR = (double) gr;
             }
             else if (isFrk)
             {
-                auto& fOscs = frkOscs[(size_t) layer];
+                auto& fOscs = frkOscs[(size_t) layer][(size_t) slot];
                 for (int u = 0; u < n; ++u)
                 {
                     if (rt.dt[u] <= 0.0)
@@ -1479,7 +1502,7 @@ private:
                     if (rt.dt[u] <= 0.0)
                         continue;
 
-                    const double o = (double) wtOscs[(size_t) layer][(size_t) u].processSample();
+                    const double o = (double) wtOscs[(size_t) layer][(size_t) slot][(size_t) u].processSample();
                     sumL += o * (double) rt.gainL[u];
                     sumR += o * (double) rt.gainR[u];
                 }
@@ -1548,7 +1571,7 @@ private:
         }
 
         if (isGra && publishDisplay && up.dispGra != nullptr)
-            granEngines[(size_t) layer].publish (*up.dispGra);
+            granEngines[(size_t) layer][(size_t) slot].publish (*up.dispGra);
 
         if (isFrk && publishDisplay && up.dispFrk != nullptr)
             up.dispFrk->playhead01.store (frkCtl.pos, std::memory_order_relaxed);
@@ -1615,11 +1638,11 @@ private:
     VoiceParams params;
     juce::Random random;
 
-    std::array<std::array<OscUnitRuntime, diffrakt::kNumOscKinds>, diffrakt::kNumLayers> units;
-    std::array<std::array<wavetable::WTOscillator, kMaxUnison>, diffrakt::kNumLayers> wtOscs;
-    std::array<std::array<fm_synth::FMOscillator, kMaxUnison>, diffrakt::kNumLayers> fmOscs;
-    std::array<std::array<frakments::FrakmentsOscillator, kMaxUnison>, diffrakt::kNumLayers> frkOscs;
-    std::array<granular::GranularEngine, diffrakt::kNumLayers> granEngines;
+    std::array<std::array<OscUnitRuntime, diffrakt::kNumSlots>, diffrakt::kNumLayers> units;
+    std::array<std::array<std::array<wavetable::WTOscillator, kMaxUnison>, diffrakt::kNumSlots>, diffrakt::kNumLayers> wtOscs;
+    std::array<std::array<std::array<fm_synth::FMOscillator, kMaxUnison>, diffrakt::kNumSlots>, diffrakt::kNumLayers> fmOscs;
+    std::array<std::array<std::array<frakments::FrakmentsOscillator, kMaxUnison>, diffrakt::kNumSlots>, diffrakt::kNumLayers> frkOscs;
+    std::array<std::array<granular::GranularEngine, diffrakt::kNumSlots>, diffrakt::kNumLayers> granEngines;
     NoiseVoiceEngine noiseEngine;
     SamplerVoiceEngine samplerEngine;
 
@@ -1648,7 +1671,7 @@ private:
     float level = 0.0f;
     int noteId = 0;
 
-    std::array<std::array<bool, diffrakt::kNumOscKinds>, diffrakt::kNumLayers> unitDispOwner {};
+    std::array<std::array<bool, diffrakt::kNumSlots>, diffrakt::kNumLayers> unitDispOwner {};
     bool noiseDispOwner = false;
     bool samplerDispOwner = false;
     bool msegDispOwner = false;
@@ -1658,4 +1681,3 @@ private:
     float arpVelo2 = 1.0f;
     float arpSlideOverrideSec = -1.0f;
 };
-
