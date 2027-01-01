@@ -14,10 +14,10 @@ namespace arp_core
     inline constexpr int kMaxHeldNotes    = 32;
     inline constexpr int kMaxClipNotes    = 1024;
 
-    // 10 unidades de capa (2 x 5) + Noise (10) + Sampler (11)
-    inline constexpr int kNoiseRouteIndex   = 10;
-    inline constexpr int kSamplerRouteIndex = 11;
-    inline constexpr int kNumRoutingUnits   = 12;
+    // 8 slots de capa (2 x 4) + Noise (8) + Sampler (9)
+    inline constexpr int kNoiseRouteIndex   = 8;
+    inline constexpr int kSamplerRouteIndex = 9;
+    inline constexpr int kNumRoutingUnits   = 10;
 
     enum class EngineMode : int
     {
@@ -68,7 +68,7 @@ namespace arp_core
         AllNotesOff
     };
 
-    // IDs estables listos para conectar a la futura Matriz de Modulacion (page == 4)
+    // IDs estables listos para conectar a la futura Matriz de Modulacion
     enum class ArpModSource : std::uint8_t
     {
         Arp1Velo1 = 0, Arp1Velo2,
@@ -84,16 +84,16 @@ namespace arp_core
         std::int32_t sampleOffset = 0;
         std::uint8_t noteNumber   = 60;
         std::uint8_t channel      = 1;
-        float        velocity1    = 1.0f;   // 0..1 (dinamica principal + mod source)
-        float        velocity2    = 0.5f;   // 0..1 (mod source secundaria)
-        float        slideTimeSec = -1.0f;  // <0 = usar glide del oscilador, >=0 = override de slide
-        std::uint8_t arpIndex     = 0;      // 0 = NONE (teclado), 1..4 = ARP 1..4
+        float        velocity1    = 1.0f;
+        float        velocity2    = 0.5f;
+        float        slideTimeSec = -1.0f;
+        std::uint8_t arpIndex     = 0;
     };
 
     struct ArpModOutputs
     {
-        float velo1 = 0.0f; // 0..1 suavizado (ideal para destinos globales)
-        float velo2 = 0.0f; // 0..1 suavizado
+        float velo1 = 0.0f;
+        float velo2 = 0.0f;
     };
 
     struct ArpTransportInfo
