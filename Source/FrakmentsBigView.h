@@ -13,11 +13,13 @@ class FrakmentsBigView final : public juce::Component,
 public:
     FrakmentsBigView (juce::AudioProcessorValueTreeState& state,
                       std::function<int()> layerFn,
-                      std::function<frakments::FrakmentsStore* (int)> storeFn,
+                      std::function<int()> slotFn,
+                      std::function<frakments::FrakmentsStore* (int, int)> storeFn,
                       std::function<void()> loadFileFn,
                       std::function<void()> closeFn)
         : apvts (state),
           getLayer (std::move (layerFn)),
+          getSlot (std::move (slotFn)),
           getStore (std::move (storeFn)),
           onLoadFile (std::move (loadFileFn)),
           onClose (std::move (closeFn)),
@@ -199,7 +201,7 @@ public:
                     const float normX  = juce::jlimit (0.0f, 1.0f, localX / lineW);
                     if (s->loadGrainFile (file, normX))
                     {
-                        const auto p = diffrakt::unitPrefix (getLayer(), diffrakt::OscFRK);
+                        const auto p = diffrakt::unitPrefix (getLayer(), getSlot());
                         if (auto* param = apvts.getParameter (p + "on"))
                         {
                             if (param->getValue() < 0.5f)
@@ -227,7 +229,8 @@ public:
     void refresh()
     {
         const int layer = getLayer();
-        const auto p = diffrakt::unitPrefix (layer, diffrakt::OscFRK);
+        const int slot  = getSlot();
+        const auto p = diffrakt::unitPrefix (layer, slot);
         if (auto* s = activeStore())
             s->onPreviewSnapshot = [this] (std::shared_ptr<const frakments::Snapshot> snap) { if (onPreviewSnapshot) onPreviewSnapshot (std::move (snap)); };
         display.setStore (activeStore(), p, true);
@@ -285,7 +288,7 @@ public:
         g.fillAll (juce::Colour (0xf4070a11));
         g.setColour (diffrakt::oscAccent (diffrakt::OscFRK));
         g.setFont (juce::Font (juce::FontOptions (14.5f, juce::Font::bold)));
-        g.drawText ("FRAKMENTS SLICER - LAYER " + juce::String (getLayer() == 0 ? "A" : "B"),
+        g.drawText ("FRAKMENTS SLICER - LAYER " + juce::String (getLayer() == 0 ? "A" : "B") + " - S" + juce::String (getSlot() + 1),
                     16, 10, 260, 22, juce::Justification::left);
 
         g.setColour (juce::Colours::white.withAlpha (0.45f));
@@ -350,7 +353,7 @@ private:
 
     frakments::FrakmentsStore* activeStore() const
     {
-        return getStore ? getStore (getLayer()) : nullptr;
+        return getStore ? getStore (getLayer(), getSlot()) : nullptr;
     }
     void saveSelectedGrainPreset()
     {
@@ -422,7 +425,8 @@ private:
 
     juce::AudioProcessorValueTreeState& apvts;
     std::function<int()> getLayer;
-    std::function<frakments::FrakmentsStore* (int)> getStore;
+    std::function<int()> getSlot;
+    std::function<frakments::FrakmentsStore* (int, int)> getStore;
     std::function<void()> onLoadFile;
     std::function<void()> onClose;
     std::function<void (const juce::File&)> dropAudioFn;
@@ -439,5 +443,4 @@ private:
     juce::String boundPrefix;
     bool updatingFromStore = false;
 };
-
 
