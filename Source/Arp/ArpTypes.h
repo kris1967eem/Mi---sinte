@@ -14,10 +14,10 @@ namespace arp_core
     inline constexpr int kMaxHeldNotes    = 32;
     inline constexpr int kMaxClipNotes    = 1024;
 
-    // 14 unidades de capa (2 x 7) + Noise (14) + Sampler (15)
-    inline constexpr int kNoiseRouteIndex   = 14;
-    inline constexpr int kSamplerRouteIndex = 15;
-    inline constexpr int kNumRoutingUnits   = 16;
+    // 10 unidades de capa (2 x 5) + Noise (10) + Sampler (11)
+    inline constexpr int kNoiseRouteIndex   = 10;
+    inline constexpr int kSamplerRouteIndex = 11;
+    inline constexpr int kNumRoutingUnits   = 12;
 
     enum class EngineMode : int
     {
