@@ -36,11 +36,12 @@ MiSinteProcessor::MiSinteProcessor()
 
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
     {
-        for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
+        for (int slot = 0; slot < diffrakt::kNumSlots; ++slot)
         {
-            const auto p = diffrakt::unitPrefix (layer, osc);
-            auto& u = vp.units[layer][osc];
+            const auto p = diffrakt::unitPrefix (layer, slot);
+            auto& u = vp.units[layer][slot];
 
+            u.slotType = apvts.getRawParameterValue (p + "slot_type");
             u.on       = apvts.getRawParameterValue (p + "on");
             u.vol      = apvts.getRawParameterValue (p + "vol");
             u.reset    = apvts.getRawParameterValue (p + "reset");
@@ -63,7 +64,7 @@ MiSinteProcessor::MiSinteProcessor()
             u.keyTrack   = apvts.getRawParameterValue (p + "keytrack");
             u.filterDrive= apvts.getRawParameterValue (p + "drive");
             u.filterMorph= apvts.getRawParameterValue (p + "cf_morph");
-            u.customFilterStore = &unitCustomFilters[(size_t) layer][(size_t) osc];
+            u.customFilterStore = &unitCustomFilters[(size_t) layer][(size_t) slot];
 
             u.attack   = apvts.getRawParameterValue (p + "attack");
             u.decay    = apvts.getRawParameterValue (p + "decay");
@@ -75,49 +76,39 @@ MiSinteProcessor::MiSinteProcessor()
             u.fSustain = apvts.getRawParameterValue (p + "fsustain");
             u.fRelease = apvts.getRawParameterValue (p + "frelease");
 
-            if (osc == diffrakt::OscVA)
-            {
-                u.wave     = apvts.getRawParameterValue (p + "wave");
-                u.pw       = apvts.getRawParameterValue (p + "pw");
-                u.sync     = apvts.getRawParameterValue (p + "oscsync");
-                u.syncFreq = apvts.getRawParameterValue (p + "syncfreq");
-            }
-            else if (osc == diffrakt::OscWT)
-            {
-                u.wtPos         = apvts.getRawParameterValue (p + "wtPos");
-                u.wtInterp      = apvts.getRawParameterValue (p + "wtInterp");
-                u.wtMorphMode   = apvts.getRawParameterValue (p + "wtMorphMode");
-                u.wtOneShot     = apvts.getRawParameterValue (p + "wtOneShot");
-                u.wtWarpMode    = apvts.getRawParameterValue (p + "wtWarpMode");
-                u.wtWarpAmt     = apvts.getRawParameterValue (p + "wtWarpAmt");
-                u.wtHighQuality = apvts.getRawParameterValue (p + "wtHighQuality");
-                u.wavetableData = layerWavetables[(size_t) layer];
-                u.dispWt        = &wtDisplays[(size_t) layer];
-            }
-            else if (osc == diffrakt::OscFM)
-            {
-                u.fm.bind (apvts, p);
-            }
-            else if (osc == diffrakt::OscGRA)
-            {
-                u.gra.bind (apvts, p);
-                u.granData = granularData[(size_t) layer];
-                u.dispGra  = &granDisplays[(size_t) layer];
-                u.infoGra  = &granInfo[(size_t) layer];
-            }
-            else if (osc == diffrakt::OscFRK)
-            {
-                u.frk.bind (apvts, p);
-                u.frkSnapshot = frakmentsStores[(size_t) layer].getSnapshot();
-                u.dispFrk     = &frakmentsStores[(size_t) layer].display;
-            }
+            // Bind all engine pointers on every slot so slots can switch and repeat freely
+            u.wave     = apvts.getRawParameterValue (p + "wave");
+            u.pw       = apvts.getRawParameterValue (p + "pw");
+            u.sync     = apvts.getRawParameterValue (p + "oscsync");
+            u.syncFreq = apvts.getRawParameterValue (p + "syncfreq");
 
-            u.dispFilter = &filterDisplays[(size_t) layer][(size_t) osc];
+            u.wtPos         = apvts.getRawParameterValue (p + "wtPos");
+            u.wtInterp      = apvts.getRawParameterValue (p + "wtInterp");
+            u.wtMorphMode   = apvts.getRawParameterValue (p + "wtMorphMode");
+            u.wtOneShot     = apvts.getRawParameterValue (p + "wtOneShot");
+            u.wtWarpMode    = apvts.getRawParameterValue (p + "wtWarpMode");
+            u.wtWarpAmt     = apvts.getRawParameterValue (p + "wtWarpAmt");
+            u.wtHighQuality = apvts.getRawParameterValue (p + "wtHighQuality");
+            u.wavetableData = layerWavetables[(size_t) layer][(size_t) slot];
+            u.dispWt        = &wtDisplays[(size_t) layer][(size_t) slot];
 
-            const size_t rIdx = (size_t) (layer * diffrakt::kNumOscKinds + osc);
+            u.fm.bind (apvts, p);
+
+            u.gra.bind (apvts, p);
+            u.granData = granularData[(size_t) layer][(size_t) slot];
+            u.dispGra  = &granDisplays[(size_t) layer][(size_t) slot];
+            u.infoGra  = &granInfo[(size_t) layer][(size_t) slot];
+
+            u.frk.bind (apvts, p);
+            u.frkSnapshot = frakmentsStores[(size_t) layer][(size_t) slot].getSnapshot();
+            u.dispFrk     = &frakmentsStores[(size_t) layer][(size_t) slot].display;
+
+            u.dispFilter = &filterDisplays[(size_t) layer][(size_t) slot];
+
+            const size_t rIdx = (size_t) (layer * diffrakt::kNumSlots + slot);
             unitBusBuffers[rIdx].setSize (2, 2048);
             u.busBuffer = &unitBusBuffers[rIdx];
-            u.arpRoute  = arpSystem.getUnitRoutePtr (layer, osc);
+            u.arpRoute  = arpSystem.getUnitRoutePtr (layer, slot);
             unitOnRaws[rIdx] = u.on;
             unitPanRaws[rIdx] = apvts.getRawParameterValue (p + "pan");
             for (int fx = 0; fx < 10; ++fx)
@@ -153,7 +144,7 @@ MiSinteProcessor::MiSinteProcessor()
     noiseParams.dispFilter = &noiseFilterDisplay;
 
     {
-        const size_t nIdx = (size_t) (diffrakt::kNumLayers * diffrakt::kNumOscKinds);
+        const size_t nIdx = (size_t) (diffrakt::kNumLayers * diffrakt::kNumSlots);
         unitBusBuffers[nIdx].setSize (2, 2048);
         unitOnRaws[nIdx] = noiseParams.on;
         unitPanRaws[nIdx] = apvts.getRawParameterValue ("noise_pan");
@@ -220,7 +211,7 @@ MiSinteProcessor::MiSinteProcessor()
     rebuildSamplerSlices (16);
 
     {
-        const size_t sIdx = (size_t) (diffrakt::kNumLayers * diffrakt::kNumOscKinds + 1);
+        const size_t sIdx = (size_t) (diffrakt::kNumLayers * diffrakt::kNumSlots + 1);
         unitBusBuffers[sIdx].setSize (2, 2048);
         vp.samplerBusBuffer = &unitBusBuffers[sIdx];
         unitOnRaws[sIdx] = vp.sampler.on;
@@ -284,25 +275,28 @@ MiSinteProcessor::MiSinteProcessor()
 
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
     {
-        frakmentsStores[(size_t) layer].onSnapshotReady = [this, layer] (std::shared_ptr<const frakments::Snapshot> snap)
+        for (int slot = 0; slot < diffrakt::kNumSlots; ++slot)
         {
-            const juce::ScopedLock sl (getCallbackLock());
-            for (int i = 0; i < synth.getNumVoices(); ++i)
+            frakmentsStores[(size_t) layer][(size_t) slot].onSnapshotReady = [this, layer, slot] (std::shared_ptr<const frakments::Snapshot> snap)
             {
-                if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
-                    voice->setFrakmentsSnapshot (layer, snap);
-            }
-        };
+                const juce::ScopedLock sl (getCallbackLock());
+                for (int i = 0; i < synth.getNumVoices(); ++i)
+                {
+                    if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
+                        voice->setFrakmentsSnapshot (layer, slot, snap);
+                }
+            };
 
-        frakmentsStores[(size_t) layer].onPreviewStart = [this] (const frakments::Fragment& frag)
-        {
-            frkPreview.trigger (frag);
-        };
+            frakmentsStores[(size_t) layer][(size_t) slot].onPreviewStart = [this] (const frakments::Fragment& frag)
+            {
+                frkPreview.trigger (frag);
+            };
 
-        frakmentsStores[(size_t) layer].onPreviewStop = [this]
-        {
-            frkPreview.release();
-        };
+            frakmentsStores[(size_t) layer][(size_t) slot].onPreviewStop = [this]
+            {
+                frkPreview.release();
+            };
+        }
     }
 
     synth.addSound (new SynthSound());
@@ -487,10 +481,12 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
         bool anyMelodicOscOn = false;
         for (int layer = 0; layer < diffrakt::kNumLayers && ! anyMelodicOscOn; ++layer)
-            for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
+            for (int slot = 0; slot < diffrakt::kNumSlots; ++slot)
             {
-                const auto idx = (size_t) (layer * diffrakt::kNumOscKinds + osc);
-                if (unitOnRaws[idx] != nullptr && unitOnRaws[idx]->load (std::memory_order_relaxed) > 0.5f)
+                const auto idx = (size_t) (layer * diffrakt::kNumSlots + slot);
+                const auto stRaw = apvts.getRawParameterValue (diffrakt::unitPrefix (layer, slot) + "slot_type");
+                const bool assigned = (stRaw != nullptr) && (diffrakt::slotTypeToOscKind (juce::roundToInt (stRaw->load (std::memory_order_relaxed))) != diffrakt::OscEmpty);
+                if (assigned && unitOnRaws[idx] != nullptr && unitOnRaws[idx]->load (std::memory_order_relaxed) > 0.5f)
                 {
                     anyMelodicOscOn = true;
                     break;
@@ -678,7 +674,7 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     // Captura real post-filtro de NOISE (solo cuando el osciloscopio esta visible y activo)
     {
-        const size_t nIdx = (size_t) (diffrakt::kNumLayers * diffrakt::kNumOscKinds);
+        const size_t nIdx = (size_t) (diffrakt::kNumLayers * diffrakt::kNumSlots);
         if (unitBusBuffers[nIdx].getNumSamples() >= numSamples)
             noiseScopeBuffer.pushStereo (unitBusBuffers[nIdx].getReadPointer (0),
                                          unitBusBuffers[nIdx].getReadPointer (1),
@@ -703,7 +699,7 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             auditionVoice.stopAuditionSoftly();
         }
 
-        const size_t sIdx = (size_t) (diffrakt::kNumLayers * diffrakt::kNumOscKinds + 1);
+        const size_t sIdx = (size_t) (diffrakt::kNumLayers * diffrakt::kNumSlots + 1);
         if (auditionVoice.isActive() && unitBusBuffers[sIdx].getNumSamples() >= numSamples)
         {
             juce::AudioBuffer<float> smpView (unitBusBuffers[sIdx].getArrayOfWritePointers(), 2, numSamples);
@@ -723,13 +719,17 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         samplerActiveSlice.store (audActive ? samplerSliceSlot.auditionActiveSlice.load (std::memory_order_relaxed) : -1,
                                   std::memory_order_relaxed);
     }
-    for (auto& d : wtDisplays)
-        d.activeVoices.store (activeAfter, std::memory_order_relaxed);
+    for (auto& row : wtDisplays)
+        for (auto& d : row)
+            d.activeVoices.store (activeAfter, std::memory_order_relaxed);
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
     {
-        frakmentsStores[(size_t) layer].display.activeVoices.store (activeAfter, std::memory_order_relaxed);
-        if (activeAfter == 0)
-            frakmentsStores[(size_t) layer].display.playhead01.store (-1.0f, std::memory_order_relaxed);
+        for (int slot = 0; slot < diffrakt::kNumSlots; ++slot)
+        {
+            frakmentsStores[(size_t) layer][(size_t) slot].display.activeVoices.store (activeAfter, std::memory_order_relaxed);
+            if (activeAfter == 0)
+                frakmentsStores[(size_t) layer][(size_t) slot].display.playhead01.store (-1.0f, std::memory_order_relaxed);
+        }
     }
 
     buffer.clear (0, numSamples);
@@ -922,12 +922,14 @@ void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData)
     state.setProperty ("voiceModeSchemaVersion", 1, nullptr);
 
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
-        state.setProperty ("granularPath" + juce::String (layer), granularPath[(size_t) layer], nullptr);
-
-    for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
     {
-        state.setProperty ("frakmentsPath" + juce::String (layer),  frakmentsStores[(size_t) layer].getSamplePath(), nullptr);
-        state.setProperty ("frakmentsNodes" + juce::String (layer), frakmentsStores[(size_t) layer].serialiseNodes(), nullptr);
+        for (int slot = 0; slot < diffrakt::kNumSlots; ++slot)
+        {
+            const auto suf = "_" + juce::String (layer) + "_" + juce::String (slot);
+            state.setProperty ("granularPath" + suf, granularPath[(size_t) layer][(size_t) slot], nullptr);
+            state.setProperty ("frakmentsPath" + suf,  frakmentsStores[(size_t) layer][(size_t) slot].getSamplePath(), nullptr);
+            state.setProperty ("frakmentsNodes" + suf, frakmentsStores[(size_t) layer][(size_t) slot].serialiseNodes(), nullptr);
+        }
     }
 
     // Estado del Sampler, cortes personalizados, tune/pan por slice y modo Stretch (compatible con presets antiguos)
@@ -951,9 +953,9 @@ void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData)
     }
 
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
-        for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
-            state.setProperty ("cfUnit_" + juce::String (layer) + "_" + juce::String (osc),
-                               unitCustomFilters[(size_t) layer][(size_t) osc].serialiseBothSlots(), nullptr);
+        for (int slot = 0; slot < diffrakt::kNumSlots; ++slot)
+            state.setProperty ("cfUnit_" + juce::String (layer) + "_" + juce::String (slot),
+                               unitCustomFilters[(size_t) layer][(size_t) slot].serialiseBothSlots(), nullptr);
     state.setProperty ("cfNoise", noiseCustomFilter.serialiseBothSlots(), nullptr);
     state.setProperty ("cfSampler", samplerCustomFilter.serialiseBothSlots(), nullptr);
 
@@ -1032,28 +1034,29 @@ void MiSinteProcessor::setStateInformation (const void* data, int size)
 
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
         {
-            const auto path = restored.getProperty ("granularPath" + juce::String (layer)).toString();
-            if (path.isNotEmpty())
+            for (int slot = 0; slot < diffrakt::kNumSlots; ++slot)
             {
-                const juce::File f (path);
-                if (f.existsAsFile())
-                    loadGranularFile (layer, f, false);
-            }
-        }
+                const auto suf = "_" + juce::String (layer) + "_" + juce::String (slot);
+                const auto path = restored.getProperty ("granularPath" + suf).toString();
+                if (path.isNotEmpty())
+                {
+                    const juce::File f (path);
+                    if (f.existsAsFile())
+                        loadGranularFile (layer, slot, f, false);
+                }
 
-        for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
-        {
-            frakmentsStores[(size_t) layer].resetToDefault();
-            const auto frkPath = restored.getProperty ("frakmentsPath" + juce::String (layer)).toString();
-            if (frkPath.isNotEmpty())
-            {
-                const juce::File f (frkPath);
-                if (f.existsAsFile())
-                    loadFrakmentsFile (layer, f, false);
+                frakmentsStores[(size_t) layer][(size_t) slot].resetToDefault();
+                const auto frkPath = restored.getProperty ("frakmentsPath" + suf).toString();
+                if (frkPath.isNotEmpty())
+                {
+                    const juce::File f (frkPath);
+                    if (f.existsAsFile())
+                        loadFrakmentsFile (layer, slot, f, false);
+                }
+                const auto frkNodes = restored.getProperty ("frakmentsNodes" + suf).toString();
+                if (frkNodes.isNotEmpty())
+                    frakmentsStores[(size_t) layer][(size_t) slot].deserialiseNodes (frkNodes);
             }
-            const auto frkNodes = restored.getProperty ("frakmentsNodes" + juce::String (layer)).toString();
-            if (frkNodes.isNotEmpty())
-                frakmentsStores[(size_t) layer].deserialiseNodes (frkNodes);
         }
 
         // Restaura el sample, cortes, tune/pan por slice y modo Stretch (si existen)
@@ -1118,11 +1121,11 @@ void MiSinteProcessor::setStateInformation (const void* data, int size)
         }
 
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
-            for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
+            for (int slot = 0; slot < diffrakt::kNumSlots; ++slot)
             {
-                const auto b64 = restored.getProperty ("cfUnit_" + juce::String (layer) + "_" + juce::String (osc)).toString();
-                if (b64.isNotEmpty()) unitCustomFilters[(size_t) layer][(size_t) osc].deserialiseBothSlots (b64);
-                else                  unitCustomFilters[(size_t) layer][(size_t) osc].resetToDefault();
+                const auto b64 = restored.getProperty ("cfUnit_" + juce::String (layer) + "_" + juce::String (slot)).toString();
+                if (b64.isNotEmpty()) unitCustomFilters[(size_t) layer][(size_t) slot].deserialiseBothSlots (b64);
+                else                  unitCustomFilters[(size_t) layer][(size_t) slot].resetToDefault();
             }
         const auto cfN = restored.getProperty ("cfNoise").toString();
         if (cfN.isNotEmpty()) noiseCustomFilter.deserialiseBothSlots (cfN); else noiseCustomFilter.resetToDefault();
@@ -1142,9 +1145,11 @@ void MiSinteProcessor::initPatch()
 
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
     {
-        frakmentsStores[(size_t) layer].resetToDefault();
-        for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
-            unitCustomFilters[(size_t) layer][(size_t) osc].resetToDefault();
+        for (int slot = 0; slot < diffrakt::kNumSlots; ++slot)
+        {
+            frakmentsStores[(size_t) layer][(size_t) slot].resetToDefault();
+            unitCustomFilters[(size_t) layer][(size_t) slot].resetToDefault();
+        }
     }
     noiseCustomFilter.resetToDefault();
     samplerCustomFilter.resetToDefault();
@@ -1165,27 +1170,30 @@ void MiSinteProcessor::initPatch()
     lastTuningPreset = -1;
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
     {
-        layerWavetables[(size_t) layer] = nullptr;
-        granularData[(size_t) layer] = nullptr;
-        granularPath[(size_t) layer].clear();
-        granInfo[(size_t) layer].bpm.store (0.0f);
-        granInfo[(size_t) layer].beats.store (0);
-
-        for (int i = 0; i < synth.getNumVoices(); ++i)
+        for (int slot = 0; slot < diffrakt::kNumSlots; ++slot)
         {
-            if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
+            layerWavetables[(size_t) layer][(size_t) slot] = nullptr;
+            granularData[(size_t) layer][(size_t) slot] = nullptr;
+            granularPath[(size_t) layer][(size_t) slot].clear();
+            granInfo[(size_t) layer][(size_t) slot].bpm.store (0.0f);
+            granInfo[(size_t) layer][(size_t) slot].beats.store (0);
+
+            for (int i = 0; i < synth.getNumVoices(); ++i)
             {
-                voice->setWavetable (layer, nullptr);
-                voice->setGranularData (layer, nullptr);
-                voice->setFrakmentsSnapshot (layer, frakmentsStores[(size_t) layer].getSnapshot());
+                if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
+                {
+                    voice->setWavetable (layer, slot, nullptr);
+                    voice->setGranularData (layer, slot, nullptr);
+                    voice->setFrakmentsSnapshot (layer, slot, frakmentsStores[(size_t) layer][(size_t) slot].getSnapshot());
+                }
             }
         }
     }
 }
 
-bool MiSinteProcessor::loadWavetable (int layer, const juce::File& file)
+bool MiSinteProcessor::loadWavetable (int layer, int slot, const juce::File& file)
 {
-    if (layer < 0 || layer >= diffrakt::kNumLayers)
+    if (layer < 0 || layer >= diffrakt::kNumLayers || slot < 0 || slot >= diffrakt::kNumSlots)
         return false;
 
     wavetable::WavetableLoader loader;
@@ -1195,34 +1203,41 @@ bool MiSinteProcessor::loadWavetable (int layer, const juce::File& file)
 
     {
         const juce::ScopedLock sl (getCallbackLock());
-        layerWavetables[(size_t) layer] = loaded;
+        layerWavetables[(size_t) layer][(size_t) slot] = loaded;
         for (int i = 0; i < synth.getNumVoices(); ++i)
         {
             if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
-                voice->setWavetable (layer, loaded);
+                voice->setWavetable (layer, slot, loaded);
         }
     }
 
-    const auto pId = diffrakt::unitPrefix (layer, diffrakt::OscWT) + "on";
-    if (auto* p = apvts.getParameter (pId))
+    const auto p = diffrakt::unitPrefix (layer, slot);
+    if (auto* tp = apvts.getParameter (p + "slot_type"))
     {
-        p->beginChangeGesture();
-        p->setValueNotifyingHost (1.0f);
-        p->endChangeGesture();
+        tp->beginChangeGesture();
+        tp->setValueNotifyingHost (tp->convertTo0to1 ((float) diffrakt::oscKindToSlotType (diffrakt::OscWT)));
+        tp->endChangeGesture();
+    }
+    if (auto* op = apvts.getParameter (p + "on"))
+    {
+        op->beginChangeGesture();
+        op->setValueNotifyingHost (1.0f);
+        op->endChangeGesture();
     }
     return true;
 }
 
-juce::String MiSinteProcessor::getWavetableName (int layer) const
+juce::String MiSinteProcessor::getWavetableName (int layer, int slot) const
 {
     const int l = juce::jlimit (0, diffrakt::kNumLayers - 1, layer);
+    const int s = juce::jlimit (0, diffrakt::kNumSlots - 1, slot);
     const juce::ScopedLock sl (getCallbackLock());
-    return (layerWavetables[(size_t) l] != nullptr) ? layerWavetables[(size_t) l]->name : juce::String();
+    return (layerWavetables[(size_t) l][(size_t) s] != nullptr) ? layerWavetables[(size_t) l][(size_t) s]->name : juce::String();
 }
 
-bool MiSinteProcessor::loadGranularFile (int layer, const juce::File& file, bool enableUnit)
+bool MiSinteProcessor::loadGranularFile (int layer, int slot, const juce::File& file, bool enableUnit)
 {
-    if (layer < 0 || layer >= diffrakt::kNumLayers)
+    if (layer < 0 || layer >= diffrakt::kNumLayers || slot < 0 || slot >= diffrakt::kNumSlots)
         return false;
 
     SamplerLoader loader;
@@ -1234,33 +1249,39 @@ bool MiSinteProcessor::loadGranularFile (int layer, const juce::File& file, bool
 
     {
         const juce::ScopedLock sl (getCallbackLock());
-        granInfo[(size_t) layer].bpm.store ((float) tempo.bpm);
-        granInfo[(size_t) layer].beats.store (tempo.beats);
-        granularData[(size_t) layer] = loaded;
-        granularPath[(size_t) layer] = file.getFullPathName();
+        granInfo[(size_t) layer][(size_t) slot].bpm.store ((float) tempo.bpm);
+        granInfo[(size_t) layer][(size_t) slot].beats.store (tempo.beats);
+        granularData[(size_t) layer][(size_t) slot] = loaded;
+        granularPath[(size_t) layer][(size_t) slot] = file.getFullPathName();
         for (int i = 0; i < synth.getNumVoices(); ++i)
         {
             if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
-                voice->setGranularData (layer, loaded);
+                voice->setGranularData (layer, slot, loaded);
         }
     }
 
     if (enableUnit)
     {
-        const auto pId = diffrakt::unitPrefix (layer, diffrakt::OscGRA) + "on";
-        if (auto* p = apvts.getParameter (pId))
+        const auto p = diffrakt::unitPrefix (layer, slot);
+        if (auto* tp = apvts.getParameter (p + "slot_type"))
         {
-            p->beginChangeGesture();
-            p->setValueNotifyingHost (1.0f);
-            p->endChangeGesture();
+            tp->beginChangeGesture();
+            tp->setValueNotifyingHost (tp->convertTo0to1 ((float) diffrakt::oscKindToSlotType (diffrakt::OscGRA)));
+            tp->endChangeGesture();
+        }
+        if (auto* op = apvts.getParameter (p + "on"))
+        {
+            op->beginChangeGesture();
+            op->setValueNotifyingHost (1.0f);
+            op->endChangeGesture();
         }
     }
     return true;
 }
 
-bool MiSinteProcessor::loadFrakmentsFile (int layer, const juce::File& file, bool enableUnit)
+bool MiSinteProcessor::loadFrakmentsFile (int layer, int slot, const juce::File& file, bool enableUnit)
 {
-    if (layer < 0 || layer >= diffrakt::kNumLayers)
+    if (layer < 0 || layer >= diffrakt::kNumLayers || slot < 0 || slot >= diffrakt::kNumSlots)
         return false;
 
     SamplerLoader loader;
@@ -1268,17 +1289,23 @@ bool MiSinteProcessor::loadFrakmentsFile (int layer, const juce::File& file, boo
     if (loaded == nullptr)
         return false;
 
-    if (! frakmentsStores[(size_t) layer].loadFromSamplerData (*loaded, file.getFullPathName()))
+    if (! frakmentsStores[(size_t) layer][(size_t) slot].loadFromSamplerData (*loaded, file.getFullPathName()))
         return false;
 
     if (enableUnit)
     {
-        const auto pId = diffrakt::unitPrefix (layer, diffrakt::OscFRK) + "on";
-        if (auto* p = apvts.getParameter (pId))
+        const auto p = diffrakt::unitPrefix (layer, slot);
+        if (auto* tp = apvts.getParameter (p + "slot_type"))
         {
-            p->beginChangeGesture();
-            p->setValueNotifyingHost (1.0f);
-            p->endChangeGesture();
+            tp->beginChangeGesture();
+            tp->setValueNotifyingHost (tp->convertTo0to1 ((float) diffrakt::oscKindToSlotType (diffrakt::OscFRK)));
+            tp->endChangeGesture();
+        }
+        if (auto* op = apvts.getParameter (p + "on"))
+        {
+            op->beginChangeGesture();
+            op->setValueNotifyingHost (1.0f);
+            op->endChangeGesture();
         }
     }
     return true;
@@ -1762,4 +1789,3 @@ bool MiSinteProcessor::loadLfoWave (int index, const juce::File& file)
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new MiSinteProcessor(); }
-
