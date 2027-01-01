@@ -14,10 +14,7 @@
 #include "NoiseSamplerEngine.h"
 #include "MultisampleLoader.h"
 #include "GranularParams.h"
-#include "SpectralCore.h"
-#include "SpectralEdit.h"
 #include "FrakmentsCore.h"
-#include "KloudsCore.h"
 #include "SynthVoice.h"
 #include "Arp/ArpSystem.h"
 
@@ -88,23 +85,6 @@ public:
         return granularData[(size_t) l];
     }
     bool loadGranularFile (int layer, const juce::File& file, bool enableUnit = true);
-    bool loadSpectralFile (int layer, const juce::File& file, bool enableUnit = true);
-    void clearSpectralAudio (int layer);
-
-    // --- Edicion espectral de la muestra cargada (borrar, ganancia, copiar/cortar/pegar) ---
-    bool applySpectralEdit (int layer, const resynth::EditOp& op);
-    bool undoSpectralEdit (int layer);
-    bool redoSpectralEdit (int layer);
-    bool canUndoSpectral (int layer) const { return spectralOpsApplied[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)] > 0; }
-    bool canRedoSpectral (int layer) const
-    {
-        const auto l = (size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer);
-        return spectralOpsApplied[l] < spectralOps[l].size();
-    }
-    std::shared_ptr<const resynth::Analysis> getSpectralData (int layer) const
-    {
-        return spectralData[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
-    }
     const granular::GranularDisplayState& getGranularDisplay (int layer) const
     {
         return granDisplays[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
@@ -113,24 +93,12 @@ public:
     {
         return granInfo[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
     }
-    // --- Oscilador espectral (espectros A y B por capa) ---
-    spectral::SpectrumStore& getSpectrumStore (int layer)
-    {
-        return spectra[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
-    }
     // --- Oscilador FRAKMENTS (nube espectral y linea de tiempo por capa) ---
     frakments::FrakmentsStore& getFrakmentsStore (int layer)
     {
         return frakmentsStores[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
     }
     bool loadFrakmentsFile (int layer, const juce::File& file, bool enableUnit = true);
-
-    // --- Oscilador KLOUDS (porciones granulares estereo + ruido afinado por capa) ---
-    klouds::KloudsStore& getKloudsStore (int layer)
-    {
-        return kloudsStores[(size_t) juce::jlimit (0, diffrakt::kNumLayers - 1, layer)];
-    }
-    bool loadKloudsFile (int layer, const juce::File& file, bool enableUnit = true);
 
     // --- Sampler ---
     std::shared_ptr<const SamplerData> getSamplerData() const
@@ -220,20 +188,9 @@ private:
     std::array<juce::String, diffrakt::kNumLayers> granularPath;
     std::array<granular::GranularDisplayState, diffrakt::kNumLayers> granDisplays;
     std::array<granular::GranularSampleInfo, diffrakt::kNumLayers> granInfo;
-    std::array<spectral::SpectrumStore, diffrakt::kNumLayers> spectra;
-    std::array<juce::String, diffrakt::kNumLayers> spectralPath;
-    std::array<std::shared_ptr<const resynth::Analysis>, diffrakt::kNumLayers> spectralData;
-    std::array<std::shared_ptr<const resynth::Analysis>, diffrakt::kNumLayers> spectralOriginal;
-    std::array<std::vector<resynth::EditOp>, diffrakt::kNumLayers> spectralOps;
-    std::array<size_t, diffrakt::kNumLayers> spectralOpsApplied {};
-    void publishSpectral (int layer, std::shared_ptr<const resynth::Analysis> data);
 
     std::array<frakments::FrakmentsStore, diffrakt::kNumLayers> frakmentsStores;
     frakments::FrakmentsPreviewPlayer frkPreview;
-
-    std::array<klouds::KloudsStore, diffrakt::kNumLayers> kloudsStores;
-    std::array<std::shared_ptr<const klouds::KloudsSnapshot>, diffrakt::kNumLayers> kldSnapshots;
-    klouds::KloudsPreviewPlayer kldPreview;
 
     NoiseEngine noiseEngine;
     NoiseParams noiseParams;

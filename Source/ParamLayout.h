@@ -15,9 +15,7 @@
 #include "MsegEngine.h"
 #include "FM/FMAlgorithm.h"
 #include "GranularParams.h"
-#include "SpectralParams.h"
 #include "FrakmentsParams.h"
-#include "KloudsParams.h"
 #include "Wavetable/WTParams.h"
 #include "SynthVoice.h"
 #include "Arp/ArpParameters.h"
@@ -39,7 +37,7 @@ namespace diffrakt_layout
         layout.add (std::make_unique<AudioParameterInt>    (ParameterID { "pbRange", 1 },   "PB Range", 1, 24, 2));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "bpm", 1 },       "BPM", NormalisableRange<float> (20.0f, 300.0f, 1.0f), 120.0f));
 
-        // 2. Motores independientes (Capas A/B x VA/WT/FM/GRA/SP/FRK/KLD)
+        // 2. Motores independientes (Capas A/B x VA/WT/FM/GRA/FRK)
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
         {
             for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
@@ -128,9 +126,7 @@ namespace diffrakt_layout
                     }
                 }
                 else if (osc == diffrakt::OscGRA) { granular::addParameters (layout, p, label); }
-                else if (osc == diffrakt::OscSP)  { spectral::addParameters (layout, p, label); }
                 else if (osc == diffrakt::OscFRK) { frakments::addParameters (layout, p, label); }
-                else if (osc == diffrakt::OscKLD) { klouds::addParameters (layout, p, label); }
             }
         }
 
@@ -220,9 +216,8 @@ namespace diffrakt_layout
             "Off", "Pitch", "Cutoff", "Reso", "Volume", "Detune", "PW", "Sync",
             "Rate 1", "Rate 2", "Rate 3", "Rate 4",
             "WT Pos", "WT Warp", "GRA Pos",
-            "SP Morph", "SP Formant", "SP Shift", "SP Scan",
             "FRK Pos", "FRK Detail", "FRK Noise", "FRK Organic", "FRK Spread", "FRK FM Amt",
-            "KLD Pos", "Filter Morph"
+            "Filter Morph"
         };
 
         MsegParams::addParameters (layout, lfoDestChoices);   // 6 MSEG, mismos destinos que los LFO

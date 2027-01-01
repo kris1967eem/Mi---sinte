@@ -6,7 +6,7 @@
 namespace diffrakt
 {
     inline constexpr int kNumLayers = 2;
-    inline constexpr int kNumOscKinds = 7;
+    inline constexpr int kNumOscKinds = 5;
 
     enum OscKind
     {
@@ -14,9 +14,7 @@ namespace diffrakt
         OscWT  = 1,
         OscFM  = 2,
         OscGRA = 3,
-        OscSP  = 4,
-        OscFRK = 5,
-        OscKLD = 6
+        OscFRK = 4
     };
 
     inline juce::StringArray getFilterModeNames()
@@ -38,9 +36,7 @@ namespace diffrakt
             case OscWT:  oStr = "wt_";  break;
             case OscFM:  oStr = "fm_";  break;
             case OscGRA: oStr = "gra_"; break;
-            case OscSP:  oStr = "sp_";  break;
             case OscFRK: oStr = "frk_"; break;
-            case OscKLD: oStr = "kld_"; break;
             default:     oStr = "va_";  break;
         }
         return juce::String (lStr) + oStr;
@@ -55,9 +51,7 @@ namespace diffrakt
             case OscWT:  oStr = "WT";  break;
             case OscFM:  oStr = "FM";  break;
             case OscGRA: oStr = "GRA"; break;
-            case OscSP:  oStr = "SP";  break;
             case OscFRK: oStr = "FRK"; break;
-            case OscKLD: oStr = "KLD"; break;
             default:     oStr = "VA";  break;
         }
         return juce::String (lStr) + " · " + oStr;
@@ -76,9 +70,7 @@ namespace diffrakt
             case OscWT:  return juce::Colour (0xff36d8e6);
             case OscFM:  return juce::Colour (0xff8be04e);
             case OscGRA: return juce::Colour (0xffe85ca8);
-            case OscSP:  return juce::Colour (0xffb48cff);
             case OscFRK: return juce::Colour (0xff2ee6a6);
-            case OscKLD: return juce::Colour (0xff38bdf8);
             default:     return juce::Colour (0xfff2ba49); // Noise / Sampler
         }
     }

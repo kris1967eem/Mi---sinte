@@ -12,11 +12,8 @@
 #include "FM/FMAlgorithm.h"
 #include "FM/FMOscillator.h"
 #include "GranularParams.h"
-#include "SpectralParams.h"
 #include "FrakmentsParams.h"
 #include "FrakmentsCore.h"
-#include "KloudsParams.h"
-#include "KloudsCore.h"
 #include "MsegEngine.h"
 
 constexpr int kLfoTableSize = 2048;
@@ -107,17 +104,9 @@ struct OscUnitParams
     granular::GranularDisplayState*    dispGra  = nullptr;
     granular::GranularSampleInfo*      infoGra  = nullptr;
 
-    spectral::UnitParamPtrs sp;
-    spectral::SpectrumStore* spStore = nullptr;
-    std::shared_ptr<const resynth::Analysis> spData;
-
     frakments::FrakmentsUnitParamPtrs frk;
     std::shared_ptr<const frakments::Snapshot> frkSnapshot;
     frakments::DisplayState* dispFrk = nullptr;
-
-    klouds::KloudsUnitParamPtrs kld;
-    std::shared_ptr<const klouds::KloudsSnapshot> kldSnapshot;
-    klouds::KloudsDisplayState* dispKld = nullptr;
 
     FilterDisplayState*       dispFilter = nullptr;
     WtDisplayState*           dispWt     = nullptr;
@@ -423,14 +412,6 @@ public:
             granEngines[(size_t) layer].setData (params.units[layer][diffrakt::OscGRA].granData);
     }
 
-    void setKloudsSnapshot (int layer, std::shared_ptr<const klouds::KloudsSnapshot> snap)
-    {
-        if (layer < 0 || layer >= diffrakt::kNumLayers)
-            return;
-
-        params.units[layer][diffrakt::OscKLD].kldSnapshot = snap;
-    }
-
     void setFrakmentsSnapshot (int layer, std::shared_ptr<const frakments::Snapshot> snap)
     {
         if (layer < 0 || layer >= diffrakt::kNumLayers)
@@ -439,21 +420,6 @@ public:
         params.units[layer][diffrakt::OscFRK].frkSnapshot = snap;
     }
 
-    void setSpectralData (int layer, std::shared_ptr<const resynth::Analysis> data)
-    {
-        if (layer < 0 || layer >= diffrakt::kNumLayers)
-            return;
-
-        params.units[layer][diffrakt::OscSP].spData = data;
-    }
-
-    void startSpectral (int layer)
-    {
-        spTables[(size_t) layer].invalidate();
-        spStereo[(size_t) layer].reset();
-        rsNeedStart[(size_t) layer] = true;
-        rsPlayhead[(size_t) layer] = 0.0;
-    }
 
     void setGranularData (int layer, std::shared_ptr<const SamplerData> data)
     {
@@ -611,11 +577,7 @@ public:
                 for (auto& frk : frkOscs[(size_t) layer])
                     frk.prepare (newRate);
 
-                for (auto& kld : kldOscs[(size_t) layer])
-                    kld.prepare (newRate);
-
                 granEngines[(size_t) layer].prepare (newRate);
-                spStereo[(size_t) layer].prepare (newRate);
             }
         }
     }
@@ -638,7 +600,7 @@ public:
                 const auto& up = params.units[layer][osc];
                 auto& rt = units[(size_t) layer][(size_t) osc];
 
-                const bool isImplemented = (osc == diffrakt::OscVA || osc == diffrakt::OscWT || osc == diffrakt::OscFM || osc == diffrakt::OscGRA || osc == diffrakt::OscSP || osc == diffrakt::OscFRK || osc == diffrakt::OscKLD);
+                const bool isImplemented = (osc == diffrakt::OscVA || osc == diffrakt::OscWT || osc == diffrakt::OscFM || osc == diffrakt::OscGRA || osc == diffrakt::OscFRK);
                 const bool routeMatches = matchesStream (up.arpRoute, ownerStream);
                 const bool isOn = isImplemented && routeMatches && (up.on != nullptr) && (up.on->load (std::memory_order_relaxed) > 0.5f);
 
@@ -689,10 +651,6 @@ public:
                     {
                         frkOscs[(size_t) layer][(size_t) u].reset (static_cast<float> (rt.phase[u]));
                     }
-                    else if (osc == diffrakt::OscKLD)
-                    {
-                        kldOscs[(size_t) layer][(size_t) u].reset (static_cast<float> (rt.phase[u]));
-                    }
                 }
 
                 if (osc == diffrakt::OscFM)
@@ -711,8 +669,6 @@ public:
                 {
                     if (osc == diffrakt::OscGRA)
                         granEngines[(size_t) layer].startNote();
-                    if (osc == diffrakt::OscSP)
-                        startSpectral (layer);
 
                     updateUnitEnvelopes (up, rt);
                     rt.adsr.noteOn();
@@ -775,8 +731,6 @@ public:
         lfoSpMorph = lfoSpForm = lfoSpShift = lfoSpScan = 0.0;
         lfoFrkPos = lfoFrkDetail = lfoFrkNoise = lfoFrkOrganic = lfoFrkSpread = lfoFrkFmAmt = 0.0;
         lfoHasFrkPos = false;
-        lfoKldPos = 0.0;
-        lfoHasKldPos = false;
         lfoVol = 1.0f;
     }
 
@@ -927,13 +881,9 @@ public:
                                     wtOscs[(size_t) layer][(size_t) u].resetPhase (0.0f);
                                 else if (osc == diffrakt::OscFRK)
                                     frkOscs[(size_t) layer][(size_t) u].reset (0.0f);
-                                else if (osc == diffrakt::OscKLD)
-                                    kldOscs[(size_t) layer][(size_t) u].reset (0.0f);
                             }
                             if (osc == diffrakt::OscGRA)
                                 granEngines[(size_t) layer].startNote();
-                            if (osc == diffrakt::OscSP)
-                                startSpectral (layer);
 
                             updateUnitEnvelopes (up, rt);
                             rt.adsr.noteOn();
@@ -1048,14 +998,13 @@ private:
     static constexpr int kDestSpForm   = 16;
     static constexpr int kDestSpShift  = 17;
     static constexpr int kDestSpScan   = 18;
-    static constexpr int kDestFrkPos   = 19;
-    static constexpr int kDestFrkDetail = 20;
-    static constexpr int kDestFrkNoise  = 21;
-    static constexpr int kDestFrkOrg    = 22;
-    static constexpr int kDestFrkSpread = 23;
-    static constexpr int kDestFrkFmAmt  = 24;
-    static constexpr int kDestKldPos    = 25;
-    static constexpr int kDestFiltMorph = 26;
+    static constexpr int kDestFrkPos   = 15;
+    static constexpr int kDestFrkDetail = 16;
+    static constexpr int kDestFrkNoise  = 17;
+    static constexpr int kDestFrkOrg    = 18;
+    static constexpr int kDestFrkSpread = 19;
+    static constexpr int kDestFrkFmAmt  = 20;
+    static constexpr int kDestFiltMorph = 21;
 
     struct OscUnitRuntime
     {
@@ -1108,10 +1057,9 @@ private:
 
         double pitch = 0.0, cut = 0.0, vol = 0.0, det = 0.0, pwMod = 0.0;
         double reso = 0.0, syncSt = 0.0, wtPosMod = 0.0, wtWarpMod = 0.0, graPosMod = 0.0;
-        double spMorphMod = 0.0, spFormMod = 0.0, spShiftMod = 0.0, spScanMod = 0.0;
         double frkPosMod = 0.0, frkDetMod = 0.0, frkNoiMod = 0.0, frkOrgMod = 0.0, frkSprMod = 0.0, frkFmMod = 0.0;
-        double kldPosMod = 0.0, filtMorphMod = 0.0;
-        bool hasFrkPos = false, hasKldPos = false;
+        double filtMorphMod = 0.0;
+        bool hasFrkPos = false;
         double rateNew[kNumLfos] = {};
 
         // Suma una fuente (LFO o MSEG) a su destino
@@ -1129,10 +1077,6 @@ private:
                 case kDestWtPos:    wtPosMod  += v * amt; break;
                 case kDestWtWarp:   wtWarpMod += v * amt; break;
                 case kDestGraPos:   graPosMod += v * amt; break;
-                case kDestSpMorph:  spMorphMod += v * amt; break;
-                case kDestSpForm:   spFormMod  += v * amt; break;
-                case kDestSpShift:  spShiftMod += v * amt; break;
-                case kDestSpScan:   spScanMod  += v * amt; break;
                 case kDestFrkPos:
                     frkPosMod += v * amt;
                     if (std::abs (amt) > 1.0e-4)
@@ -1143,11 +1087,6 @@ private:
                 case kDestFrkOrg:    frkOrgMod += v * amt; break;
                 case kDestFrkSpread: frkSprMod += v * amt; break;
                 case kDestFrkFmAmt:  frkFmMod  += v * amt; break;
-                case kDestKldPos:
-                    kldPosMod += v * amt;
-                    if (std::abs (amt) > 1.0e-4)
-                        hasKldPos = true;
-                    break;
                 case kDestFiltMorph:
                     filtMorphMod += v * amt;
                     break;
@@ -1233,10 +1172,6 @@ private:
         lfoWtPos = wtPosMod;
         lfoWtWarp = wtWarpMod;
         lfoGraPos = graPosMod;
-        lfoSpMorph = spMorphMod;
-        lfoSpForm = spFormMod;
-        lfoSpShift = spShiftMod;
-        lfoSpScan = spScanMod;
         lfoFrkPos = frkPosMod;
         lfoFrkDetail = frkDetMod;
         lfoFrkNoise = frkNoiMod;
@@ -1244,8 +1179,6 @@ private:
         lfoFrkSpread = frkSprMod;
         lfoFrkFmAmt = frkFmMod;
         lfoHasFrkPos = hasFrkPos;
-        lfoKldPos = kldPosMod;
-        lfoHasKldPos = hasKldPos;
         lfoFiltMorph = filtMorphMod;
         for (int l = 0; l < kNumLfos; ++l)
             lfoRateOct[l] = rateNew[l];
@@ -1347,10 +1280,7 @@ private:
     {
         const bool isGra = (osc == diffrakt::OscGRA);
         const bool isFrk = (osc == diffrakt::OscFRK);
-        const bool isKld = (osc == diffrakt::OscKLD);
-        const bool spRes = (osc == diffrakt::OscSP) && up.sp.isResynth();
-        const float spWidth = (osc == diffrakt::OscSP) ? up.sp.readWidth() : 0.0f;
-        const int n = isGra ? 1 : juce::jlimit (1, spRes ? resynth::kMaxLanes : kMaxUnison, (int) up.unison->load());
+        const int n = isGra ? 1 : juce::jlimit (1, kMaxUnison, (int) up.unison->load());
         controlUpdateUnit (up, rt, sr, n, chunk, isGra);
 
         const double unitVol    = (double) up.vol->load (std::memory_order_relaxed);
@@ -1368,9 +1298,6 @@ private:
 
         frakments::Controls frkCtl;
         const frakments::Snapshot* frkSnap = nullptr;
-
-        klouds::Controls kldCtl;
-        const klouds::KloudsSnapshot* kldSnap = nullptr;
         if (osc == diffrakt::OscVA)
         {
             const double pwBase   = (up.pw != nullptr) ? (double) up.pw->load() : 0.5;
@@ -1421,78 +1348,6 @@ private:
             }
             rt.activeUnisonCount = n;
         }
-        else if (osc == diffrakt::OscSP && spRes)
-        {
-            auto& lanes = rsLanes[(size_t) layer];
-            const auto& data = up.spData;
-
-            if (data == nullptr)
-            {
-                for (auto& lane : lanes) lane.stop();
-                rsHeld[(size_t) layer] = nullptr;
-            }
-            else
-            {
-                if (data != rsHeld[(size_t) layer])
-                {
-                    const auto& held = rsHeld[(size_t) layer];
-                    const bool sameShape = held != nullptr && ! rsNeedStart[(size_t) layer]
-                                           && held->numFrames == data->numFrames && held->numSamples == data->numSamples
-                                           && held->sampleRate == data->sampleRate;
-                    if (sameShape)
-                    {
-                        rsHeld[(size_t) layer] = data;
-                        for (auto& lane : lanes) lane.rebind (data.get());
-                    }
-                    else
-                        rsNeedStart[(size_t) layer] = true;
-                }
-
-                auto ctl = up.sp.readControls();
-                ctl.coherence = juce::jlimit (0.0f, 1.0f, ctl.coherence + (float) lfoSpMorph);
-                ctl.shift     = juce::jlimit (-1.0f, 1.0f, ctl.shift + (float) lfoSpShift);
-                ctl.cutoff    = juce::jlimit (0.0f, 1.0f, ctl.cutoff + (float) lfoSpForm);
-
-                const double pos = juce::jlimit (0.0, 1.0, up.sp.readPos() + lfoSpScan);
-                const double speed = up.sp.readSpeed() * 2.0;
-
-                const bool start = rsNeedStart[(size_t) layer];
-                if (start)
-                    rsHeld[(size_t) layer] = data;
-
-                for (int u = 0; u < n; ++u)
-                {
-                    const double ratio = rt.dt[u] * sr / resynth::kRootHz;
-                    if (start)
-                        lanes[(size_t) u].start (data.get(), sr, ratio, pos, speed, ctl, (uint32_t) random.nextInt(),
-                                                 (u * resynth::kHop) / n);
-                    else
-                    {
-                        lanes[(size_t) u].setRatio (ratio);
-                        lanes[(size_t) u].setPlayback (pos, speed);
-                        lanes[(size_t) u].setControls (ctl);
-                    }
-                }
-                for (int u = n; u < resynth::kMaxLanes; ++u)
-                    lanes[(size_t) u].stop();
-
-                rsNeedStart[(size_t) layer] = false;
-            }
-        }
-        else if (osc == diffrakt::OscSP && up.spStore != nullptr)
-        {
-            auto spp = up.sp.read();
-            spp.morph   = juce::jlimit (0.0f, 1.0f, spp.morph + (float) lfoSpMorph);
-            spp.formPos = juce::jlimit (0.0f, 1.0f, spp.formPos + (float) lfoSpForm);
-            spp.shift   = juce::jlimit (-1.0f, 1.0f, spp.shift + (float) lfoSpShift);
-            spp.scan    = juce::jlimit (0.0f, 1.0f, spp.scan + (float) lfoSpScan);
-
-            double maxHz = 0.0;
-            for (int u = 0; u < n; ++u)
-                maxHz = juce::jmax (maxHz, rt.dt[u] * sr);
-
-            spTables[(size_t) layer].update (*up.spStore, spp, maxHz, sr, chunk);
-        }
         else if (isGra)
         {
             const auto gp = up.gra.read();
@@ -1526,25 +1381,6 @@ private:
 
             frkSnap = up.frkSnapshot.get();
         }
-        else if (isKld)
-        {
-            kldCtl = up.kld.read();
-            const double rawPos = static_cast<double> (kldCtl.pos) + lfoKldPos;
-
-            if (lfoHasKldPos || std::abs (lfoKldPos) > 1.0e-5)
-            {
-                double foldedPos = std::fmod (std::abs (rawPos), 2.0);
-                if (foldedPos > 1.0)
-                    foldedPos = 2.0 - foldedPos;
-                kldCtl.pos = static_cast<float> (std::clamp (foldedPos, 0.0, 1.0));
-            }
-            else
-            {
-                kldCtl.pos = std::clamp (static_cast<float> (rawPos), 0.0f, 1.0f);
-            }
-
-            kldSnap = up.kldSnapshot.get();
-        }
         const double resoEff = juce::jlimit (0.0, 1.0, resoBase + lfoReso);
 
         auto& targetBuf = (up.busBuffer != nullptr && up.busBuffer->getNumSamples() >= out.getNumSamples())
@@ -1552,69 +1388,6 @@ private:
                               : out;
         float* outL = targetBuf.getWritePointer (0);
         float* outR = (targetBuf.getNumChannels() > 1) ? targetBuf.getWritePointer (1) : nullptr;
-
-        if (isKld)
-        {
-            auto& kOscs = kldOscs[(size_t) layer];
-            const int kldVoices = std::min (n, 2);
-            const int voicesPlaying = (up.dispKld != nullptr) ? std::max (1, up.dispKld->activeVoices.load (std::memory_order_relaxed)) : 1;
-            const int dynamicCap = std::clamp (64 / voicesPlaying, 16, klouds::kMaxPoolGrains);
-
-            float kldBufL[kLfoControlRate] {};
-            float kldBufR[kLfoControlRate] {};
-            float tmpL[kLfoControlRate] {};
-            float tmpR[kLfoControlRate] {};
-
-            for (int u = 0; u < kldVoices; ++u)
-            {
-                if (rt.dt[u] <= 0.0) continue;
-                kOscs[(size_t) u].processStereoBlock (kldSnap, kldCtl.pos, rt.dt[u], tmpL, tmpR, chunk, dynamicCap);
-                const float gL = rt.gainL[u] * (kldVoices < n ? 1.35f : 1.0f);
-                const float gR = rt.gainR[u] * (kldVoices < n ? 1.35f : 1.0f);
-                for (int s = 0; s < chunk; ++s)
-                {
-                    kldBufL[s] += tmpL[s] * gL;
-                    kldBufR[s] += tmpR[s] * gR;
-                }
-            }
-
-            for (int i = 0; i < chunk; ++i)
-            {
-                const float env  = rt.adsr.getNextSample();
-                const float fenv = rt.filterAdsr.getNextSample();
-                if (! rt.adsr.isActive()) break;
-
-                if (i == 0)
-                {
-                    const double mod = std::pow (2.0, envAmt * 7.0 * (double) fenv + lfoCut);
-                    const double keyOctaves = ((rt.glideNote - 60.0) / 12.0) * keyTrack;
-                    const double fc = juce::jlimit (20.0, 0.45 * sr, cutoffBase * mod * std::exp2 (keyOctaves));
-                    const double morphBase = (up.filterMorph != nullptr) ? (double) up.filterMorph->load (std::memory_order_relaxed) : 0.0;
-                    const double morphEff = juce::jlimit (0.0, 1.0, morphBase + lfoFiltMorph);
-                    rt.filter.setCustomStore (up.customFilterStore);
-                    rt.filter.setCustomMorph (morphEff);
-                    rt.filter.setParams (filterType, fc, resoEff);
-
-                    if (up.dispFilter != nullptr && unitDispOwner[(size_t) layer][(size_t) osc])
-                    {
-                        up.dispFilter->cutoff.store ((float) fc, std::memory_order_relaxed);
-                        up.dispFilter->reso.store ((float) resoEff, std::memory_order_relaxed);
-                        up.dispFilter->morph.store ((float) morphEff, std::memory_order_relaxed);
-                        up.dispFilter->writes.fetch_add (1, std::memory_order_relaxed);
-                    }
-                }
-
-                float sampleL = 0.0f, sampleR = 0.0f;
-                rt.filter.processStereo ((double) kldBufL[i] * unitVol, (double) kldBufR[i] * unitVol, sampleL, sampleR);
-                const float amp = env * level * lfoVol;
-                outL[startPos + i] += sampleL * amp;
-                if (outR != nullptr) outR[startPos + i] += sampleR * amp;
-            }
-
-            if (publishDisplay && up.dispKld != nullptr)
-                up.dispKld->playhead01.store (kldCtl.pos, std::memory_order_relaxed);
-            return;
-        }
 
         for (int i = 0; i < chunk; ++i)
         {
@@ -1679,34 +1452,6 @@ private:
                     sumL += (double) oL * (double) rt.gainL[u];
                     sumR += (double) oR * (double) rt.gainR[u];
                 }
-            }
-            else if (osc == diffrakt::OscSP && spRes)
-            {
-                auto& lanes = rsLanes[(size_t) layer];
-                for (int u = 0; u < n; ++u)
-                {
-                    const double o = (double) lanes[(size_t) u].process();
-                    sumL += o * (double) rt.gainL[u];
-                    sumR += o * (double) rt.gainR[u];
-                }
-                spStereo[(size_t) layer].process (sumL, sumR, spWidth);
-            }
-            else if (osc == diffrakt::OscSP)
-            {
-                auto& table = spTables[(size_t) layer];
-                for (int u = 0; u < n; ++u)
-                {
-                    const double dtM = rt.dt[u];
-                    if (dtM <= 0.0)
-                        continue;
-
-                    const double o = (double) table.read (rt.phase[u]);
-                    rt.phase[u] = frac (rt.phase[u] + dtM);
-                    sumL += o * (double) rt.gainL[u];
-                    sumR += o * (double) rt.gainR[u];
-                }
-                table.tickFade();
-                spStereo[(size_t) layer].process (sumL, sumR, spWidth);
             }
             else if (osc == diffrakt::OscWT)
             {
@@ -1855,14 +1600,7 @@ private:
     std::array<std::array<wavetable::WTOscillator, kMaxUnison>, diffrakt::kNumLayers> wtOscs;
     std::array<std::array<fm_synth::FMOscillator, kMaxUnison>, diffrakt::kNumLayers> fmOscs;
     std::array<std::array<frakments::FrakmentsOscillator, kMaxUnison>, diffrakt::kNumLayers> frkOscs;
-    std::array<std::array<klouds::KloudsOscillator, kMaxUnison>, diffrakt::kNumLayers> kldOscs;
     std::array<granular::GranularEngine, diffrakt::kNumLayers> granEngines;
-    std::array<spectral::Table, diffrakt::kNumLayers> spTables;
-    std::array<spectral::FakeStereo, diffrakt::kNumLayers> spStereo;
-    std::array<std::array<resynth::Lane, resynth::kMaxLanes>, diffrakt::kNumLayers> rsLanes;
-    std::array<std::shared_ptr<const resynth::Analysis>, diffrakt::kNumLayers> rsHeld;
-    std::array<double, diffrakt::kNumLayers> rsPlayhead {};
-    std::array<bool, diffrakt::kNumLayers> rsNeedStart {};
     NoiseVoiceEngine noiseEngine;
     SamplerVoiceEngine samplerEngine;
 
@@ -1877,8 +1615,6 @@ private:
     double lfoSpMorph = 0.0, lfoSpForm = 0.0, lfoSpShift = 0.0, lfoSpScan = 0.0;
     double lfoFrkPos = 0.0, lfoFrkDetail = 0.0, lfoFrkNoise = 0.0, lfoFrkOrganic = 0.0, lfoFrkSpread = 0.0, lfoFrkFmAmt = 0.0;
     bool lfoHasFrkPos = false;
-    double lfoKldPos = 0.0;
-    bool lfoHasKldPos = false;
     double lfoFiltMorph = 0.0;
     float lfoVol = 1.0f;
 

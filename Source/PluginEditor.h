@@ -15,12 +15,8 @@
 #include "EffectsPage.h"
 #include "MsegPage.h"
 #include "Arp/ArpsPage.h"
-#include "SpectralDisplay.h"
-#include "SpectralBigView.h"
 #include "FrakmentsDisplay.h"
 #include "FrakmentsBigView.h"
-#include "KloudsDisplay.h"
-#include "KloudsBigView.h"
 #include "NoiseTypeButton.h"
 #include "MultisamplePanel.h"
 #include "MultisampleMiniMap.h"
@@ -77,13 +73,6 @@ private:
                            bool bipolar, bool isPitch, juce::Colour accent, bool isPan = false);
     void syncFrkNodeKnobs();
     void pushFrkNodeKnobs();
-    void setupKldNodeKnob (Knob& k, const juce::String& text, double minV, double maxV, double defV,
-                           double step, bool bipolar, juce::Colour accent,
-                           std::function<juce::String (double)> fmtFn = nullptr,
-                           std::function<double (const juce::String&)> parseFn = nullptr);
-    void syncKldNodeKnobs();
-    void pushKldNodeKnobs();
-    void changeKldSliceCount (int delta);
     void rebindKnob (Knob& k, const juce::String& paramID);
     void applyKnobFormat (Knob& k);
 
@@ -94,15 +83,9 @@ private:
     void loadSamplerFile (const juce::File& file);
     void loadGranularFile (int layer, const juce::File& file);
     void chooseGranularFile();
-    void chooseSpectralFile();
-    void openSpectralEditor();
-    void closeSpectralEditor();
     void chooseFrakmentsFile();
     void openFrakmentsEditor();
     void closeFrakmentsEditor();
-    void chooseKloudsFile();
-    void openKloudsEditor();
-    void closeKloudsEditor();
     void openSamplerEditor();
     void closeSamplerEditor();
     void setGranularParam (const juce::String& idSuffix, float value);
@@ -184,9 +167,7 @@ private:
         RoundLedButton ("", juce::Colour (0xff36d8e6)),
         RoundLedButton ("", juce::Colour (0xff8be04e)),
         RoundLedButton ("", juce::Colour (0xffe85ca8)),
-        RoundLedButton ("", juce::Colour (0xffb48cff)),
-        RoundLedButton ("", juce::Colour (0xff2ee6a6)),
-        RoundLedButton ("", juce::Colour (0xff38bdf8))
+        RoundLedButton ("", juce::Colour (0xff2ee6a6))
     };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> oscOnAttach[diffrakt::kNumOscKinds];
 
@@ -194,9 +175,7 @@ private:
     FlatPillButton oscWtBtn  { "WT",  juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
     FlatPillButton oscFmBtn  { "FM",  juce::Colour (0xff8be04e), juce::Colour (0xff0d1808) };
     FlatPillButton oscGraBtn { "GRA", juce::Colour (0xffe85ca8), juce::Colour (0xff1c0c14) };
-    FlatPillButton oscSpBtn  { "SP",  juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
     FlatPillButton oscFrkBtn { "FRK", juce::Colour (0xff2ee6a6), juce::Colour (0xff081814) };
-    FlatPillButton oscKldBtn { "KLD", juce::Colour (0xff38bdf8), juce::Colour (0xff07131d) };
     FlatPillButton oscNsBtn  { "N/S", juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
     // --- Sub-conmutador NOISE / SAMPLER dentro de N/S ---
     RoundLedButton nsNoiseLedBtn { "", juce::Colour (0xfff2ba49) };
@@ -257,26 +236,6 @@ private:
     fm_ui::FMAlgoPanel      fmAlgoPanel;
     fm_ui::FMOperatorsPanel fmOperatorsPanel;
 
-    // --- Controles del oscilador ESPECTRAL ---
-    SpectralDisplay spDisplay;
-    SpectralBigView spBig;
-    FlatPillButton spLoopBtn   { "LOOP",   juce::Colour (0xffffd24a), juce::Colour (0xff1c1606) };
-    FlatPillButton spExpandBtn { "EXPAND", juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> spLoopA;
-    Knob spGain, spStereo;
-    FlatPillButton spABtn   { "A",   juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
-    FlatPillButton spBBtn   { "B",   juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
-    FlatPillButton spRndBtn { "RND", juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
-    FlatPillButton spAudioBtn { "AUDIO", juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> spAudioA;
-    juce::ComboBox spPresetBox;
-    juce::ComboBox spModeBox, spFTypeBox;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> spModeA, spFTypeA;
-    FlatPillButton spLoadBtn { "LOAD AUDIO", juce::Colour (0xffb48cff), juce::Colour (0xff140e22) };
-    Knob spRPos, spRSpeed, spRCoh, spRTilt, spRBlur, spRShift, spFCut, spFWid;
-    Knob spScan, spMorph, spTilt, spFormPos, spFormAmt, spComb, spBlur, spShift, spPhase;
-    int spEditSlot = 0;
-
     // --- Controles del oscilador FRAKMENTS ---
     FrakmentsDisplay frkDisplay;
     FrakmentsBigView frkBig;
@@ -288,20 +247,6 @@ private:
     Knob frkPos, frkStraight, frkDetail, frkNoise, frkOrganic, frkSpread, frkFmAmt, frkFmRatio;
     Knob frkNodeLevel, frkNodePitch, frkNodePan, frkGain;
     bool frkSyncingKnobs = false;
-
-    // --- Controles del oscilador KLOUDS ---
-    KloudsDisplay kldDisplay;
-    KloudsBigView kldBig;
-    FlatPillButton kldLoadBtn       { "LOAD",   juce::Colour (0xff38bdf8), juce::Colour (0xff07131d) };
-    FlatPillButton kldSliceMinusBtn { "SL -",   juce::Colour (0xff38bdf8), juce::Colour (0xff07131d) };
-    FlatPillButton kldSlicePlusBtn  { "SL +",   juce::Colour (0xff38bdf8), juce::Colour (0xff07131d) };
-    FlatPillButton kldAutoBtn       { "AUTO",   juce::Colour (0xff38bdf8), juce::Colour (0xff07131d) };
-    FlatPillButton kldExpandBtn     { "EXPAND", juce::Colour (0xff38bdf8), juce::Colour (0xff07131d) };
-    juce::Label kldGrainLabel;
-    Knob kldPos;
-    Knob kldNodePitch, kldNodeSize, kldNodeDensity, kldNodeSpray, kldNodeSpread;
-    Knob kldNodeDetail, kldNodeNoise, kldNodePan, kldNodeLevel;
-    bool kldSyncingKnobs = false;
 
     // --- Pagina OSC comun (nueva distribucion v2) ---
     WaveformDisplay waveDisplay;

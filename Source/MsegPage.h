@@ -645,7 +645,7 @@ struct MsegTargetList
 {
     explicit MsegTargetList (juce::AudioProcessorValueTreeState& apvts)
     {
-        static const char* const oscNames[] = { "VA", "WT", "FM", "GRA", "SP", "FRK", "KLD" };
+        static const char* const oscNames[] = { "VA", "WT", "FM", "GRA", "FRK" };
 
         for (auto* base : apvts.processor.getParameters())
         {
@@ -667,7 +667,7 @@ struct MsegTargetList
             for (int l = 0; l < diffrakt::kNumLayers; ++l)
                 for (int o = 0; o < diffrakt::kNumOscKinds; ++o)
                     if (id.startsWith (diffrakt::unitPrefix (l, o)))
-                        group = "Layer " + juce::String (l + 1) + " - " + oscNames[juce::jmin (o, 6)];
+                        group = "Layer " + juce::String (l + 1) + " - " + oscNames[juce::jmin (o, 4)];
             if (id.startsWith ("noise_"))
                 group = "Noise";
             if (id.startsWith ("smp_"))

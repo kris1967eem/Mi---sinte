@@ -105,22 +105,11 @@ MiSinteProcessor::MiSinteProcessor()
                 u.dispGra  = &granDisplays[(size_t) layer];
                 u.infoGra  = &granInfo[(size_t) layer];
             }
-            else if (osc == diffrakt::OscSP)
-            {
-                u.sp.bind (apvts, p);
-                u.spStore = &spectra[(size_t) layer];
-            }
             else if (osc == diffrakt::OscFRK)
             {
                 u.frk.bind (apvts, p);
                 u.frkSnapshot = frakmentsStores[(size_t) layer].getSnapshot();
                 u.dispFrk     = &frakmentsStores[(size_t) layer].display;
-            }
-            else if (osc == diffrakt::OscKLD)
-            {
-                u.kld.bind (apvts, p);
-                u.kldSnapshot = kloudsStores[(size_t) layer].getSnapshot();
-                u.dispKld     = &kloudsStores[(size_t) layer].display;
             }
 
             u.dispFilter = &filterDisplays[(size_t) layer][(size_t) osc];
@@ -309,18 +298,6 @@ MiSinteProcessor::MiSinteProcessor()
         {
             frkPreview.release();
         };
-
-        kldSnapshots[(size_t) layer] = kloudsStores[(size_t) layer].getSnapshot();
-        kloudsStores[(size_t) layer].onSnapshotReady = [this, layer] (std::shared_ptr<const klouds::KloudsSnapshot> snap)
-        {
-            const juce::ScopedLock sl (getCallbackLock());
-            kldSnapshots[(size_t) layer] = snap;
-            for (int i = 0; i < synth.getNumVoices(); ++i)
-            {
-                if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
-                    voice->setKloudsSnapshot (layer, snap);
-            }
-        };
     }
 
     synth.addSound (new SynthSound());
@@ -338,7 +315,6 @@ void MiSinteProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     noiseEngine.prepare (sampleRate);
     auditionVoice.setSampleRate (sampleRate);
     frkPreview.prepare (sampleRate);
-    kldPreview.prepare (sampleRate);
 
     for (auto& row : filterDisplays)
         for (auto& d : row)
@@ -535,11 +511,9 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
     {
         frakmentsStores[(size_t) layer].display.activeVoices.store (activeAfter, std::memory_order_relaxed);
-        kloudsStores[(size_t) layer].display.activeVoices.store (activeAfter, std::memory_order_relaxed);
         if (activeAfter == 0)
         {
             frakmentsStores[(size_t) layer].display.playhead01.store (-1.0f, std::memory_order_relaxed);
-            kloudsStores[(size_t) layer].display.playhead01.store (-1.0f, std::memory_order_relaxed);
         }
     }
 
@@ -700,10 +674,6 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         }
     }
     frkPreview.process (buffer);
-    kldPreview.process (buffer,
-                        kldSnapshots[0], kloudsStores[0].display.previewSlice.load (std::memory_order_relaxed),
-                        diffrakt::kNumLayers > 1 ? kldSnapshots[1] : nullptr,
-                        diffrakt::kNumLayers > 1 ? kloudsStores[1].display.previewSlice.load (std::memory_order_relaxed) : -1);
 
     const float gain = apvts.getRawParameterValue ("volume")->load();
     buffer.applyGainRamp (0, buffer.getNumSamples(), lastGain, gain);
@@ -734,33 +704,15 @@ void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
     state.setProperty ("filterSchemaVersion", 2, nullptr);
+    state.setProperty ("engineSchema", 2, nullptr);
 
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
         state.setProperty ("granularPath" + juce::String (layer), granularPath[(size_t) layer], nullptr);
 
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
     {
-        char hex[2 * spectral::kNumSlots * spectral::kSrcHarm + 1];
-        spectra[(size_t) layer].toHex (hex);
-        state.setProperty ("spectra" + juce::String (layer), juce::String (hex), nullptr);
-        state.setProperty ("spectralPath" + juce::String (layer), spectralPath[(size_t) layer], nullptr);
-        {
-            const auto& ops = spectralOps[(size_t) layer];
-            const std::vector<resynth::EditOp> applied (ops.begin(), ops.begin() + (long) std::min (ops.size(), spectralOpsApplied[(size_t) layer]));
-            state.setProperty ("spectralEdits" + juce::String (layer), juce::String (resynth::serialise (applied)), nullptr);
-        }
-    }
-
-    for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
-    {
         state.setProperty ("frakmentsPath" + juce::String (layer),  frakmentsStores[(size_t) layer].getSamplePath(), nullptr);
         state.setProperty ("frakmentsNodes" + juce::String (layer), frakmentsStores[(size_t) layer].serialiseNodes(), nullptr);
-    }
-
-    for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
-    {
-        state.setProperty ("kloudsPath" + juce::String (layer),  kloudsStores[(size_t) layer].getSamplePath(), nullptr);
-        state.setProperty ("kloudsState" + juce::String (layer), kloudsStores[(size_t) layer].serialiseState(), nullptr);
     }
 
     // Estado del Sampler, cortes personalizados, tune/pan por slice y modo Stretch (compatible con presets antiguos)
@@ -796,12 +748,54 @@ void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData)
     copyXmlToBinary (*xml, destData);
 }
 
+// Proyectos anteriores a la retirada de dos generadores: FRK pasa del indice 5 al 4
+// y los destinos de LFO / MSEG posteriores a los eliminados cambian de posicion.
+static void migrateEngineSchema (juce::ValueTree& state)
+{
+    for (int i = state.getNumChildren(); --i >= 0;)
+    {
+        auto parameter = state.getChild (i);
+        const auto id = parameter.getProperty ("id").toString();
+
+        if (id.startsWith ("a_sp_") || id.startsWith ("b_sp_") || id.startsWith ("a_kld_") || id.startsWith ("b_kld_"))
+        {
+            state.removeChild (i, nullptr);
+        }
+        else if (id.endsWith ("dest") && parameter.hasProperty ("value"))
+        {
+            const int old = juce::roundToInt ((double) parameter.getProperty ("value"));
+            int now = old;
+            if (old >= 15 && old <= 18)      now = 0;        // destino retirado
+            else if (old >= 19 && old <= 24) now = old - 4;  // FRK
+            else if (old == 25)              now = 0;        // destino retirado
+            else if (old == 26)              now = 21;       // Filter Morph
+            parameter.setProperty ("value", now, nullptr);
+        }
+    }
+
+    for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
+    {
+        const auto l = juce::String (layer);
+        const auto frkFilter = state.getProperty ("cfUnit_" + l + "_5").toString();
+        state.setProperty ("cfUnit_" + l + "_" + juce::String ((int) diffrakt::OscFRK), frkFilter, nullptr);
+
+        for (const auto& name : { "cfUnit_" + l + "_5", "cfUnit_" + l + "_6", "spectra" + l, "spectralPath" + l,
+                                  "spectralEdits" + l, "kloudsPath" + l, "kloudsState" + l })
+            state.removeProperty (name, nullptr);
+    }
+
+    state.setProperty ("engineSchema", 2, nullptr);
+}
+
 void MiSinteProcessor::setStateInformation (const void* data, int size)
 {
     std::unique_ptr<juce::XmlElement> xml (getXmlFromBinary (data, size));
     if (xml != nullptr && xml->hasTagName (apvts.state.getType()))
     {
         auto restored = juce::ValueTree::fromXml (*xml);
+
+        if (! restored.hasProperty ("engineSchema"))
+            migrateEngineSchema (restored);
 
         if (! restored.hasProperty ("filterSchemaVersion"))
         {
@@ -839,31 +833,6 @@ void MiSinteProcessor::setStateInformation (const void* data, int size)
 
         for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
         {
-            const auto hex = restored.getProperty ("spectra" + juce::String (layer)).toString();
-            if (! spectra[(size_t) layer].fromHex (hex.toRawUTF8(), (int) hex.getNumBytesAsUTF8()))
-                spectra[(size_t) layer].reset();
-
-            clearSpectralAudio (layer);
-            const auto audioPath = restored.getProperty ("spectralPath" + juce::String (layer)).toString();
-            if (audioPath.isNotEmpty())
-            {
-                const juce::File audioFile (audioPath);
-                if (audioFile.existsAsFile() && loadSpectralFile (layer, audioFile, false))
-                {
-                    const auto editsText = restored.getProperty ("spectralEdits" + juce::String (layer)).toString();
-                    auto ops = resynth::parse (editsText.toStdString());
-                    if (! ops.empty() && spectralOriginal[(size_t) layer] != nullptr)
-                    {
-                        spectralOps[(size_t) layer] = ops;
-                        spectralOpsApplied[(size_t) layer] = ops.size();
-                        publishSpectral (layer, resynth::applyOps (*spectralOriginal[(size_t) layer], ops, ops.size()));
-                    }
-                }
-            }
-        }
-
-        for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
-        {
             const auto path = restored.getProperty ("granularPath" + juce::String (layer)).toString();
             if (path.isNotEmpty())
             {
@@ -886,21 +855,6 @@ void MiSinteProcessor::setStateInformation (const void* data, int size)
             const auto frkNodes = restored.getProperty ("frakmentsNodes" + juce::String (layer)).toString();
             if (frkNodes.isNotEmpty())
                 frakmentsStores[(size_t) layer].deserialiseNodes (frkNodes);
-        }
-
-        for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
-        {
-            kloudsStores[(size_t) layer].resetToDefault();
-            const auto kldPath = restored.getProperty ("kloudsPath" + juce::String (layer)).toString();
-            if (kldPath.isNotEmpty())
-            {
-                const juce::File f (kldPath);
-                if (f.existsAsFile())
-                    loadKloudsFile (layer, f, false);
-            }
-            const auto kldState = restored.getProperty ("kloudsState" + juce::String (layer)).toString();
-            if (kldState.isNotEmpty())
-                kloudsStores[(size_t) layer].deserialiseState (kldState);
         }
 
         // Restaura el sample, cortes, tune/pan por slice y modo Stretch (si existen)
@@ -990,7 +944,6 @@ void MiSinteProcessor::initPatch()
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
     {
         frakmentsStores[(size_t) layer].resetToDefault();
-        kloudsStores[(size_t) layer].resetToDefault();
         for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
             unitCustomFilters[(size_t) layer][(size_t) osc].resetToDefault();
     }
@@ -1012,8 +965,6 @@ void MiSinteProcessor::initPatch()
         granularPath[(size_t) layer].clear();
         granInfo[(size_t) layer].bpm.store (0.0f);
         granInfo[(size_t) layer].beats.store (0);
-        spectra[(size_t) layer].reset();
-        clearSpectralAudio (layer);
 
         for (int i = 0; i < synth.getNumVoices(); ++i)
         {
@@ -1022,7 +973,6 @@ void MiSinteProcessor::initPatch()
                 voice->setWavetable (layer, nullptr);
                 voice->setGranularData (layer, nullptr);
                 voice->setFrakmentsSnapshot (layer, frakmentsStores[(size_t) layer].getSnapshot());
-                voice->setKloudsSnapshot (layer, kloudsStores[(size_t) layer].getSnapshot());
             }
         }
     }
@@ -1127,152 +1077,6 @@ bool MiSinteProcessor::loadFrakmentsFile (int layer, const juce::File& file, boo
         }
     }
     return true;
-}
-
-bool MiSinteProcessor::loadKloudsFile (int layer, const juce::File& file, bool enableUnit)
-{
-    if (layer < 0 || layer >= diffrakt::kNumLayers)
-        return false;
-
-    SamplerLoader loader;
-    auto loaded = loader.loadFromFile (file);
-    if (loaded == nullptr)
-        return false;
-
-    if (! kloudsStores[(size_t) layer].loadFromSamplerData (loaded, file.getFullPathName()))
-        return false;
-
-    if (enableUnit)
-    {
-        const auto pId = diffrakt::unitPrefix (layer, diffrakt::OscKLD) + "on";
-        if (auto* p = apvts.getParameter (pId))
-        {
-            p->beginChangeGesture();
-            p->setValueNotifyingHost (1.0f);
-            p->endChangeGesture();
-        }
-    }
-    return true;
-}
-
-bool MiSinteProcessor::loadSpectralFile (int layer, const juce::File& file, bool enableUnit)
-{
-    if (layer < 0 || layer >= diffrakt::kNumLayers)
-        return false;
-
-    SamplerLoader loader;
-    auto loaded = loader.loadFromFile (file);
-    if (loaded == nullptr)
-        return false;
-
-    std::vector<float> mono ((size_t) loaded->numSamples);
-    for (int i = 0; i < loaded->numSamples; ++i)
-        mono[(size_t) i] = (loaded->numChannels > 1) ? 0.5f * (loaded->ch0[(size_t) i] + loaded->ch1[(size_t) i])
-                                                     : loaded->ch0[(size_t) i];
-
-    std::vector<float> frames;
-    int numFrames = 0;
-    float rootHz = 0.0f;
-    if (! spectral::analyseAudio (mono.data(), (int) mono.size(), loaded->sampleRate, frames, numFrames, rootHz))
-        return false;
-
-    std::shared_ptr<const resynth::Analysis> analysis = resynth::analyse (mono.data(), (int) mono.size(), loaded->sampleRate);
-
-    {
-        const juce::ScopedLock sl (getCallbackLock());
-        spectra[(size_t) layer].setFrames (frames.data(), numFrames, rootHz);
-        spectralPath[(size_t) layer] = file.getFullPathName();
-        spectralOriginal[(size_t) layer] = analysis;
-        spectralOps[(size_t) layer].clear();
-        spectralOpsApplied[(size_t) layer] = 0;
-        spectralData[(size_t) layer] = analysis;
-        for (int i = 0; i < synth.getNumVoices(); ++i)
-            if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
-                voice->setSpectralData (layer, analysis);
-    }
-
-    if (enableUnit)
-    {
-        const auto prefix = diffrakt::unitPrefix (layer, diffrakt::OscSP);
-        for (const char* id : { "sp_audio", "sp_mode", "on" })
-            if (auto* p = apvts.getParameter (prefix + id))
-            {
-                p->beginChangeGesture();
-                p->setValueNotifyingHost (1.0f);
-                p->endChangeGesture();
-            }
-    }
-    return true;
-}
-
-void MiSinteProcessor::publishSpectral (int layer, std::shared_ptr<const resynth::Analysis> data)
-{
-    const juce::ScopedLock sl (getCallbackLock());
-    spectralData[(size_t) layer] = data;
-    for (int i = 0; i < synth.getNumVoices(); ++i)
-        if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
-            voice->setSpectralData (layer, data);
-}
-
-bool MiSinteProcessor::applySpectralEdit (int layer, const resynth::EditOp& op)
-{
-    if (layer < 0 || layer >= diffrakt::kNumLayers || spectralData[(size_t) layer] == nullptr)
-        return false;
-
-    auto& ops = spectralOps[(size_t) layer];
-    auto& applied = spectralOpsApplied[(size_t) layer];
-    if (ops.size() >= 400)
-        return false;
-
-    ops.resize (applied);
-    ops.push_back (op);
-    ++applied;
-
-    auto next = std::make_shared<resynth::Analysis> (*spectralData[(size_t) layer]);
-    resynth::applyOp (*next, op);
-    resynth::renderWave (*next);
-    publishSpectral (layer, next);
-    return true;
-}
-
-bool MiSinteProcessor::undoSpectralEdit (int layer)
-{
-    if (! canUndoSpectral (layer) || spectralOriginal[(size_t) layer] == nullptr)
-        return false;
-
-    auto& applied = spectralOpsApplied[(size_t) layer];
-    --applied;
-    publishSpectral (layer, applied == 0 ? spectralOriginal[(size_t) layer]
-                                          : resynth::applyOps (*spectralOriginal[(size_t) layer], spectralOps[(size_t) layer], applied));
-    return true;
-}
-
-bool MiSinteProcessor::redoSpectralEdit (int layer)
-{
-    if (! canRedoSpectral (layer) || spectralOriginal[(size_t) layer] == nullptr)
-        return false;
-
-    auto& applied = spectralOpsApplied[(size_t) layer];
-    ++applied;
-    publishSpectral (layer, resynth::applyOps (*spectralOriginal[(size_t) layer], spectralOps[(size_t) layer], applied));
-    return true;
-}
-
-void MiSinteProcessor::clearSpectralAudio (int layer)
-{
-    if (layer < 0 || layer >= diffrakt::kNumLayers)
-        return;
-
-    const juce::ScopedLock sl (getCallbackLock());
-    spectra[(size_t) layer].clearFrames();
-    spectralPath[(size_t) layer].clear();
-    spectralData[(size_t) layer] = nullptr;
-    spectralOriginal[(size_t) layer] = nullptr;
-    spectralOps[(size_t) layer].clear();
-    spectralOpsApplied[(size_t) layer] = 0;
-    for (int i = 0; i < synth.getNumVoices(); ++i)
-        if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (i)))
-            voice->setSpectralData (layer, nullptr);
 }
 
 void MiSinteProcessor::publishSamplerSlices (const SliceTable& table, bool syncCountParam)
