@@ -14,6 +14,7 @@
 #include "GranularParams.h"
 #include "FrakmentsParams.h"
 #include "FrakmentsCore.h"
+#include "GlobalTuning.h"
 #include "MsegEngine.h"
 
 constexpr int kLfoTableSize = 2048;
@@ -145,6 +146,7 @@ struct VoiceParams
 
     const std::atomic<int>* chordIntervals = nullptr;
     const std::atomic<int>* chordCount     = nullptr;
+    const diffrakt::TuningTable* tuningTable = nullptr;
 };
 
 inline double readLfoTable (const std::atomic<float>* t, double ph)
@@ -420,7 +422,6 @@ public:
         params.units[layer][diffrakt::OscFRK].frkSnapshot = snap;
     }
 
-
     void setGranularData (int layer, std::shared_ptr<const SamplerData> data)
     {
         if (layer < 0 || layer >= diffrakt::kNumLayers)
@@ -444,6 +445,13 @@ public:
     {
         params.sampler.data = data;
         samplerEngine.setData (data);
+    }
+
+    void setTuningTable (const diffrakt::TuningTable* tbl) noexcept
+    {
+        params.tuningTable         = tbl;
+        params.noise.tuningTable   = tbl;
+        params.sampler.tuningTable = tbl;
     }
 
     void setOwnerStream (int stream) noexcept { ownerStream = stream; }
@@ -728,7 +736,6 @@ public:
         lfoAge = 0.0;
         lfoPitch = lfoCut = lfoDetune = lfoPw = lfoReso = lfoSyncSemis = 0.0;
         lfoWtPos = lfoWtWarp = lfoGraPos = 0.0;
-        lfoSpMorph = lfoSpForm = lfoSpShift = lfoSpScan = 0.0;
         lfoFrkPos = lfoFrkDetail = lfoFrkNoise = lfoFrkOrganic = lfoFrkSpread = lfoFrkFmAmt = 0.0;
         lfoHasFrkPos = false;
         lfoVol = 1.0f;
@@ -993,12 +1000,8 @@ private:
     static constexpr int kDestLfoRate  = kLfoDestFirstRate;
     static constexpr int kDestWtPos    = 12;
     static constexpr int kDestWtWarp   = 13;
-    static constexpr int kDestGraPos   = 14;
-    static constexpr int kDestSpMorph  = 15;
-    static constexpr int kDestSpForm   = 16;
-    static constexpr int kDestSpShift  = 17;
-    static constexpr int kDestSpScan   = 18;
-    static constexpr int kDestFrkPos   = 15;
+    static constexpr int kDestGraPos    = 14;
+    static constexpr int kDestFrkPos    = 15;
     static constexpr int kDestFrkDetail = 16;
     static constexpr int kDestFrkNoise  = 17;
     static constexpr int kDestFrkOrg    = 18;
@@ -1210,7 +1213,9 @@ private:
             rt.glideNote = targetNote;
         }
 
-        const double baseHz = 440.0 * std::exp2 ((rt.glideNote - 69.0) / 12.0);
+        const double baseHz = (params.tuningTable != nullptr)
+                                  ? params.tuningTable->fractionalNoteToHz (rt.glideNote)
+                                  : (440.0 * std::exp2 ((rt.glideNote - 69.0) / 12.0));
         const double driftCoef = (double) stepSamples / (0.5 * sr);
         const double detuneEff = juce::jmax (0.0, detuneCents + lfoDetune);
         const bool harmonic = (mode == kModeHarmonic);
@@ -1351,8 +1356,11 @@ private:
         else if (isGra)
         {
             const auto gp = up.gra.read();
+            const double tunedNote = (params.tuningTable != nullptr)
+                                         ? params.tuningTable->fractionalNoteToSemis (rt.glideNote)
+                                         : rt.glideNote;
             const double semis = (double) bendSemitones + rt.tuneOffset + lfoPitch
-                               + (gp.keyTrack ? (rt.glideNote - 60.0) : 0.0);
+                               + (gp.keyTrack ? (tunedNote - 60.0) : 0.0);
             const double sampleBpm = (up.infoGra != nullptr) ? (double) up.infoGra->bpm.load (std::memory_order_relaxed) : 0.0;
             granEngines[(size_t) layer].updateControl (gp, std::exp2 (semis / 12.0), bpm, (float) lfoGraPos, sampleBpm);
         }
@@ -1400,7 +1408,10 @@ private:
             if (i == 0)
             {
                 const double mod = std::pow (2.0, envAmt * 7.0 * (double) fenv + lfoCut);
-                const double keyOctaves = ((rt.glideNote - 60.0) / 12.0) * keyTrack;
+                const double tunedNote = (params.tuningTable != nullptr)
+                                             ? params.tuningTable->fractionalNoteToSemis (rt.glideNote)
+                                             : rt.glideNote;
+                const double keyOctaves = ((tunedNote - 60.0) / 12.0) * keyTrack;
                 const double fc = juce::jlimit (20.0, 0.45 * sr, cutoffBase * mod * std::exp2 (keyOctaves));
                 const double morphBase = (up.filterMorph != nullptr) ? (double) up.filterMorph->load (std::memory_order_relaxed) : 0.0;
                 const double morphEff = juce::jlimit (0.0, 1.0, morphBase + lfoFiltMorph);
@@ -1612,7 +1623,6 @@ private:
     double lfoPitch = 0.0, lfoCut = 0.0, lfoDetune = 0.0, lfoPw = 0.0;
     double lfoReso = 0.0, lfoSyncSemis = 0.0;
     double lfoWtPos = 0.0, lfoWtWarp = 0.0, lfoGraPos = 0.0;
-    double lfoSpMorph = 0.0, lfoSpForm = 0.0, lfoSpShift = 0.0, lfoSpScan = 0.0;
     double lfoFrkPos = 0.0, lfoFrkDetail = 0.0, lfoFrkNoise = 0.0, lfoFrkOrganic = 0.0, lfoFrkSpread = 0.0, lfoFrkFmAmt = 0.0;
     bool lfoHasFrkPos = false;
     double lfoFiltMorph = 0.0;
@@ -1640,3 +1650,4 @@ private:
     float arpVelo2 = 1.0f;
     float arpSlideOverrideSec = -1.0f;
 };
+

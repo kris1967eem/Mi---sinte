@@ -19,7 +19,7 @@ static_assert (wavetable::WTOscillator::kRevision == 2, "Falta el WTOscillator.h
 #include "CompressorModule.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 
-static constexpr int kNumVoices = 16;
+static constexpr int kNumVoices = 32;
 
 MiSinteProcessor::MiSinteProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
@@ -235,6 +235,11 @@ MiSinteProcessor::MiSinteProcessor()
     vp.pbRange = apvts.getRawParameterValue ("pbRange");
     vp.lastNote = &lastNote;
     vp.noteCounter = &noteCounter;
+    vp.tuningTable = globalTuning.activeTablePtr();
+    vp.noise.tuningTable = vp.tuningTable;
+    vp.sampler.tuningTable = vp.tuningTable;
+    noiseParams.tuningTable = vp.tuningTable;
+    auditionParams.tuningTable = vp.tuningTable;
 
     for (int l = 0; l < kNumLfos; ++l)
     {
@@ -341,6 +346,13 @@ void MiSinteProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     msegEngine->prepare (sampleRate, samplesPerBlock);
     arpSystem.prepare (sampleRate, samplesPerBlock);
     arpNoiseMidi.ensureSize (4096);
+    scaledMidiScratch.ensureSize (4096);
+    scaleNoteMap.reset();
+    monoNoteStack.clear();
+    monoRootNote = -1;
+    activeOutNoteCounts.fill (0);
+    globalTuning.setActivePitchClassMask (0u);
+    lastTuningPreset = -1;
     lastGain = apvts.getRawParameterValue ("volume")->load();
     effectChain.prepare (sampleRate, samplesPerBlock);
 }
@@ -424,10 +436,206 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     transport.bpm = (double) currentBpm;
     hostBpm.store (currentBpm, std::memory_order_relaxed);
 
-    const int polyIdx = juce::jlimit (0, 3, (int) apvts.getRawParameterValue ("polyphony")->load (std::memory_order_relaxed));
-    static constexpr int kPolyMap[4] = { 4, 8, 12, 16 };
-    const int maxPoly = kPolyMap[polyIdx];
+    const bool tunOn = apvts.getRawParameterValue ("tuning_on")->load (std::memory_order_relaxed) > 0.5f;
+    const int tunPreset = juce::jlimit (0, static_cast<int> (diffrakt::TuningPresetId::UserScala),
+                                        juce::roundToInt (apvts.getRawParameterValue ("tuning_preset")->load (std::memory_order_relaxed)));
+    const float tunRef = apvts.getRawParameterValue ("tuning_ref_hz")->load (std::memory_order_relaxed);
+    const int scaleBase = juce::jlimit (0, 11, juce::roundToInt (apvts.getRawParameterValue ("scale_base")->load (std::memory_order_relaxed)));
+    if (tunOn != lastTuningOn || tunPreset != lastTuningPreset
+        || std::abs (tunRef - lastTuningRefHz) > 0.01f || scaleBase != lastScaleBase)
+    {
+        lastTuningOn = tunOn;
+        lastTuningPreset = tunPreset;
+        lastTuningRefHz = tunRef;
+        lastScaleBase = scaleBase;
+        globalTuning.update (tunOn, static_cast<diffrakt::TuningPresetId> (tunPreset),
+                             static_cast<double> (tunRef), scaleBase, true, nullptr);
+        const auto* tbl = globalTuning.activeTablePtr();
+        noiseParams.tuningTable = tbl;
+        auditionParams.tuningTable = tbl;
+        for (int v = 0; v < synth.getNumVoices(); ++v)
+            if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (v)))
+                voice->setTuningTable (tbl);
+    }
+
+    const int voiceModeIdx = juce::jlimit (0, 6, juce::roundToInt (apvts.getRawParameterValue ("voice_mode")->load (std::memory_order_relaxed)));
+    const auto vm = diffrakt::getVoiceModeInfo (voiceModeIdx);
+    const int maxPoly = vm.maxPoly;
+    if (voiceModeIdx != lastVoiceModeIdx)
+    {
+        lastVoiceModeIdx = voiceModeIdx;
+        monoNoteStack.clear();
+        scaleNoteMap.reset();
+        monoRootNote = -1;
+        activeOutNoteCounts.fill (0);
+        globalTuning.setActivePitchClassMask (0u);
+    }
     synth.setMaxPolyphony (maxPoly);
+
+    // Preprocesado global SCALE + ActiveNoteMap (anti-stuck-notes) + Mono / Mono Legato
+    {
+        diffrakt::ScaleState scaleState;
+        scaleState.enabled   = apvts.getRawParameterValue ("scale_on")->load (std::memory_order_relaxed) > 0.5f;
+        scaleState.mask12    = static_cast<uint16_t> (juce::jlimit (0, 4095, juce::roundToInt (apvts.getRawParameterValue ("scale_mask")->load (std::memory_order_relaxed))));
+        scaleState.base      = scaleBase;
+        scaleState.transpose = juce::jlimit (-36, 36, juce::roundToInt (apvts.getRawParameterValue ("scale_transpose")->load (std::memory_order_relaxed)));
+        scaleState.lowest    = juce::jlimit (0, 127, juce::roundToInt (apvts.getRawParameterValue ("scale_lowest")->load (std::memory_order_relaxed)));
+        scaleState.range     = juce::jlimit (0, 127, juce::roundToInt (apvts.getRawParameterValue ("scale_range")->load (std::memory_order_relaxed)));
+        scaleState.fold      = apvts.getRawParameterValue ("scale_fold")->load (std::memory_order_relaxed) > 0.5f;
+        scaleState.snapMode  = 0;
+
+        bool anyMelodicOscOn = false;
+        for (int layer = 0; layer < diffrakt::kNumLayers && ! anyMelodicOscOn; ++layer)
+            for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
+            {
+                const auto idx = (size_t) (layer * diffrakt::kNumOscKinds + osc);
+                if (unitOnRaws[idx] != nullptr && unitOnRaws[idx]->load (std::memory_order_relaxed) > 0.5f)
+                {
+                    anyMelodicOscOn = true;
+                    break;
+                }
+            }
+        const bool smpOn     = apvts.getRawParameterValue ("smp_on")->load (std::memory_order_relaxed) > 0.5f;
+        const bool smpSlicer = apvts.getRawParameterValue ("smp_slicer")->load (std::memory_order_relaxed) > 0.5f;
+        const int  smpSlMode = juce::roundToInt (apvts.getRawParameterValue ("smp_sl_mode")->load (std::memory_order_relaxed));
+        const bool slicerBypass = (smpOn && smpSlicer && smpSlMode == 1 && ! anyMelodicOscOn);
+
+        auto findActiveStream0Voice = [this]() -> SynthVoice*
+        {
+            for (int v = 0; v < synth.getNumVoices(); ++v)
+                if (auto* voice = dynamic_cast<SynthVoice*> (synth.getVoice (v)))
+                    if (voice->isVoiceActive() && voice->getOwnerStream() == 0)
+                        return voice;
+            return nullptr;
+        };
+
+        auto trackNoteOn = [this] (int note) noexcept
+        {
+            const auto n = (size_t) juce::jlimit (0, 127, note);
+            if (activeOutNoteCounts[n] < 65535u)
+                ++activeOutNoteCounts[n];
+        };
+        auto trackNoteOff = [this] (int note) noexcept
+        {
+            const auto n = (size_t) juce::jlimit (0, 127, note);
+            if (activeOutNoteCounts[n] > 0u)
+                --activeOutNoteCounts[n];
+        };
+
+        scaledMidiScratch.clear();
+        for (const auto metadata : midi)
+        {
+            const auto msg = metadata.getMessage();
+            const int samplePos = metadata.samplePosition;
+
+            if (msg.isNoteOn())
+            {
+                const int ch = msg.getChannel();
+                const int rawNote = msg.getNoteNumber();
+                const float vel = msg.getFloatVelocity();
+                const auto q = diffrakt::quantizeMidiNote (rawNote, scaleState, slicerBypass);
+                if (q.bypassed)
+                    globalTuning.flagBypassPulse();
+                if (q.silent)
+                    continue;
+
+                if (vm.isMono)
+                {
+                    const bool hadHeld = ! monoNoteStack.empty();
+                    const int prevOut = hadHeld ? monoNoteStack.top().outNote : -1;
+                    monoNoteStack.push (rawNote, q.outNote, vel);
+                    scaleNoteMap.recordNoteOn (ch, rawNote, q.outNote);
+                    trackNoteOn (q.outNote);
+
+                    if (vm.isLegato && hadHeld)
+                    {
+                        if (auto* lv = findActiveStream0Voice())
+                        {
+                            lv->triggerLegato (q.outNote, vel, vel, -1.0f);
+                            continue;
+                        }
+                    }
+
+                    if (! vm.isLegato && hadHeld && prevOut >= 0)
+                        scaledMidiScratch.addEvent (juce::MidiMessage::noteOff (ch, prevOut, 0.0f), samplePos);
+
+                    monoRootNote = q.outNote;
+                    monoRootChannel = ch;
+                    scaledMidiScratch.addEvent (juce::MidiMessage::noteOn (ch, q.outNote, vel), samplePos);
+                }
+                else
+                {
+                    scaleNoteMap.recordNoteOn (ch, rawNote, q.outNote);
+                    trackNoteOn (q.outNote);
+                    scaledMidiScratch.addEvent (juce::MidiMessage::noteOn (ch, q.outNote, vel), samplePos);
+                }
+            }
+            else if (msg.isNoteOff())
+            {
+                const int ch = msg.getChannel();
+                const int rawNote = msg.getNoteNumber();
+                const int mappedOut = scaleNoteMap.consumeNoteOff (ch, rawNote);
+                const int releaseNote = (mappedOut >= 0) ? mappedOut : rawNote;
+
+                if (vm.isMono)
+                {
+                    const bool wasTop = monoNoteStack.removeByRaw (rawNote);
+                    if (mappedOut >= 0)
+                        trackNoteOff (mappedOut);
+
+                    if (monoNoteStack.empty())
+                    {
+                        const int offNote = (vm.isLegato && monoRootNote >= 0) ? monoRootNote : releaseNote;
+                        const int offCh   = (vm.isLegato && monoRootNote >= 0) ? monoRootChannel : ch;
+                        scaledMidiScratch.addEvent (juce::MidiMessage::noteOff (offCh, offNote, 0.0f), samplePos);
+                        monoRootNote = -1;
+                    }
+                    else if (wasTop)
+                    {
+                        const auto& nextTop = monoNoteStack.top();
+                        if (vm.isLegato)
+                        {
+                            if (auto* lv = findActiveStream0Voice())
+                                lv->triggerLegato (nextTop.outNote, nextTop.velocity, nextTop.velocity, -1.0f);
+                        }
+                        else
+                        {
+                            scaledMidiScratch.addEvent (juce::MidiMessage::noteOff (ch, releaseNote, 0.0f), samplePos);
+                            monoRootNote = nextTop.outNote;
+                            monoRootChannel = ch;
+                            scaledMidiScratch.addEvent (juce::MidiMessage::noteOn (ch, nextTop.outNote, nextTop.velocity), samplePos);
+                        }
+                    }
+                }
+                else
+                {
+                    if (mappedOut >= 0)
+                        trackNoteOff (mappedOut);
+                    scaledMidiScratch.addEvent (juce::MidiMessage::noteOff (ch, releaseNote, 0.0f), samplePos);
+                }
+            }
+            else if (msg.isAllNotesOff() || msg.isAllSoundOff())
+            {
+                monoNoteStack.clear();
+                scaleNoteMap.reset();
+                monoRootNote = -1;
+                activeOutNoteCounts.fill (0);
+                scaledMidiScratch.addEvent (msg, samplePos);
+            }
+            else
+            {
+                scaledMidiScratch.addEvent (msg, samplePos);
+            }
+        }
+        midi.swapWith (scaledMidiScratch);
+
+        uint16_t pcMask = 0u;
+        for (int n = 0; n < 128; ++n)
+            if (activeOutNoteCounts[(size_t) n] > 0u)
+                pcMask |= static_cast<uint16_t> (1u << (n % 12));
+        globalTuning.setActivePitchClassMask (pcMask);
+    }
+
     int activeVoicesNow = 0;
     for (int v = 0; v < synth.getNumVoices(); ++v)
         if (synth.getVoice (v)->isVoiceActive())
@@ -512,9 +720,7 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     {
         frakmentsStores[(size_t) layer].display.activeVoices.store (activeAfter, std::memory_order_relaxed);
         if (activeAfter == 0)
-        {
             frakmentsStores[(size_t) layer].display.playhead01.store (-1.0f, std::memory_order_relaxed);
-        }
     }
 
     buffer.clear (0, numSamples);
@@ -704,7 +910,7 @@ void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
     state.setProperty ("filterSchemaVersion", 2, nullptr);
-    state.setProperty ("engineSchema", 2, nullptr);
+    state.setProperty ("voiceModeSchemaVersion", 1, nullptr);
 
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
         state.setProperty ("granularPath" + juce::String (layer), granularPath[(size_t) layer], nullptr);
@@ -748,54 +954,12 @@ void MiSinteProcessor::getStateInformation (juce::MemoryBlock& destData)
     copyXmlToBinary (*xml, destData);
 }
 
-// Proyectos anteriores a la retirada de dos generadores: FRK pasa del indice 5 al 4
-// y los destinos de LFO / MSEG posteriores a los eliminados cambian de posicion.
-static void migrateEngineSchema (juce::ValueTree& state)
-{
-    for (int i = state.getNumChildren(); --i >= 0;)
-    {
-        auto parameter = state.getChild (i);
-        const auto id = parameter.getProperty ("id").toString();
-
-        if (id.startsWith ("a_sp_") || id.startsWith ("b_sp_") || id.startsWith ("a_kld_") || id.startsWith ("b_kld_"))
-        {
-            state.removeChild (i, nullptr);
-        }
-        else if (id.endsWith ("dest") && parameter.hasProperty ("value"))
-        {
-            const int old = juce::roundToInt ((double) parameter.getProperty ("value"));
-            int now = old;
-            if (old >= 15 && old <= 18)      now = 0;        // destino retirado
-            else if (old >= 19 && old <= 24) now = old - 4;  // FRK
-            else if (old == 25)              now = 0;        // destino retirado
-            else if (old == 26)              now = 21;       // Filter Morph
-            parameter.setProperty ("value", now, nullptr);
-        }
-    }
-
-    for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
-    {
-        const auto l = juce::String (layer);
-        const auto frkFilter = state.getProperty ("cfUnit_" + l + "_5").toString();
-        state.setProperty ("cfUnit_" + l + "_" + juce::String ((int) diffrakt::OscFRK), frkFilter, nullptr);
-
-        for (const auto& name : { "cfUnit_" + l + "_5", "cfUnit_" + l + "_6", "spectra" + l, "spectralPath" + l,
-                                  "spectralEdits" + l, "kloudsPath" + l, "kloudsState" + l })
-            state.removeProperty (name, nullptr);
-    }
-
-    state.setProperty ("engineSchema", 2, nullptr);
-}
-
 void MiSinteProcessor::setStateInformation (const void* data, int size)
 {
     std::unique_ptr<juce::XmlElement> xml (getXmlFromBinary (data, size));
     if (xml != nullptr && xml->hasTagName (apvts.state.getType()))
     {
         auto restored = juce::ValueTree::fromXml (*xml);
-
-        if (! restored.hasProperty ("engineSchema"))
-            migrateEngineSchema (restored);
 
         if (! restored.hasProperty ("filterSchemaVersion"))
         {
@@ -826,7 +990,33 @@ void MiSinteProcessor::setStateInformation (const void* data, int size)
             restored.setProperty ("filterSchemaVersion", 2, nullptr);
         }
 
+        if (! restored.hasProperty ("voiceModeSchemaVersion"))
+        {
+            bool hasVoiceMode = false;
+            int legacyPolyIdx = -1;
+            for (int i = 0; i < restored.getNumChildren(); ++i)
+            {
+                auto child = restored.getChild (i);
+                if (! child.hasProperty ("id") || ! child.hasProperty ("value"))
+                    continue;
+                const auto id = child.getProperty ("id").toString();
+                if (id == "voice_mode")
+                    hasVoiceMode = true;
+                else if (id == "polyphony")
+                    legacyPolyIdx = juce::roundToInt ((double) child.getProperty ("value"));
+            }
+            if (! hasVoiceMode && legacyPolyIdx >= 0)
+            {
+                juce::ValueTree vmNode ("PARAM");
+                vmNode.setProperty ("id", "voice_mode", nullptr);
+                vmNode.setProperty ("value", diffrakt::migrateLegacyPolyphonyIndex (legacyPolyIdx), nullptr);
+                restored.appendChild (vmNode, nullptr);
+            }
+            restored.setProperty ("voiceModeSchemaVersion", 1, nullptr);
+        }
+
         apvts.replaceState (restored);
+        lastTuningPreset = -1;
         effectChain.getSequencer().load();
         msegEngine->load();
         arpSystem.loadState (restored);
@@ -958,6 +1148,12 @@ void MiSinteProcessor::initPatch()
 
     const juce::ScopedLock sl (getCallbackLock());
     auditionVoice.reset();
+    scaleNoteMap.reset();
+    monoNoteStack.clear();
+    monoRootNote = -1;
+    activeOutNoteCounts.fill (0);
+    globalTuning.setActivePitchClassMask (0u);
+    lastTuningPreset = -1;
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
     {
         layerWavetables[(size_t) layer] = nullptr;
@@ -1078,6 +1274,7 @@ bool MiSinteProcessor::loadFrakmentsFile (int layer, const juce::File& file, boo
     }
     return true;
 }
+
 
 void MiSinteProcessor::publishSamplerSlices (const SliceTable& table, bool syncCountParam)
 {
@@ -1556,3 +1753,4 @@ bool MiSinteProcessor::loadLfoWave (int index, const juce::File& file)
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new MiSinteProcessor(); }
+

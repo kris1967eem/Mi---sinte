@@ -17,6 +17,7 @@
 #include "Arp/ArpsPage.h"
 #include "FrakmentsDisplay.h"
 #include "FrakmentsBigView.h"
+#include "ScaleTuningPanel.h"
 #include "NoiseTypeButton.h"
 #include "MultisamplePanel.h"
 #include "MultisampleMiniMap.h"
@@ -291,9 +292,7 @@ private:
 
     RoundLedButton softClipBtn { "LIMITER", juce::Colour (0xff89eb36) };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> softClipAttach;
-    juce::ComboBox polyBox;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> polyAttach;
-    juce::Label polyLabel;
+    diffrakt::ScaleTuningPanel scaleTuningPanel;
 
     LfoUI lfoUI[kNumLfos];
     EffectsPage effectsPage;
@@ -337,3 +336,4 @@ private:
     bool cachedSmpSlicer = false, cachedSmpSlChoke = true;
     juce::String cachedWtName;
 };
+

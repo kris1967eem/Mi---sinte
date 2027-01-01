@@ -1056,3 +1056,4 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
     int current = 0;
 };
+

@@ -15,6 +15,7 @@
 #include "MultisampleLoader.h"
 #include "GranularParams.h"
 #include "FrakmentsCore.h"
+#include "GlobalTuning.h"
 #include "SynthVoice.h"
 #include "Arp/ArpSystem.h"
 
@@ -24,6 +25,8 @@ public:
     MsegEngine& getMsegEngine() noexcept { return *msegEngine; }
     arp_core::ArpSystem& getArpSystem() noexcept { return arpSystem; }
     const arp_core::ArpSystem& getArpSystem() const noexcept { return arpSystem; }
+    diffrakt::GlobalTuningEngine& getGlobalTuning() noexcept { return globalTuning; }
+    const diffrakt::GlobalTuningEngine& getGlobalTuning() const noexcept { return globalTuning; }
 
     MiSinteProcessor();
     ~MiSinteProcessor() override = default;
@@ -192,6 +195,19 @@ private:
     std::array<frakments::FrakmentsStore, diffrakt::kNumLayers> frakmentsStores;
     frakments::FrakmentsPreviewPlayer frkPreview;
 
+    diffrakt::GlobalTuningEngine globalTuning;
+    diffrakt::ActiveNoteMap scaleNoteMap;
+    diffrakt::MonoNoteStack monoNoteStack;
+    juce::MidiBuffer scaledMidiScratch;
+    int lastVoiceModeIdx = 5;
+    int monoRootNote = -1;
+    int monoRootChannel = 1;
+    std::array<uint16_t, 128> activeOutNoteCounts {};
+    bool lastTuningOn = false;
+    int lastTuningPreset = -1;
+    float lastTuningRefHz = -1.0f;
+    int lastScaleBase = -1;
+
     NoiseEngine noiseEngine;
     NoiseParams noiseParams;
     FilterDisplayState noiseFilterDisplay;
@@ -253,3 +269,4 @@ private:
     MultisampleLoader multiLoader; // ultimo miembro: se destruye primero y detiene la carga
 
 };
+

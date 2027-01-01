@@ -183,6 +183,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
               [this] (int l) { return &proc.getFrakmentsStore (l); },
               [this] { chooseFrakmentsFile(); },
               [this] { closeFrakmentsEditor(); }),
+      scaleTuningPanel (p.apvts, p.getGlobalTuning()),
       waveDisplay (p.apvts,
                    [this] (int layer) -> const WtDisplayState& { return proc.getWtDisplay (layer); },
                    [this] (int layer) { return proc.getWavetable (layer); },
@@ -831,17 +832,10 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     addToPage (0, ampAdsrDisplay);
     addToPage (0, filterAdsrDisplay);
 
-    addToPage (0, softClipBtn);
+    addAndMakeVisible (softClipBtn);
     softClipAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "softClip", softClipBtn);
 
-    polyLabel.setText ("MAX VOICES", juce::dontSendNotification);
-    polyLabel.setJustificationType (juce::Justification::centred);
-    polyLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.68f));
-    addToPage (0, polyLabel);
-
-    fillCombo (proc.apvts, polyBox, "polyphony");
-    addToPage (0, polyBox);
-    polyAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, "polyphony", polyBox);
+    addToPage (0, scaleTuningPanel);
 
     for (int i = 0; i < kNumLfos; ++i)
         setupLfo (lfoUI[i], i);
@@ -1046,6 +1040,7 @@ void MiSinteEditor::chooseFrakmentsFile()
         }
     });
 }
+
 void MiSinteEditor::selectLayer (int layer)
 {
     const int l = juce::jlimit (0, diffrakt::kNumLayers - 1, layer);
@@ -1171,6 +1166,7 @@ void MiSinteEditor::rebindActiveUnit()
     filterMorphCtrl.rebind (p + "cf_morph");
 
     const juce::Colour unitAccent = isNs ? kAmber : diffrakt::oscAccent (unitOsc);
+    scaleTuningPanel.setAccentColour (unitAccent);
     for (auto* fc : { &cutoffCtrl, &resoCtrl, &envAmtCtrl, &keyTrackCtrl, &filterDriveCtrl, &filterMorphCtrl })
         fc->setAccentColour (unitAccent);
 
@@ -1798,6 +1794,8 @@ void MiSinteEditor::updateOscVisibility()
     for (auto* k : { &frkPos, &frkStraight, &frkDetail, &frkNoise, &frkOrganic, &frkSpread,
                      &frkFmAmt, &frkFmRatio, &frkNodeLevel, &frkNodePitch, &frkNodePan, &frkGain })
         setKnobVisible (*k, onOsc && isFrk);
+
+    scaleTuningPanel.setVisible (onOsc);
     granDisplay.setVisible (onOsc && isGra);
     for (auto* k : { &granPos, &granScan, &granSize, &granDens, &granJitter, &granSpray, &granPSpray, &granReverse, &granSpread, &granGain })
         setKnobVisible (*k, onOsc && isGra);
@@ -1819,7 +1817,7 @@ void MiSinteEditor::updateOscVisibility()
     nsSmpLedBtn.setVisible   (onOsc);
     nsSmpBtn.setVisible      (onOsc);
 
-    // Sustituido por las pestanas NOISE y SAMPLER
+    // N/S esta sustituido por NOISE y SAMPLER en la fila de generadores
     oscNsBtn.setVisible (false);
 
     noiseScopeDisplay.setVisible   (onOsc && isNoise);
@@ -2498,6 +2496,23 @@ void MiSinteEditor::paint (juce::Graphics& g)
         }
     }
 
+    // Indicador MIDI IN al lado de OUTPUT
+    {
+        const float midX = (float) S (778);
+        const float midY = (float) S (46);
+        const float midD = 10.0f * s;
+        const auto midiCol = juce::Colour (0xffff4eb5).interpolatedWith (juce::Colour (0xff662952), 1.0f - midiLedAlpha * 0.85f);
+        g.setColour (midiCol.withAlpha (0.28f + 0.34f * midiLedAlpha));
+        g.fillEllipse (midX - 3.5f * s, midY - 3.5f * s, midD + 7.0f * s, midD + 7.0f * s);
+        g.setColour (midiCol);
+        g.fillEllipse (midX, midY, midD, midD);
+        g.setColour (juce::Colours::white.withAlpha (0.72f));
+        g.fillEllipse (midX + midD * 0.28f, midY + midD * 0.22f, midD * 0.44f, midD * 0.44f);
+        g.setColour (juce::Colours::white.withAlpha (0.60f));
+        g.setFont (juce::Font (juce::FontOptions (8.5f * s, juce::Font::bold)));
+        g.drawText ("MIDI IN", S (758), S (60), S (50), S (12), juce::Justification::centred);
+    }
+
     g.setColour (juce::Colours::white.withAlpha (0.60f));
     g.setFont (juce::Font (juce::FontOptions (8.5f * s, juce::Font::bold)));
     g.drawText ("OUTPUT", S (820), S (60), S (160), S (12), juce::Justification::centred);
@@ -2557,23 +2572,6 @@ void MiSinteEditor::paint (juce::Graphics& g)
             : (isNoise ? "NOISE AMP ENV" : (isSampler ? "SAMPLER AMP ENV" : "AMP ENV"));
         drawGlassPanel (12, 384, 272, 162, ampEnvTitle);
 
-        drawGlassPanel (292, 384, 416, 162, "VOICES & MASTER");
-
-        // Indicador MIDI IN dentro de VOICES & MASTER
-        const float midX = (float) S (616);
-        const float midY = (float) S (454);
-        const float midD = 12.0f * s;
-        const auto midiCol = juce::Colour (0xffff4eb5).interpolatedWith (juce::Colour (0xff662952), 1.0f - midiLedAlpha * 0.85f);
-        g.setColour (midiCol.withAlpha (0.28f + 0.32f * midiLedAlpha));
-        g.fillEllipse (midX - 4.0f * s, midY - 4.0f * s, midD + 8.0f * s, midD + 8.0f * s);
-        g.setColour (midiCol);
-        g.fillEllipse (midX, midY, midD, midD);
-        g.setColour (juce::Colours::white.withAlpha (0.72f));
-        g.fillEllipse (midX + midD * 0.28f, midY + midD * 0.22f, midD * 0.44f, midD * 0.44f);
-        g.setColour (juce::Colours::white.withAlpha (0.65f));
-        g.setFont (juce::Font (juce::FontOptions (9.5f * s, juce::Font::bold)));
-        g.drawText ("MIDI IN", S (598), S (470), S (48), S (14), juce::Justification::centred);
-
         drawGlassPanel (716, 384, 272, 162, isNoise ? "NOISE FILTER ENV" : (isSampler ? "SAMPLER FILTER ENV" : "FILTER ENV"));
 
         if (activeOscTab == 1 && cachedWtName.isNotEmpty())
@@ -2621,6 +2619,7 @@ void MiSinteEditor::resized()
     pageFxBtn.setBounds     (S (430), S (44), S (82), S (24));
     pageMatrixBtn.setBounds (S (518), S (44), S (78), S (24));
     pageArpBtn.setBounds    (S (602), S (44), S (68), S (24));
+    softClipBtn.setBounds   (S (680), S (44), S (74), S (22));
     outputVolSlider.setBounds (S (816), S (42), S (168), S (18));
 
     // --- Columna izquierda: ROUTING (9 Effects + 4 ARPs + Knob MIX) ---
@@ -2673,7 +2672,7 @@ void MiSinteEditor::resized()
     oscLedBtn[3].setBounds (S (445), S (90), S (10), S (18));
     oscGraBtn.setBounds    (S (456), S (89), S (36), S (20));
     oscLedBtn[diffrakt::OscFRK].setBounds (S (498), S (90), S (10), S (18));
-    oscFrkBtn.setBounds    (S (509), S (89), S (36), S (20));
+    oscFrkBtn.setBounds                   (S (509), S (89), S (36), S (20));
     nsNoiseLedBtn.setBounds (S (551), S (90), S (10), S (18));
     nsNoiseBtn.setBounds    (S (562), S (89), S (52), S (20));
     nsSmpLedBtn.setBounds   (S (620), S (90), S (10), S (18));
@@ -2825,12 +2824,9 @@ void MiSinteEditor::resized()
     cutoffCtrl.setBounds      (S (724), S (312), S (84), S (48));
     resoCtrl.setBounds        (S (810), S (312), S (84), S (48));
     envAmtCtrl.setBounds      (S (896), S (312), S (84), S (48));
-    // Fila inferior: AMP ENV grafico (izquierda) + VOICES & MASTER (centro) + FILTER ENV grafico (derecha)
+    // Fila inferior: AMP ENV grafico (izquierda) + VOICES, SCALE & TUNING (centro) + FILTER ENV grafico (derecha)
     ampAdsrDisplay.setBounds (S (22), S (408), S (252), S (128));
-    polyLabel.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
-    polyLabel.setBounds   (S (330), S (430), S (110), S (18));
-    polyBox.setBounds     (S (330), S (452), S (110), S (24));
-    softClipBtn.setBounds (S (464), S (454), S (100), S (22));
+    scaleTuningPanel.setBounds (S (292), S (384), S (416), S (162));
     filterAdsrDisplay.setBounds (S (726), S (408), S (252), S (128));
 
     for (int i = 0; i < kNumLfos; ++i)
@@ -2860,3 +2856,4 @@ void MiSinteEditor::closeSamplerEditor()
     samplerDisplay.repaint();
     repaint();
 }
+

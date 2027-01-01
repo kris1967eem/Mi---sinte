@@ -16,6 +16,7 @@
 #include "FM/FMAlgorithm.h"
 #include "GranularParams.h"
 #include "FrakmentsParams.h"
+#include "GlobalTuning.h"
 #include "Wavetable/WTParams.h"
 #include "SynthVoice.h"
 #include "Arp/ArpParameters.h"
@@ -33,7 +34,7 @@ namespace diffrakt_layout
         // 1. Globales
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "volume", 1 },    "Output Volume", NormalisableRange<float> (0.0f, 1.0f), 0.7f));
         layout.add (std::make_unique<AudioParameterBool>   (ParameterID { "softClip", 1 },  "Soft Limiter", true));
-        layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "polyphony", 1 }, "Max Voices", StringArray { "4", "8", "12", "16" }, 3));
+        diffrakt::addScaleTuningParameters (layout);
         layout.add (std::make_unique<AudioParameterInt>    (ParameterID { "pbRange", 1 },   "PB Range", 1, 24, 2));
         layout.add (std::make_unique<AudioParameterFloat>  (ParameterID { "bpm", 1 },       "BPM", NormalisableRange<float> (20.0f, 300.0f, 1.0f), 120.0f));
 
@@ -263,3 +264,4 @@ namespace diffrakt_layout
         return layout;
     }
 }
+

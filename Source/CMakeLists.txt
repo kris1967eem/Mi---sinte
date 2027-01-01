@@ -46,8 +46,9 @@ target_sources(MiSinte PRIVATE
     Source/FrakmentsCore.h
     Source/PluginEditor.cpp
     Source/PluginEditor.h
+    Source/GlobalTuning.h
+    Source/ScaleTuningPanel.h
     Source/NoiseTypeButton.h
-    Source/NoiseScopeDisplay.h
     Source/SynthEngine.h
     Source/Wavetable.h
     Source/Dsp.h
@@ -99,3 +100,4 @@ target_link_libraries(WavetableTest
 
 target_include_directories(WavetableTest PRIVATE
     Source/Wavetable)
+

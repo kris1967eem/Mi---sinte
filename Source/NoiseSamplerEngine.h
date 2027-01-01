@@ -9,6 +9,7 @@
 #include <vector>
 #include "CreativeFilter.h"
 #include "FilterResponseDisplay.h"
+#include "GlobalTuning.h"
 #include "signalsmith-stretch.h"
 #include "MultisampleCore.h"
 
@@ -245,6 +246,7 @@ struct NoiseParams
     std::atomic<float>* frelease = nullptr;
 
     FilterDisplayState* dispFilter = nullptr;
+    const diffrakt::TuningTable* tuningTable = nullptr;
 };
 
 class NoiseEngine
@@ -701,7 +703,10 @@ public:
             if (i == 0)
             {
                 const double mod = std::pow (2.0, envAmt * 7.0 * static_cast<double> (fenv));
-                const double keyOctaves = ((static_cast<double> (baseNote) - 60.0) / 12.0) * keyTrack;
+                const double tunedNote = (p.tuningTable != nullptr)
+                                             ? p.tuningTable->fractionalNoteToSemis (static_cast<double> (baseNote))
+                                             : static_cast<double> (baseNote);
+                const double keyOctaves = ((tunedNote - 60.0) / 12.0) * keyTrack;
                 const double fc = std::clamp (cutBase * mod * std::exp2 (keyOctaves), 20.0, 0.45 * sampleRate);
                 filter.setCustomStore (p.customStore);
                 filter.setCustomMorph (morphVal);
@@ -1547,6 +1552,7 @@ struct SamplerParams
     std::atomic<float>* dispPlayhead01 = nullptr;
     FilterDisplayState* dispFilter     = nullptr;
 
+    const diffrakt::TuningTable* tuningTable = nullptr;
     bool isAudition = false;
 };
 class SamplerVoiceEngine
@@ -1736,10 +1742,13 @@ public:
 
         const double offset = (double) p.oct->load() * 12.0 + (double) p.semi->load()
                               + (double) p.fine->load() / 100.0;
-        auto increment = [this, offset] (const MultiLayer& l)
+        const double tunedBase = (p.tuningTable != nullptr)
+                                     ? p.tuningTable->fractionalNoteToSemis (static_cast<double> (baseNote))
+                                     : static_cast<double> (baseNote);
+        auto increment = [this, offset, tunedBase] (const MultiLayer& l)
         {
             if (l.reader.s == nullptr) return 0.0;
-            const double semis = std::clamp ((double) baseNote - l.rootPitch + offset, -48.0, 48.0);
+            const double semis = std::clamp (tunedBase - l.rootPitch + offset, -48.0, 48.0);
             return std::exp2 (semis / 12.0) * (l.reader.s->sampleRate / hostSr);
         };
 
@@ -2256,7 +2265,10 @@ public:
         if (lEnd < lStart + 64.0)
             lEnd = std::min (maxIdx, lStart + 64.0);
 
-        const double semis = std::clamp ((static_cast<double> (baseNote) - 60.0) + oct * 12.0 + semi + fine / 100.0, -48.0, 48.0);
+        const double tunedBase = (p.tuningTable != nullptr)
+                                     ? p.tuningTable->fractionalNoteToSemis (static_cast<double> (baseNote))
+                                     : static_cast<double> (baseNote);
+        const double semis = std::clamp ((tunedBase - 60.0) + oct * 12.0 + semi + fine / 100.0, -48.0, 48.0);
         const bool warpActive = (p.warpOn != nullptr) && (p.warpOn->load (std::memory_order_relaxed) > 0.5f);
         const int warpMode    = (p.warpMode != nullptr) ? std::clamp (static_cast<int> (p.warpMode->load (std::memory_order_relaxed)), 0, 2) : 2;
 
@@ -2963,7 +2975,10 @@ private:
                                  float fenv, bool publishDisplays, FilterDisplayState* dispFilter) noexcept
     {
         const double mod = std::pow (2.0, envAmt * 7.0 * static_cast<double> (fenv));
-        const double keyOctaves = ((static_cast<double> (baseNote) - 60.0) / 12.0) * keyTrack;
+        const double tunedBase = (params.tuningTable != nullptr)
+                                     ? params.tuningTable->fractionalNoteToSemis (static_cast<double> (baseNote))
+                                     : static_cast<double> (baseNote);
+        const double keyOctaves = ((tunedBase - 60.0) / 12.0) * keyTrack;
         const double fc = std::clamp (cutBase * mod * std::exp2 (keyOctaves), 20.0, 0.45 * hostSr);
         filter.setCustomStore (params.customStore);
         const double morphVal = (params.morph != nullptr) ? static_cast<double> (params.morph->load (std::memory_order_relaxed)) : 0.0;
@@ -3335,3 +3350,4 @@ private:
     float panSmooth = 0.0f;
     float panGLL = 1.0f, panGLR = 0.0f, panGRL = 0.0f, panGRR = 1.0f;
 };
+

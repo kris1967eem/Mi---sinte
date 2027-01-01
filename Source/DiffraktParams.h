@@ -54,7 +54,7 @@ namespace diffrakt
             case OscFRK: oStr = "FRK"; break;
             default:     oStr = "VA";  break;
         }
-        return juce::String (lStr) + " · " + oStr;
+        return juce::String (lStr) + " Â· " + oStr;
     }
 
     inline juce::Colour layerAccent (int layer)
@@ -509,5 +509,6 @@ private:
     juce::Colour onColour;
     juce::Colour onTextColour;
 };
+
 
 
