@@ -32,15 +32,21 @@ public:
         const float w = (float) getWidth();
         const float h = (float) getHeight();
 
-        // LED verde brillante arriba
-        const bool active = isPitch ? (std::abs (value01 - 0.5f) > 0.02f) : (value01 > 0.02f);
+        // LED blanco calido arriba con atenuacion dinamica proporcional al movimiento
+        const float deflection = isPitch ? juce::jlimit (0.0f, 1.0f, std::abs (value01 - 0.5f) * 2.0f)
+                                         : juce::jlimit (0.0f, 1.0f, value01);
+        const bool active = deflection > 0.02f;
         const auto ledRect = juce::Rectangle<float> (w * 0.18f, 2.0f, w * 0.64f, 4.0f);
+        const auto idleLed = juce::Colour (0xff3a3f4b);
+        const auto warmWhite = juce::Colour (0xfffff2dc);
+        const auto warmGlow  = juce::Colour (0xffffb86b);
+        const auto ledCol = idleLed.interpolatedWith (warmWhite, deflection);
         if (active)
         {
-            g.setColour (juce::Colour (0xff60f785).withAlpha (0.35f));
-            g.fillRoundedRectangle (ledRect.expanded (2.0f, 1.5f), 2.5f);
+            g.setColour (warmGlow.withAlpha (0.48f * deflection));
+            g.fillRoundedRectangle (ledRect.expanded (2.2f, 1.6f), 2.5f);
         }
-        g.setColour (active ? juce::Colour (0xff6af88e) : juce::Colour (0xff3c9e57));
+        g.setColour (ledCol);
         g.fillRoundedRectangle (ledRect, 2.0f);
 
         // Hueco de la rueda
