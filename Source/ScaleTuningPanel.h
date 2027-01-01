@@ -396,7 +396,7 @@ private:
         const int base = getParamInt ("scale_base", 0);
         const uint16_t mask = static_cast<uint16_t> (getParamInt ("scale_mask", 4095));
 
-        const float alphaDim = scaleOn ? 1.0f : 0.34f;
+        const float alphaDim = scaleOn ? 1.0f : 0.62f;
 
         auto drawKey = [&] (const juce::Rectangle<float>& r, int pc, bool isBlack)
         {
@@ -409,7 +409,9 @@ private:
 
             if (! scaleOn || (! active && ! pressed))
             {
-                g.setColour (juce::Colour (0xff444b5a).withAlpha (alphaDim));
+                g.setColour (juce::Colour (0xff232833).withAlpha (scaleOn ? 0.28f : 0.18f));
+                g.fillRoundedRectangle (r, corner);
+                g.setColour (juce::Colour (0xff606a7e).withAlpha (alphaDim));
                 g.drawRoundedRectangle (r, corner, juce::jmax (0.9f, 1.2f * sc));
             }
             else
@@ -452,7 +454,7 @@ private:
                 }
                 else
                 {
-                    g.setColour (juce::Colour (0xff8d96a8).withAlpha (alphaDim));
+                    g.setColour (juce::Colour (0xff9aa4b6).withAlpha (alphaDim));
                 }
                 g.fillEllipse (cx - dotD * 0.5f, cy - dotD * 0.5f, dotD, dotD);
             }
