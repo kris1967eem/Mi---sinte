@@ -5,17 +5,67 @@
 
 namespace diffrakt
 {
-    inline constexpr int kNumLayers = 2;
+    inline constexpr int kNumLayers   = 2;
+    inline constexpr int kNumSlots    = 4;
     inline constexpr int kNumOscKinds = 5;
 
     enum OscKind
     {
-        OscVA  = 0,
-        OscWT  = 1,
-        OscFM  = 2,
-        OscGRA = 3,
-        OscFRK = 4
+        OscEmpty = -1,
+        OscVA    = 0,
+        OscWT    = 1,
+        OscFM    = 2,
+        OscGRA   = 3,
+        OscFRK   = 4
     };
+
+    inline const juce::Colour kWarmWhite    { 0xfffff2dc };
+    inline const juce::Colour kWarmGlow     { 0xffffb86b };
+    inline const juce::Colour kDarkInactive { 0xff1a1d24 };
+
+    inline juce::StringArray getSlotTypeNames()
+    {
+        return { "Empty", "VA", "WT", "FM", "GRA", "FRK" };
+    }
+
+    inline int slotTypeToOscKind (int choiceIdx) noexcept
+    {
+        switch (choiceIdx)
+        {
+            case 1:  return OscVA;
+            case 2:  return OscWT;
+            case 3:  return OscFM;
+            case 4:  return OscGRA;
+            case 5:  return OscFRK;
+            default: return OscEmpty;
+        }
+    }
+
+    inline int oscKindToSlotType (int kind) noexcept
+    {
+        switch (kind)
+        {
+            case OscVA:  return 1;
+            case OscWT:  return 2;
+            case OscFM:  return 3;
+            case OscGRA: return 4;
+            case OscFRK: return 5;
+            default:     return 0;
+        }
+    }
+
+    inline const char* oscKindShortName (int kind) noexcept
+    {
+        switch (kind)
+        {
+            case OscVA:  return "VA";
+            case OscWT:  return "WT";
+            case OscFM:  return "FM";
+            case OscGRA: return "GRA";
+            case OscFRK: return "FRK";
+            default:     return "EMPTY";
+        }
+    }
 
     inline juce::StringArray getFilterModeNames()
     {
@@ -27,34 +77,18 @@ namespace diffrakt
         };
     }
 
-    inline juce::String unitPrefix (int layer, int osc)
+    inline juce::String unitPrefix (int layer, int slot)
     {
-        const char* lStr = (layer == 0) ? "a_" : "b_";
-        const char* oStr = "va_";
-        switch (osc)
-        {
-            case OscWT:  oStr = "wt_";  break;
-            case OscFM:  oStr = "fm_";  break;
-            case OscGRA: oStr = "gra_"; break;
-            case OscFRK: oStr = "frk_"; break;
-            default:     oStr = "va_";  break;
-        }
-        return juce::String (lStr) + oStr;
+        const int l = juce::jlimit (0, kNumLayers - 1, layer);
+        const int s = juce::jlimit (0, kNumSlots - 1, slot);
+        return juce::String (l == 0 ? "a_s" : "b_s") + juce::String (s + 1) + "_";
     }
 
-    inline juce::String unitDisplayName (int layer, int osc)
+    inline juce::String unitDisplayName (int layer, int slot)
     {
-        const char* lStr = (layer == 0) ? "A" : "B";
-        const char* oStr = "VA";
-        switch (osc)
-        {
-            case OscWT:  oStr = "WT";  break;
-            case OscFM:  oStr = "FM";  break;
-            case OscGRA: oStr = "GRA"; break;
-            case OscFRK: oStr = "FRK"; break;
-            default:     oStr = "VA";  break;
-        }
-        return juce::String (lStr) + " Â· " + oStr;
+        const int l = juce::jlimit (0, kNumLayers - 1, layer);
+        const int s = juce::jlimit (0, kNumSlots - 1, slot);
+        return juce::String (l == 0 ? "A" : "B") + " - S" + juce::String (s + 1);
     }
 
     inline juce::Colour layerAccent (int layer)
@@ -66,12 +100,13 @@ namespace diffrakt
     {
         switch (osc)
         {
-            case OscVA:  return juce::Colour (0xfff5842a);
-            case OscWT:  return juce::Colour (0xff36d8e6);
-            case OscFM:  return juce::Colour (0xff8be04e);
-            case OscGRA: return juce::Colour (0xffe85ca8);
-            case OscFRK: return juce::Colour (0xff2ee6a6);
-            default:     return juce::Colour (0xfff2ba49); // Noise / Sampler
+            case OscEmpty: return juce::Colour (0xff565d6c);
+            case OscVA:    return juce::Colour (0xfff5842a);
+            case OscWT:    return juce::Colour (0xff36d8e6);
+            case OscFM:    return juce::Colour (0xff8be04e);
+            case OscGRA:   return juce::Colour (0xffe85ca8);
+            case OscFRK:   return juce::Colour (0xff2ee6a6);
+            default:       return juce::Colour (0xfff2ba49); // Noise / Sampler
         }
     }
 }
@@ -324,7 +359,7 @@ public:
         if ((bool) slider.getProperties().getWithDefault ("orbSlider", false))
         {
             const auto b = slider.getLocalBounds().toFloat();
-            const float u = b.getHeight() / 22.0f;   // escala respecto al diseno
+            const float u = b.getHeight() / 22.0f;
             const float midY = b.getCentreY();
             const auto capsule = juce::Rectangle<float> (b.getX() + 0.5f, midY - 6.25f * u,
                                                          b.getWidth() - 1.0f, 12.5f * u);
@@ -356,21 +391,33 @@ public:
         const auto trackRect = juce::Rectangle<float> (tx, cy - trackH * 0.5f, tw, trackH);
 
         const auto fillCol = slider.findColour (juce::Slider::trackColourId);
+        const auto haloCol = slider.getProperties().contains ("warmGlow")
+            ? diffrakt::kWarmGlow
+            : fillCol;
 
-        g.setColour (juce::Colour (0xff070910));
+        g.setColour (juce::Colour (0xff0b0d12));
         g.fillRoundedRectangle (trackRect, trackH * 0.5f);
-        g.setColour (juce::Colour (0xff23314a));
+        g.setColour (juce::Colour (0xff2b3342));
         g.drawRoundedRectangle (trackRect, trackH * 0.5f, 0.9f);
 
         const float px = juce::jlimit (trackRect.getX(), trackRect.getRight(), sliderPos);
         const float orbR = juce::jmax (4.8f, trackH * 0.88f);
 
-        g.setColour (fillCol.withAlpha (0.28f));
-        g.fillEllipse (px - orbR * 1.8f, cy - orbR * 1.8f, orbR * 3.6f, orbR * 3.6f);
+        // Barra activa sutil desde la izquierda cuando esta marcado como slider de nivel calido
+        if ((bool) slider.getProperties().getWithDefault ("fillFromLeft", false) && px > trackRect.getX() + 1.0f)
+        {
+            const auto fillRect = juce::Rectangle<float> (trackRect.getX(), trackRect.getY(),
+                                                          px - trackRect.getX(), trackRect.getHeight());
+            g.setColour (haloCol.withAlpha (0.35f));
+            g.fillRoundedRectangle (fillRect, trackH * 0.5f);
+        }
+
+        g.setColour (haloCol.withAlpha (0.34f));
+        g.fillEllipse (px - orbR * 1.9f, cy - orbR * 1.9f, orbR * 3.8f, orbR * 3.8f);
         g.setColour (fillCol);
         g.fillEllipse (px - orbR, cy - orbR, orbR * 2.0f, orbR * 2.0f);
-        g.setColour (juce::Colours::white.withAlpha (0.88f));
-        g.fillEllipse (px - orbR * 0.45f, cy - orbR * 0.45f, orbR * 0.9f, orbR * 0.9f);
+        g.setColour (juce::Colours::white.withAlpha (0.92f));
+        g.fillEllipse (px - orbR * 0.48f, cy - orbR * 0.48f, orbR * 0.96f, orbR * 0.96f);
     }
 
     void drawComboBox (juce::Graphics& g, int width, int height, bool,
@@ -415,6 +462,22 @@ public:
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
     }
 
+    void setActiveColour (juce::Colour col)
+    {
+        if (activeColour != col)
+        {
+            activeColour = col;
+            repaint();
+        }
+    }
+
+    void setGlowColour (juce::Colour col)
+    {
+        glowColour = col;
+        hasCustomGlow = true;
+        repaint();
+    }
+
     void paintButton (juce::Graphics& g, bool isOver, bool) override
     {
         const float w = (float) getWidth();
@@ -426,26 +489,27 @@ public:
 
         const bool on = getToggleState();
         const juce::Colour ledCol = on ? activeColour
-                                       : (isOver ? juce::Colour (0xff787d88) : juce::Colour (0xff4e525c));
+                                       : (isOver ? juce::Colour (0xff787d88) : juce::Colour (0xff424752));
+        const juce::Colour halo = hasCustomGlow ? glowColour : ledCol;
 
         if (on)
         {
-            g.setColour (ledCol.withAlpha (0.35f));
-            g.fillEllipse (cx - d * 0.85f, cy - d * 0.85f, d * 1.7f, d * 1.7f);
+            g.setColour (halo.withAlpha (0.38f));
+            g.fillEllipse (cx - d * 0.88f, cy - d * 0.88f, d * 1.76f, d * 1.76f);
         }
 
         g.setColour (ledCol);
         g.fillEllipse (cx - d * 0.5f, cy - d * 0.5f, d, d);
         if (on)
         {
-            g.setColour (juce::Colours::white.withAlpha (0.55f));
+            g.setColour (juce::Colours::white.withAlpha (0.65f));
             g.fillEllipse (cx - d * 0.22f, cy - d * 0.25f, d * 0.44f, d * 0.44f);
         }
 
         if (hasText)
         {
             g.setColour (on ? juce::Colours::white.withAlpha (0.95f)
-                            : juce::Colours::white.withAlpha (isOver ? 0.85f : 0.62f));
+                            : juce::Colours::white.withAlpha (isOver ? 0.85f : 0.60f));
             g.setFont (juce::Font (juce::FontOptions (juce::jmax (9.0f, h * 0.56f), juce::Font::bold)));
             const int tx = juce::roundToInt (cx + d * 0.5f + 4.0f);
             g.drawText (getButtonText(), tx, 0, getWidth() - tx, getHeight(),
@@ -455,14 +519,16 @@ public:
 
 private:
     juce::Colour activeColour;
+    juce::Colour glowColour { 0xffffb86b };
+    bool hasCustomGlow = false;
 };
 
 class FlatPillButton final : public juce::Button
 {
 public:
     explicit FlatPillButton (const juce::String& text = {},
-                             juce::Colour activeCol = juce::Colour (0xff1e7bf0),
-                             juce::Colour activeTxt = juce::Colours::white)
+                             juce::Colour activeCol = diffrakt::kWarmWhite,
+                             juce::Colour activeTxt = juce::Colour (0xff12141a))
         : juce::Button (text), onColour (activeCol), onTextColour (activeTxt)
     {
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
@@ -475,40 +541,56 @@ public:
         repaint();
     }
 
+    void setGlowColour (juce::Colour col)
+    {
+        glowColour = col;
+        hasCustomGlow = true;
+        repaint();
+    }
+
+    void setFontScale (float scale)
+    {
+        fontScale = juce::jlimit (0.32f, 0.72f, scale);
+        repaint();
+    }
+
     void paintButton (juce::Graphics& g, bool isOver, bool) override
     {
         const auto r = getLocalBounds().toFloat().reduced (1.5f);
         const float corner = juce::jmin (8.0f, r.getHeight() * 0.46f);
         const bool on = getToggleState();
+        const juce::Colour halo = hasCustomGlow ? glowColour : onColour;
 
         if (on)
         {
-            g.setColour (onColour.withAlpha (0.18f));
-            g.fillRoundedRectangle (r.expanded (2.5f), corner + 2.5f);
-            g.setColour (onColour.withAlpha (0.32f));
+            g.setColour (halo.withAlpha (0.20f));
+            g.fillRoundedRectangle (r.expanded (2.6f), corner + 2.6f);
+            g.setColour (halo.withAlpha (0.36f));
             g.fillRoundedRectangle (r.expanded (1.2f), corner + 1.2f);
         }
 
         juce::ColourGradient bg (
-            on ? onColour.brighter (0.18f) : (isOver ? juce::Colour (0xff272a32) : juce::Colour (0xff1b1d23)),
+            on ? onColour.brighter (0.14f) : (isOver ? juce::Colour (0xff272b34) : juce::Colour (0xff1b1e25)),
             0.0f, r.getY(),
-            on ? onColour.darker (0.18f) : (isOver ? juce::Colour (0xff1d2026) : juce::Colour (0xff131519)),
+            on ? onColour.darker (0.12f) : (isOver ? juce::Colour (0xff1d2027) : juce::Colour (0xff13161b)),
             0.0f, r.getBottom(), false);
         g.setGradientFill (bg);
         g.fillRoundedRectangle (r, corner);
 
-        g.setColour (on ? onColour.brighter (0.55f) : juce::Colour (0xff3a3e48));
+        g.setColour (on ? halo.brighter (0.45f) : (isOver ? juce::Colour (0xff4b505d) : juce::Colour (0xff353944)));
         g.drawRoundedRectangle (r, corner, 1.0f);
 
         g.setColour (on ? onTextColour : juce::Colours::white.withAlpha (isOver ? 0.92f : 0.68f));
-        g.setFont (juce::Font (juce::FontOptions (juce::jmax (9.0f, r.getHeight() * 0.50f), juce::Font::bold)));
+        g.setFont (juce::Font (juce::FontOptions (juce::jmax (8.5f, r.getHeight() * fontScale), juce::Font::bold)));
         g.drawText (getButtonText(), getLocalBounds(), juce::Justification::centred);
     }
 
 private:
     juce::Colour onColour;
     juce::Colour onTextColour;
+    juce::Colour glowColour { 0xffffb86b };
+    bool hasCustomGlow = false;
+    float fontScale = 0.50f;
 };
-
 
 
