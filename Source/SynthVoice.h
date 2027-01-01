@@ -484,6 +484,14 @@ public:
             noiseEngine.noteOff (true);
     }
 
+    void releaseSamplerIfStream (int oldStream)
+    {
+        if (ownerStream != oldStream)
+            return;
+        if (samplerEngine.isActive())
+            samplerEngine.noteOff (true, params.sampler);
+    }
+
     bool isSamplerActiveForDisplay() const noexcept { return samplerEngine.isActive(); }
 
     void clearDisplayOwnership() noexcept

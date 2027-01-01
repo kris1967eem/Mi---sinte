@@ -199,6 +199,7 @@ private:
     diffrakt::ActiveNoteMap scaleNoteMap;
     diffrakt::MonoNoteStack monoNoteStack;
     juce::MidiBuffer scaledMidiScratch;
+    juce::MidiBuffer arpMidiScratch;
     int lastVoiceModeIdx = 5;
     int monoRootNote = -1;
     int monoRootChannel = 1;

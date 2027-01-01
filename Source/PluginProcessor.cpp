@@ -347,6 +347,7 @@ void MiSinteProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     arpSystem.prepare (sampleRate, samplesPerBlock);
     arpNoiseMidi.ensureSize (4096);
     scaledMidiScratch.ensureSize (4096);
+    arpMidiScratch.ensureSize (4096);
     scaleNoteMap.reset();
     monoNoteStack.clear();
     monoRootNote = -1;
@@ -523,12 +524,13 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         };
 
         scaledMidiScratch.clear();
+        arpMidiScratch.clear();
         for (const auto metadata : midi)
         {
             const auto msg = metadata.getMessage();
             const int samplePos = metadata.samplePosition;
 
-            if (msg.isNoteOn())
+            if (msg.isNoteOn() && msg.getVelocity() > 0)
             {
                 const int ch = msg.getChannel();
                 const int rawNote = msg.getNoteNumber();
@@ -538,6 +540,9 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                     globalTuning.flagBypassPulse();
                 if (q.silent)
                     continue;
+
+                // Los motores ARP/SEQ reciben siempre cada pulsacion fisica cuantizada (sin colapsar por Mono/Legato)
+                arpMidiScratch.addEvent (juce::MidiMessage::noteOn (ch, q.outNote, vel), samplePos);
 
                 if (vm.isMono)
                 {
@@ -570,12 +575,15 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                     scaledMidiScratch.addEvent (juce::MidiMessage::noteOn (ch, q.outNote, vel), samplePos);
                 }
             }
-            else if (msg.isNoteOff())
+            else if (msg.isNoteOff() || (msg.isNoteOn() && msg.getVelocity() == 0))
             {
                 const int ch = msg.getChannel();
                 const int rawNote = msg.getNoteNumber();
                 const int mappedOut = scaleNoteMap.consumeNoteOff (ch, rawNote);
                 const int releaseNote = (mappedOut >= 0) ? mappedOut : rawNote;
+
+                // Los motores ARP/SEQ reciben siempre cada liberacion fisica correspondiente (sin colapsar por Mono/Legato)
+                arpMidiScratch.addEvent (juce::MidiMessage::noteOff (ch, releaseNote, 0.0f), samplePos);
 
                 if (vm.isMono)
                 {
@@ -620,6 +628,7 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                 scaleNoteMap.reset();
                 monoRootNote = -1;
                 activeOutNoteCounts.fill (0);
+                arpMidiScratch.addEvent (msg, samplePos);
                 scaledMidiScratch.addEvent (msg, samplePos);
             }
             else
@@ -665,7 +674,7 @@ void MiSinteProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             b.clear (0, numSamples);
 
     arpNoiseMidi.clear();
-    arpSystem.processBlock (synth, buffer, midi, transport, maxPoly, arpNoiseMidi);
+    arpSystem.processBlock (synth, buffer, midi, transport, maxPoly, arpNoiseMidi, &arpMidiScratch);
 
     // Captura real post-filtro de NOISE (solo cuando el osciloscopio esta visible y activo)
     {
