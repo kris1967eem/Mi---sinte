@@ -102,12 +102,12 @@ namespace arp_core
             }
         }
 
-        void releaseUnitIfStream (int layer, int osc, int oldStream)
+        void releaseUnitIfStream (int layer, int slot, int oldStream)
         {
             const juce::ScopedLock sl (lock);
             for (auto* v : voices)
                 if (auto* sv = dynamic_cast<SynthVoice*> (v))
-                    sv->releaseUnitIfStream (layer, osc, oldStream);
+                    sv->releaseUnitIfStream (layer, slot, oldStream);
         }
 
         void releaseNoiseIfStream (int oldStream)
@@ -132,10 +132,8 @@ namespace arp_core
                 return;
             const juce::ScopedLock sl (lock);
 
-            // Asigna la propiedad de dibujo a la voz realmente activa y mas reciente
-            // para cada oscilador, para el sampler y para los MSEG en modo POLY.
-            std::array<std::array<int, diffrakt::kNumOscKinds>, diffrakt::kNumLayers> bestUnitId {};
-            std::array<std::array<SynthVoice*, diffrakt::kNumOscKinds>, diffrakt::kNumLayers> bestUnitVoice {};
+            std::array<std::array<int, diffrakt::kNumSlots>, diffrakt::kNumLayers> bestUnitId {};
+            std::array<std::array<SynthVoice*, diffrakt::kNumSlots>, diffrakt::kNumLayers> bestUnitVoice {};
             int bestNoiseId = 0;
             SynthVoice* bestNoiseVoice = nullptr;
             int bestSmpId = 0;
@@ -176,15 +174,15 @@ namespace arp_core
 
                 for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
                 {
-                    for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
+                    for (int slot = 0; slot < diffrakt::kNumSlots; ++slot)
                     {
-                        if (sv->isUnitActiveForDisplay (layer, osc))
+                        if (sv->isUnitActiveForDisplay (layer, slot))
                         {
                             voiceHasActive = true;
-                            if (id >= bestUnitId[(size_t) layer][(size_t) osc])
+                            if (id >= bestUnitId[(size_t) layer][(size_t) slot])
                             {
-                                bestUnitId[(size_t) layer][(size_t) osc] = id;
-                                bestUnitVoice[(size_t) layer][(size_t) osc] = sv;
+                                bestUnitId[(size_t) layer][(size_t) slot] = id;
+                                bestUnitVoice[(size_t) layer][(size_t) slot] = sv;
                             }
                         }
                     }
@@ -204,9 +202,9 @@ namespace arp_core
             if (bestSmpVoice != nullptr)
                 bestSmpVoice->setSamplerDisplayOwner (true);
             for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
-                for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
-                    if (bestUnitVoice[(size_t) layer][(size_t) osc] != nullptr)
-                        bestUnitVoice[(size_t) layer][(size_t) osc]->setUnitDisplayOwner (layer, osc, true);
+                for (int slot = 0; slot < diffrakt::kNumSlots; ++slot)
+                    if (bestUnitVoice[(size_t) layer][(size_t) slot] != nullptr)
+                        bestUnitVoice[(size_t) layer][(size_t) slot]->setUnitDisplayOwner (layer, slot, true);
 
             for (auto* v : voices)
                 if (v->isVoiceActive())
@@ -276,10 +274,10 @@ namespace arp_core
 
             for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
             {
-                for (int osc = 0; osc < diffrakt::kNumOscKinds; ++osc)
+                for (int slot = 0; slot < diffrakt::kNumSlots; ++slot)
                 {
-                    const auto p = diffrakt::unitPrefix (layer, osc);
-                    const int idx = layer * diffrakt::kNumOscKinds + osc;
+                    const auto p = diffrakt::unitPrefix (layer, slot);
+                    const int idx = layer * diffrakt::kNumSlots + slot;
                     for (int a = 0; a < kNumArps; ++a)
                         unitRouteRaws[static_cast<size_t> (idx)][static_cast<size_t> (a)] =
                             apvts.getRawParameterValue (p + "arp" + juce::String (a + 1));
@@ -312,9 +310,9 @@ namespace arp_core
             return engines[static_cast<size_t> (juce::jlimit (0, kNumArps - 1, arpIdx))];
         }
 
-        const std::atomic<int>* getUnitRoutePtr (int layer, int osc) const noexcept
+        const std::atomic<int>* getUnitRoutePtr (int layer, int slot) const noexcept
         {
-            const int idx = layer * diffrakt::kNumOscKinds + osc;
+            const int idx = layer * diffrakt::kNumSlots + slot;
             return &unitRouteAtomics[static_cast<size_t> (idx)];
         }
 
@@ -420,7 +418,6 @@ namespace arp_core
                     const auto* raw = unitRouteRaws[static_cast<size_t> (u)][static_cast<size_t> (a)];
                     if (raw != nullptr && raw->load (std::memory_order_relaxed) > 0.5f)
                     {
-                        // Si el ARP asignado esta en OFF, la unidad vuelve al teclado directo (stream 0)
                         if (enabledNow[static_cast<size_t> (a)])
                         {
                             route = a + 1;
@@ -436,9 +433,9 @@ namespace arp_core
                 {
                     if (u < kNoiseRouteIndex)
                     {
-                        const int layer = u / diffrakt::kNumOscKinds;
-                        const int osc   = u % diffrakt::kNumOscKinds;
-                        synth.releaseUnitIfStream (layer, osc, prev);
+                        const int layer = u / diffrakt::kNumSlots;
+                        const int slot  = u % diffrakt::kNumSlots;
+                        synth.releaseUnitIfStream (layer, slot, prev);
                     }
                     else if (u == kNoiseRouteIndex)
                     {
@@ -499,8 +496,6 @@ namespace arp_core
                 }
             }
 
-            // Cuando el host/procesador suministra arpMidiOverride, los motores ARP/SEQ reciben
-            // todas las pulsaciones y liberaciones fisicas sin que Mono/Legato las colapse.
             std::array<ArpEvent, kMaxArpEvents> overrideEvents {};
             int overrideCount = 0;
             const std::array<ArpEvent, kMaxArpEvents>* arpEventsPtr = &rawEvents;
