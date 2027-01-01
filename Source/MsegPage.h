@@ -645,8 +645,6 @@ struct MsegTargetList
 {
     explicit MsegTargetList (juce::AudioProcessorValueTreeState& apvts)
     {
-        static const char* const oscNames[] = { "VA", "WT", "FM", "GRA", "FRK" };
-
         for (auto* base : apvts.processor.getParameters())
         {
             auto* p = dynamic_cast<juce::RangedAudioParameter*> (base);
@@ -665,9 +663,9 @@ struct MsegTargetList
                 if (EffectParams::getParameterIds ((EffectId) e).contains (id))
                     group = "FX " + juce::String (EffectInfo::getName ((EffectId) e));
             for (int l = 0; l < diffrakt::kNumLayers; ++l)
-                for (int o = 0; o < diffrakt::kNumOscKinds; ++o)
-                    if (id.startsWith (diffrakt::unitPrefix (l, o)))
-                        group = "Layer " + juce::String (l + 1) + " - " + oscNames[juce::jmin (o, 4)];
+                for (int s = 0; s < diffrakt::kNumSlots; ++s)
+                    if (id.startsWith (diffrakt::unitPrefix (l, s)))
+                        group = "Layer " + juce::String (l + 1) + " - S" + juce::String (s + 1);
             if (id.startsWith ("noise_"))
                 group = "Noise";
             if (id.startsWith ("smp_"))
@@ -1056,4 +1054,3 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
     int current = 0;
 };
-
