@@ -551,8 +551,10 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     setupKnob (granSize,    "SIZE",     defGra + "size",   KnobFormat::Percent, kPink);
     setupKnob (granDens,    "DENSITY",  defGra + "dens",   KnobFormat::GrainCount, kPink);
     setupKnob (granJitter,  "JITTER",   defGra + "jitter", KnobFormat::Percent, kPink);
+    setupKnob (granSpray,   "SPRAY",    defGra + "spray",  KnobFormat::Percent, kPink);
     setupKnob (granPSpray,  "P.SPRAY",  defGra + "pspray", KnobFormat::Percent, kPink);
     setupKnob (granReverse, "REVERSE",  defGra + "rev",    KnobFormat::Percent, kPink);
+    setupKnob (granSpread,  "SPREAD",   defGra + "spread", KnobFormat::Percent, kPink);
     setupKnob (granGain,    "GAIN",     defGra + "gain",   KnobFormat::Decibels, kPink);
 
     fillCombo (proc.apvts, granShapeBox, defGra + "shape");
@@ -660,6 +662,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     setupKnob (frkDetail,   "DETAIL",     defFrk + "frk_detail",   KnobFormat::Percent, kGreen);
     setupKnob (frkNoise,    "NOISE",      defFrk + "frk_noise",    KnobFormat::Percent, kPink);
     setupKnob (frkOrganic,  "ORGANIC",    defFrk + "frk_organic",  KnobFormat::Percent, juce::Colour (0xffb48cff));
+    setupKnob (frkSpread,   "SPREAD",     defFrk + "frk_spread",   KnobFormat::Percent, juce::Colour (0xff56b4ff));
     setupKnob (frkFmAmt,    "FM AMT",     defFrk + "frk_fmamt",    KnobFormat::Percent, kOrange);
     setupKnob (frkFmRatio,  "FM RATIO",   defFrk + "frk_fmratio",  KnobFormat::Ratio,   kAmber);
 
@@ -764,6 +767,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
 
     unisonVoicesCtrl.setup (proc.apvts, "VOICES", defP + "unison",  DraggableValueControl::Format::Discrete, kCyan);
     unisonDetuneCtrl.setup (proc.apvts, "DETUNE", defP + "udetune", DraggableValueControl::Format::Percent, kCyan);
+    unisonSpreadCtrl.setup (proc.apvts, "SPREAD", defP + "ustereo", DraggableValueControl::Format::Percent, kCyan);
     harmTiltCtrl.setup     (proc.apvts, "TILT",   defP + "uharm",   DraggableValueControl::Format::Percent, kCyan);
 
     for (auto* c : { &unisonVoicesCtrl, &unisonDetuneCtrl, &unisonSpreadCtrl, &harmTiltCtrl })
