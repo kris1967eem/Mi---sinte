@@ -12,6 +12,7 @@
 #include "AmpAdsrDisplay.h"
 #include "DraggableValueControl.h"
 #include "FM/FMDisplayComponents.h"
+#include "MainPage.h"
 #include "EffectsPage.h"
 #include "MsegPage.h"
 #include "Arp/ArpsPage.h"
@@ -80,9 +81,9 @@ private:
     void setupLfo (LfoUI& u, int index);
     void chooseLfoWave (int index);
     void loadLfoWaveFile (int index, const juce::File& file);
-    void loadWavetableFile (int layer, const juce::File& file);
+    void loadWavetableFile (int layer, int slot, const juce::File& file);
     void loadSamplerFile (const juce::File& file);
-    void loadGranularFile (int layer, const juce::File& file);
+    void loadGranularFile (int layer, int slot, const juce::File& file);
     void chooseGranularFile();
     void chooseFrakmentsFile();
     void openFrakmentsEditor();
@@ -96,8 +97,12 @@ private:
     void showWarpMenu();
     void placeKnob (Knob& k, int x, int y, int w, int sliderH, float s);
     void layoutLfo (LfoUI& u, int index, float s);
+    int getSlotOscKind (int layer, int slot) const noexcept;
     void selectLayer (int layer);
-    void selectOscKind (int oscKind);
+    void selectSlot (int slot);
+    void showSlotMenu (int slot);
+    void assignSlotType (int slot, int choiceIdx);
+    void refreshSlotButtons();
     void selectNsSubTab (int sub);
     void selectFmSubTab (int sub);
     void selectFmOperator (int opIdx);
@@ -112,24 +117,39 @@ private:
     static void scaleLabel (juce::Label& l, float s);
     MiSinteProcessor& proc;
     DiffraktLookAndFeel lookAndFeel;
+    struct SlotRightClickListener final : public juce::MouseListener
+    {
+        MiSinteEditor& owner;
+        int slotIndex = 0;
+        SlotRightClickListener (MiSinteEditor& o, int s) : owner (o), slotIndex (s) {}
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu())
+                owner.showSlotMenu (slotIndex);
+        }
+    };
+
     static constexpr int kTabNs = diffrakt::kNumOscKinds;
     int currentPage = 0;
     int activeLayer = 0;
+    int activeSlot = 0;
+    bool isNsTab = false;
     int activeOscTab = 0;
     int nsSubTab = 0;
     int fmSubTab = 0;
     int selectedFmOp = 0;
-    std::vector<juce::Component*> pages[7];
+    std::vector<juce::Component*> pages[8];
     std::unique_ptr<juce::FileChooser> chooser;
 
     // --- Cabecera DIFFRAKT ---
-    FlatPillButton layerABtn { "A", juce::Colour (0xff89eb36), juce::Colour (0xff0e1a06) };
-    FlatPillButton layerBBtn { "B", juce::Colour (0xff9b7dff), juce::Colour (0xff120c20) };
+    FlatPillButton layerABtn { "A", diffrakt::kWarmWhite, juce::Colour (0xff12141a) };
+    FlatPillButton layerBBtn { "B", diffrakt::kWarmWhite, juce::Colour (0xff12141a) };
     FlatPillButton saveBtn   { "SAVE" }, initBtn { "INIT" }, undoBtn { "UNDO" }, redoBtn { "REDO" };
     FlatPillButton prevPresetBtn { "<" }, nextPresetBtn { ">" };
     FlatPillButton settingsBtn { "SET" };
 
     // --- Pestanas principales + Slider global OUTPUT ---
+    FlatPillButton pageMainBtn   { "MAIN" };
     FlatPillButton pageOscBtn    { "OSC" };
     FlatPillButton pageLfoBtn    { "LFOs" };
     FlatPillButton pageFxBtn     { "EFFECTS" };
@@ -162,28 +182,29 @@ private:
     void refreshRouteMix();
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> routeFxMixAttach[10];
 
-    // --- Selector de generadores + LEDs ON/OFF ---
-    RoundLedButton oscLedBtn[diffrakt::kNumOscKinds] {
+    // --- Selector de 4 slots asignables (1..4) + SMPL + NSE ---
+    RoundLedButton slotLedBtn[diffrakt::kNumSlots] {
         RoundLedButton ("", juce::Colour (0xfff5842a)),
-        RoundLedButton ("", juce::Colour (0xff36d8e6)),
-        RoundLedButton ("", juce::Colour (0xff8be04e)),
-        RoundLedButton ("", juce::Colour (0xffe85ca8)),
-        RoundLedButton ("", juce::Colour (0xff2ee6a6))
+        RoundLedButton ("", juce::Colour (0xff565d6c)),
+        RoundLedButton ("", juce::Colour (0xff565d6c)),
+        RoundLedButton ("", juce::Colour (0xff565d6c))
     };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> oscOnAttach[diffrakt::kNumOscKinds];
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> slotOnAttach[diffrakt::kNumSlots];
+    FlatPillButton slotBtn[diffrakt::kNumSlots] {
+        FlatPillButton ("1"), FlatPillButton ("2"), FlatPillButton ("3"), FlatPillButton ("4")
+    };
+    FlatPillButton slotDropBtn[diffrakt::kNumSlots] {
+        FlatPillButton ("v"), FlatPillButton ("v"), FlatPillButton ("v"), FlatPillButton ("v")
+    };
+    std::array<std::unique_ptr<SlotRightClickListener>, diffrakt::kNumSlots> slotClickListeners {};
+    FlatPillButton emptyAssignBtn { "ASSIGN ENGINE", diffrakt::kWarmWhite, juce::Colour (0xff12141a) };
 
-    FlatPillButton oscVaBtn  { "VA",  juce::Colour (0xfff5842a), juce::Colour (0xff1a1006) };
-    FlatPillButton oscWtBtn  { "WT",  juce::Colour (0xff36d8e6), juce::Colour (0xff0b181c) };
-    FlatPillButton oscFmBtn  { "FM",  juce::Colour (0xff8be04e), juce::Colour (0xff0d1808) };
-    FlatPillButton oscGraBtn { "GRA", juce::Colour (0xffe85ca8), juce::Colour (0xff1c0c14) };
-    FlatPillButton oscFrkBtn { "FRK", juce::Colour (0xff2ee6a6), juce::Colour (0xff081814) };
-    FlatPillButton oscNsBtn  { "N/S", juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
-    // --- Sub-conmutador NOISE / SAMPLER dentro de N/S ---
+    // --- Sub-conmutadores SAMPLER (SMPL) y NOISE (NSE) ---
     RoundLedButton nsNoiseLedBtn { "", juce::Colour (0xfff2ba49) };
     RoundLedButton nsSmpLedBtn   { "", juce::Colour (0xfff2ba49) };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> noiseOnAttach, smpOnAttach;
-    FlatPillButton nsNoiseBtn { "NOISE",   juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
-    FlatPillButton nsSmpBtn   { "SAMPLER", juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
+    FlatPillButton nsNoiseBtn { "NSE",  juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
+    FlatPillButton nsSmpBtn   { "SMPL", juce::Colour (0xfff2ba49), juce::Colour (0xff1a1408) };
 
     // --- Controles de NOISE ---
     NoiseValueLookAndFeel noiseValueLAF;
@@ -290,11 +311,12 @@ private:
     FlatPillButton filterRstBtn   { "RST" }, filterToolsBtn { "TOOLS" };
     DraggableValueControl cutoffCtrl, resoCtrl, envAmtCtrl, keyTrackCtrl, filterDriveCtrl, filterMorphCtrl;
 
-    RoundLedButton softClipBtn { "LIMITER", juce::Colour (0xff89eb36) };
+    FlatPillButton softClipBtn { "LIMITER", diffrakt::kWarmWhite, juce::Colour (0xff12141a) };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> softClipAttach;
     diffrakt::ScaleTuningPanel scaleTuningPanel;
 
     LfoUI lfoUI[kNumLfos];
+    MainPage mainPage;
     EffectsPage effectsPage;
     MsegPage msegPage;
     ArpsPage arpsPage;
@@ -324,16 +346,17 @@ private:
     std::array<std::atomic<float>*, kNumLfos> lfoAmtUniRaw {};
     std::array<bool, kNumLfos> cachedLfoAmtUni {};
 
-    std::array<std::array<std::atomic<float>*, diffrakt::kNumOscKinds>, diffrakt::kNumLayers> allOnRaws {};
+    std::array<std::array<std::atomic<float>*, diffrakt::kNumSlots>, diffrakt::kNumLayers> allOnRaws {};
+    std::array<std::array<std::atomic<float>*, diffrakt::kNumSlots>, diffrakt::kNumLayers> allSlotTypeRaws {};
     int lastMidiPulse = 0;
     float midiLedAlpha = 0.0f;
     float outMeterLevel = 0.0f;
 
     int cachedWave = -1, cachedMode = -1, cachedWtMorph = -1, cachedWtWarp = -1, cachedNoiseType = -1, cachedChordVersion = -1;
+    int cachedSlotType = -2;
     int cachedSmpWarpMode = -1, cachedSmpSlMode = -1;
     bool cachedSync = false, cachedUnitOn = true, cachedNoiseOn = false, cachedSmpOn = false, cachedValid = false, cachedGraSync = false, cachedSmpWarp = false;
     bool cachedSmpMulti = false;
     bool cachedSmpSlicer = false, cachedSmpSlChoke = true;
     juce::String cachedWtName;
 };
-
