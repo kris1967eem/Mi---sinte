@@ -3213,6 +3213,8 @@ private:
         arp_ui::styleButton (engineArpBtn, accent, true);
         arp_ui::styleButton (engineSeqBtn, accent, true);
         arp_ui::styleButton (onBtn, accent, true);
+        onBtn.setColour (juce::TextButton::buttonColourId,   juce::Colour (0xff3a404d));
+        onBtn.setColour (juce::TextButton::textColourOffId,  juce::Colour (0xffb8c0cf));
         arp_ui::styleButton (latchBtn, accent, true);
         arp_ui::styleButton (syncBtn, accent, true);
         arp_ui::styleButton (presetsBtn, accent, false);
@@ -3233,6 +3235,7 @@ private:
             arp_ui::styleSlider (*s, accent);
 
         onAttach.reset();
+        onWatchAttach.reset();
         latchAttach.reset();
         syncAttach.reset();
         engineParamAttach.reset();
@@ -3252,6 +3255,20 @@ private:
         onAttach    = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, p + "on", onBtn);
         latchAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, p + "latch", latchBtn);
         syncAttach  = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, p + "sync", syncBtn);
+
+        if (auto* onp = apvts.getParameter (p + "on"))
+        {
+            onWatchAttach = std::make_unique<juce::ParameterAttachment> (
+                *onp,
+                [this] (float v)
+                {
+                    const bool isOn = (v > 0.5f);
+                    onBtn.setButtonText (isOn ? "ON" : "OFF");
+                    onBtn.repaint();
+                },
+                apvts.undoManager);
+            onWatchAttach->sendInitialUpdate();
+        }
 
         if (auto* ep = apvts.getParameter (p + "engine"))
         {
@@ -3808,7 +3825,7 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> divAttach, feelAttach;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>   stepsAttach, octAttach, freeHzAttach,
                                                                             lengthAttach, swingAttach, slideAttach;
-    std::unique_ptr<juce::ParameterAttachment> engineParamAttach, modeParamAttach, syncWatchAttach,
+    std::unique_ptr<juce::ParameterAttachment> onWatchAttach, engineParamAttach, modeParamAttach, syncWatchAttach,
                                                stepsWatchAttach, slotParamAttach;
     std::unique_ptr<juce::FileChooser> fileChooser;
 };

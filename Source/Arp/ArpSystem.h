@@ -118,6 +118,14 @@ namespace arp_core
                     sv->releaseNoiseIfStream (oldStream);
         }
 
+        void releaseSamplerIfStream (int oldStream)
+        {
+            const juce::ScopedLock sl (lock);
+            for (auto* v : voices)
+                if (auto* sv = dynamic_cast<SynthVoice*> (v))
+                    sv->releaseSamplerIfStream (oldStream);
+        }
+
         void renderSubBlock (juce::AudioBuffer<float>& out, int startSample, int numSamples)
         {
             if (numSamples <= 0)
@@ -258,6 +266,7 @@ namespace arp_core
             for (auto& r : unitRouteAtomics)
                 r.store (0, std::memory_order_relaxed);
             prevRoutes.fill (0);
+            prevEnabled.fill (true);
         }
 
         void bindParameters (juce::AudioProcessorValueTreeState& apvts)
@@ -387,10 +396,20 @@ namespace arp_core
                            const juce::MidiBuffer& midiIn,
                            const ArpTransportInfo& transport,
                            int maxPoly,
-                           juce::MidiBuffer& outNoiseMidi)
+                           juce::MidiBuffer& outNoiseMidi,
+                           const juce::MidiBuffer* arpMidiOverride = nullptr)
         {
             const int numSamples = outBuffer.getNumSamples();
             synth.setMaxPolyphony (maxPoly);
+
+            std::array<bool, kNumArps> enabledNow {};
+            for (int a = 0; a < kNumArps; ++a)
+            {
+                enabledNow[static_cast<size_t> (a)] = engines[static_cast<size_t> (a)].isEnabled();
+                if (prevEnabled[static_cast<size_t> (a)] && ! enabledNow[static_cast<size_t> (a)])
+                    synth.allNotesOffStream (a + 1, true);
+                prevEnabled[static_cast<size_t> (a)] = enabledNow[static_cast<size_t> (a)];
+            }
 
             std::array<bool, kNumArps + 1> streamUsed {};
             for (int u = 0; u < kNumRoutingUnits; ++u)
@@ -401,8 +420,12 @@ namespace arp_core
                     const auto* raw = unitRouteRaws[static_cast<size_t> (u)][static_cast<size_t> (a)];
                     if (raw != nullptr && raw->load (std::memory_order_relaxed) > 0.5f)
                     {
-                        route = a + 1;
-                        break;
+                        // Si el ARP asignado esta en OFF, la unidad vuelve al teclado directo (stream 0)
+                        if (enabledNow[static_cast<size_t> (a)])
+                        {
+                            route = a + 1;
+                            break;
+                        }
                     }
                 }
                 const int prev = prevRoutes[static_cast<size_t> (u)];
@@ -420,6 +443,10 @@ namespace arp_core
                     else if (u == kNoiseRouteIndex)
                     {
                         synth.releaseNoiseIfStream (prev);
+                    }
+                    else if (u == kSamplerRouteIndex)
+                    {
+                        synth.releaseSamplerIfStream (prev);
                     }
                     prevRoutes[static_cast<size_t> (u)] = route;
                 }
@@ -472,11 +499,59 @@ namespace arp_core
                 }
             }
 
+            // Cuando el host/procesador suministra arpMidiOverride, los motores ARP/SEQ reciben
+            // todas las pulsaciones y liberaciones fisicas sin que Mono/Legato las colapse.
+            std::array<ArpEvent, kMaxArpEvents> overrideEvents {};
+            int overrideCount = 0;
+            const std::array<ArpEvent, kMaxArpEvents>* arpEventsPtr = &rawEvents;
+            int arpEventsCount = rawCount;
+
+            if (arpMidiOverride != nullptr)
+            {
+                for (const auto metadata : *arpMidiOverride)
+                {
+                    const auto msg = metadata.getMessage();
+                    const int pos = std::clamp (metadata.samplePosition, 0, std::max (0, numSamples - 1));
+
+                    if (msg.isNoteOn() && msg.getVelocity() > 0 && overrideCount < kMaxArpEvents)
+                    {
+                        ArpEvent ev;
+                        ev.type         = ArpEventType::NoteOn;
+                        ev.sampleOffset = pos;
+                        ev.noteNumber   = static_cast<std::uint8_t> (msg.getNoteNumber());
+                        ev.channel      = static_cast<std::uint8_t> (msg.getChannel());
+                        ev.velocity1    = msg.getFloatVelocity();
+                        ev.arpIndex     = 0;
+                        overrideEvents[static_cast<size_t> (overrideCount++)] = ev;
+                    }
+                    else if ((msg.isNoteOff() || (msg.isNoteOn() && msg.getVelocity() == 0)) && overrideCount < kMaxArpEvents)
+                    {
+                        ArpEvent ev;
+                        ev.type         = ArpEventType::NoteOff;
+                        ev.sampleOffset = pos;
+                        ev.noteNumber   = static_cast<std::uint8_t> (msg.getNoteNumber());
+                        ev.channel      = static_cast<std::uint8_t> (msg.getChannel());
+                        ev.arpIndex     = 0;
+                        overrideEvents[static_cast<size_t> (overrideCount++)] = ev;
+                    }
+                    else if ((msg.isAllNotesOff() || msg.isAllSoundOff()) && overrideCount < kMaxArpEvents)
+                    {
+                        ArpEvent ev;
+                        ev.type         = ArpEventType::AllNotesOff;
+                        ev.sampleOffset = pos;
+                        ev.arpIndex     = 0;
+                        overrideEvents[static_cast<size_t> (overrideCount++)] = ev;
+                    }
+                }
+                arpEventsPtr = &overrideEvents;
+                arpEventsCount = overrideCount;
+            }
+
             std::array<std::array<ArpEvent, kMaxArpEvents>, kNumArps> arpOut {};
             std::array<int, kNumArps> arpOutCounts {};
             for (int a = 0; a < kNumArps; ++a)
                 arpOutCounts[static_cast<size_t> (a)] = engines[static_cast<size_t> (a)].processBlock (
-                    rawEvents, rawCount, numSamples, transport, arpOut[static_cast<size_t> (a)]);
+                    *arpEventsPtr, arpEventsCount, numSamples, transport, arpOut[static_cast<size_t> (a)]);
 
             std::array<ArpEvent, 256> schedule {};
             int schedCount = 0;
@@ -537,6 +612,7 @@ namespace arp_core
         std::array<std::array<std::atomic<float>*, kNumArps>, kNumRoutingUnits> unitRouteRaws {};
         std::array<std::atomic<int>, kNumRoutingUnits> unitRouteAtomics {};
         std::array<int, kNumRoutingUnits> prevRoutes {};
+        std::array<bool, kNumArps> prevEnabled {};
         juce::MidiBuffer noiseMidiScratch;
     };
 }

@@ -131,6 +131,7 @@ namespace arp_core
         int   getPlayheadStep() const noexcept { return currentStepAtomic.load (std::memory_order_relaxed); }
         float getStepPhase() const noexcept    { return stepPhaseAtomic.load (std::memory_order_relaxed); }
         bool  isPlayingNow() const noexcept    { return activeAtomic.load (std::memory_order_relaxed); }
+        bool  isEnabled() const noexcept       { return readBool (params.on, true); }
 
         // --- Salidas de modulacion (VELO 1 y VELO 2) para futura Matriz de Modulacion ---
         ArpModOutputs getModOutputs() const noexcept { return modOut; }
@@ -199,6 +200,42 @@ namespace arp_core
                 prevIsPlaybackMode = isPlaybackActive;
             }
 
+            // Si ARP/SEQ esta en OFF, liberar notas activas y limpiar por completo
+            // cualquier tecla retenida/latched o estado de bucle para no reanudar notas viejas al volver a ON.
+            if (! enabled)
+            {
+                if (activeCount > 0)
+                    releaseActiveNotes (0, outEvents, outCount);
+                physicalCount    = 0;
+                latchedCount     = 0;
+                sortedCount      = 0;
+                stepIndex        = 0;
+                pairIndex        = 0;
+                arpCursor        = 0;
+                seqPassCount     = 0;
+                lastArpTranspose = 0;
+                pingPongDir      = 1;
+                oneShotDone      = false;
+                lastStepWasTie   = false;
+                pairBasePos      = 0.0;
+                nextStepPos      = 0.0;
+                nextEventPos     = 0.0;
+                freeCursor       = 0.0;
+                clipCursorPpq    = 0.0;
+                seqKeyTriggered  = false;
+                needsGridReset   = true;
+                prevWasPlaying   = false;
+                prevHostPlaying  = transport.isPlaying;
+                prevLatch        = latchOn;
+                prevPlaybackTr   = 0;
+                prevClipPtr      = nullptr;
+                activeAtomic.store (false, std::memory_order_relaxed);
+                currentStepAtomic.store (-1, std::memory_order_relaxed);
+                stepPhaseAtomic.store (0.0f, std::memory_order_relaxed);
+                smoothModOutputs (numSamples);
+                return outCount;
+            }
+
             // 1. Procesar entrada MIDI del teclado (antes de generar eventos de este bloque)
             bool freshTrigger = false;
             int  firstTriggerOffset = 0;
@@ -237,35 +274,33 @@ namespace arp_core
                 }
             }
 
-            // Liberacion limpia al desactivar Latch o desactivar ARP
-            if (prevLatch && ! latchOn && physicalCount == 0)
+            // Liberacion limpia al desactivar Latch: conservar solo teclas fisicamente pulsadas
+            if (prevLatch && ! latchOn)
             {
-                latchedCount  = 0;
-                clipCursorPpq = 0.0;
-                releaseActiveNotes (0, outEvents, outCount);
+                int write = 0;
+                for (int i = 0; i < latchedCount; ++i)
+                {
+                    const auto n = latchedOrder[static_cast<size_t> (i)];
+                    bool held = false;
+                    for (int p = 0; p < physicalCount; ++p)
+                    {
+                        if (physicalHeld[static_cast<size_t> (p)] == n)
+                        {
+                            held = true;
+                            break;
+                        }
+                    }
+                    if (held)
+                        latchedOrder[static_cast<size_t> (write++)] = n;
+                }
+                latchedCount = write;
+                if (latchedCount == 0)
+                {
+                    clipCursorPpq = 0.0;
+                    releaseActiveNotes (0, outEvents, outCount);
+                }
             }
             prevLatch = latchOn;
-
-            if (! enabled)
-            {
-                if (activeCount > 0)
-                    releaseActiveNotes (0, outEvents, outCount);
-                pairIndex       = 0;
-                pairBasePos     = 0.0;
-                nextStepPos     = 0.0;
-                nextEventPos    = 0.0;
-                clipCursorPpq   = 0.0;
-                seqKeyTriggered = false;
-                needsGridReset  = true;
-                prevWasPlaying  = false;
-                prevPlaybackTr  = 0;
-                prevClipPtr     = nullptr;
-                activeAtomic.store (false, std::memory_order_relaxed);
-                currentStepAtomic.store (-1, std::memory_order_relaxed);
-                stepPhaseAtomic.store (0.0f, std::memory_order_relaxed);
-                smoothModOutputs (numSamples);
-                return outCount;
-            }
 
             rebuildSortedNotes();
 
