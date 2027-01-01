@@ -16,24 +16,23 @@ class WaveformDisplay : public juce::Component,
 {
 public:
     WaveformDisplay (juce::AudioProcessorValueTreeState& state,
-                     std::function<const WtDisplayState& (int, int)> wtDispFn,
-                     std::function<std::shared_ptr<const wavetable::WavetableData> (int, int)> wtGetterFn,
-                     std::function<void (int, int, const juce::File&)> onFileDropFn)
+                     std::function<const WtDisplayState& (int)> wtDispFn,
+                     std::function<std::shared_ptr<const wavetable::WavetableData> (int)> wtGetterFn,
+                     std::function<void (int, const juce::File&)> onFileDropFn)
         : apvts (state),
           getWtDisp (std::move (wtDispFn)),
           getWavetable (std::move (wtGetterFn)),
           onFileDrop (std::move (onFileDropFn))
     {
-        setActiveUnit (0, 0, diffrakt::OscVA);
+        setActiveUnit (0, diffrakt::OscVA);
         startTimerHz (30);
     }
 
-    void setActiveUnit (int layer, int slot, int oscKind)
+    void setActiveUnit (int layer, int osc)
     {
         activeLayer = juce::jlimit (0, diffrakt::kNumLayers - 1, layer);
-        activeSlot  = juce::jlimit (0, diffrakt::kNumSlots - 1, slot);
-        activeOsc   = juce::jlimit (diffrakt::OscEmpty, diffrakt::kNumOscKinds - 1, oscKind);
-        const auto p = diffrakt::unitPrefix (activeLayer, activeSlot);
+        activeOsc   = juce::jlimit<int> (0, diffrakt::kNumOscKinds - 1, osc);
+        const auto p = diffrakt::unitPrefix (activeLayer, activeOsc);
 
         onRaw         = apvts.getRawParameterValue (p + "on");
         waveParam     = apvts.getParameter (p + "wave");
@@ -72,7 +71,7 @@ public:
     {
         dragHover = false;
         if (! files.isEmpty() && onFileDrop)
-            onFileDrop (activeLayer, activeSlot, juce::File (files[0]));
+            onFileDrop (activeLayer, juce::File (files[0]));
         repaint();
     }
 
@@ -103,7 +102,7 @@ public:
                 g.drawHorizontalLine (juce::roundToInt (gy), gridArea.getX(), gridArea.getRight());
             }
         }
-        const auto wt = getWavetable ? getWavetable (activeLayer, activeSlot) : nullptr;
+        const auto wt = getWavetable ? getWavetable (activeLayer) : nullptr;
         const bool isWt = (activeOsc == diffrakt::OscWT) && (wt != nullptr);
         const bool oscEnabled = (onRaw != nullptr) && (onRaw->load (std::memory_order_relaxed) > 0.5f);
 
@@ -152,7 +151,7 @@ public:
 
         if (isWt)
         {
-            const auto& disp = getWtDisp (activeLayer, activeSlot);
+            const auto& disp = getWtDisp (activeLayer);
             const bool hasVoice = disp.activeVoices.load (std::memory_order_relaxed) > 0;
             const float pos01 = hasVoice ? std::clamp (disp.pos.load (std::memory_order_relaxed), 0.0f, 1.0f)
                                          : ((wtPosRaw != nullptr) ? std::clamp (wtPosRaw->load(), 0.0f, 1.0f) : 0.0f);
@@ -238,7 +237,7 @@ public:
     {
         if (activeOsc == diffrakt::OscVA)
             showMenu();
-        else if (activeOsc == diffrakt::OscWT && getWavetable && getWavetable (activeLayer, activeSlot) == nullptr)
+        else if (activeOsc == diffrakt::OscWT && getWavetable && getWavetable (activeLayer) == nullptr)
             chooseWavetableFile();
     }
 
@@ -257,18 +256,17 @@ private:
 
         juce::Component::SafePointer<WaveformDisplay> safe (this);
         const int layer = activeLayer;
-        const int slot  = activeSlot;
 
         chooser->launchAsync (juce::FileBrowserComponent::openMode
                                   | juce::FileBrowserComponent::canSelectFiles,
-                              [safe, layer, slot] (const juce::FileChooser& fc)
+                              [safe, layer] (const juce::FileChooser& fc)
         {
             if (safe == nullptr)
                 return;
 
             const auto file = fc.getResult();
             if (file.existsAsFile() && safe->onFileDrop)
-                safe->onFileDrop (layer, slot, file);
+                safe->onFileDrop (layer, file);
         });
     }
 
@@ -568,7 +566,7 @@ private:
         const float fq = (freqRaw != nullptr) ? freqRaw->load() : 0.0f;
         const bool on  = (onRaw != nullptr)   && (onRaw->load (std::memory_order_relaxed) > 0.5f);
 
-        const auto& disp = getWtDisp (activeLayer, activeSlot);
+        const auto& disp = getWtDisp (activeLayer);
         const bool hasVoice = disp.activeVoices.load (std::memory_order_relaxed) > 0;
         const float wp = hasVoice ? disp.pos.load (std::memory_order_relaxed)
                                   : ((wtPosRaw != nullptr) ? wtPosRaw->load() : 0.0f);
@@ -577,10 +575,10 @@ private:
         const float wi = (wtInterpRaw != nullptr)   ? wtInterpRaw->load() : 1.0f;
         const int mm   = (wtMorphRaw != nullptr)    ? (int) wtMorphRaw->load() : 0;
         const int wm   = (wtWarpModeRaw != nullptr) ? juce::roundToInt (wtWarpModeRaw->load()) : 0;
-        const auto* wtPtr = (getWavetable)          ? getWavetable (activeLayer, activeSlot).get() : nullptr;
+        const auto* wtPtr = (getWavetable)          ? getWavetable (activeLayer).get() : nullptr;
 
         if (t != lastType || pw != lastPw || sy != lastSync || fq != lastFreq
-            || activeOsc != lastOsc || activeLayer != lastLayer || activeSlot != lastSlot || on != lastOn
+            || activeOsc != lastOsc || activeLayer != lastLayer || on != lastOn
             || std::abs (wp - lastWtPos) > 0.001f || wi != lastWtInterp
             || mm != lastWtMorph || wm != lastWtWarpMode || std::abs (wa - lastWtWarpAmt) > 0.001f
             || wtPtr != lastWtPtr)
@@ -591,7 +589,6 @@ private:
             lastFreq = fq;
             lastOsc = activeOsc;
             lastLayer = activeLayer;
-            lastSlot = activeSlot;
             lastOn = on;
             lastWtPos = wp;
             lastWtInterp = wi;
@@ -604,12 +601,11 @@ private:
     }
 
     juce::AudioProcessorValueTreeState& apvts;
-    std::function<const WtDisplayState& (int, int)> getWtDisp;
-    std::function<std::shared_ptr<const wavetable::WavetableData> (int, int)> getWavetable;
-    std::function<void (int, int, const juce::File&)> onFileDrop;
+    std::function<const WtDisplayState& (int)> getWtDisp;
+    std::function<std::shared_ptr<const wavetable::WavetableData> (int)> getWavetable;
+    std::function<void (int, const juce::File&)> onFileDrop;
 
     int activeLayer = 0;
-    int activeSlot = 0;
     int activeOsc = 0;
 
     std::atomic<float>* onRaw = nullptr;
@@ -626,7 +622,7 @@ private:
     std::atomic<float>* wtWarpModeRaw = nullptr;
     std::atomic<float>* wtWarpAmtRaw = nullptr;
 
-    int lastType = -1, lastOsc = -1, lastLayer = -1, lastSlot = -1;
+    int lastType = -1, lastOsc = -1, lastLayer = -1;
     float lastPw = -1.0f, lastFreq = -1.0f;
     bool lastSync = false, lastOn = true;
     float lastWtPos = -1.0f, lastWtInterp = -1.0f, lastWtWarpAmt = -1.0f;
