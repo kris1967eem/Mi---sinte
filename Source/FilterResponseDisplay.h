@@ -100,12 +100,7 @@ public:
     {
         const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
 
-        juce::ColourGradient bg (juce::Colour (0xff191b1f), bounds.getX(), bounds.getY(),
-                                 juce::Colour (0xff121417), bounds.getX(), bounds.getBottom(), false);
-        g.setGradientFill (bg);
-        g.fillRoundedRectangle (bounds, 6.0f);
-        g.setColour (juce::Colour (0xff2c313c));
-        g.drawRoundedRectangle (bounds, 6.0f, 1.1f);
+        diffrakt::drawRecessedScreen (g, bounds, 6.0f);
 
         const auto area = bounds.reduced (10.0f, 12.0f);
         if (area.getWidth() <= 16.0f || area.getHeight() <= 16.0f) return;

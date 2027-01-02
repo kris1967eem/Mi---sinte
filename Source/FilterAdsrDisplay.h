@@ -2,6 +2,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <cmath>
+#include "DiffraktParams.h"
 
 class FilterAdsrDisplay final : public juce::Component, private juce::Timer
 {
@@ -33,12 +34,7 @@ public:
     void paint (juce::Graphics& g) override
     {
         const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
-        juce::ColourGradient bg (juce::Colour (0xff191b1f), bounds.getX(), bounds.getY(),
-                                 juce::Colour (0xff121417), bounds.getX(), bounds.getBottom(), false);
-        g.setGradientFill (bg);
-        g.fillRoundedRectangle (bounds, 6.0f);
-        g.setColour (juce::Colour (0xff2c313c));
-        g.drawRoundedRectangle (bounds, 6.0f, 1.1f);
+        diffrakt::drawRecessedScreen (g, bounds, 6.0f);
 
         const auto gridArea = bounds.reduced (10.0f, 12.0f);
         if (gridArea.getWidth() > 16.0f && gridArea.getHeight() > 16.0f)

@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cmath>
 #include <functional>
+#include "DiffraktParams.h"
 
 // Rueda vertical cilindrica 3D (PB / MW) con estetica DIFFRAKT estilo_3
 class PitchModWheel final : public juce::Component
@@ -33,40 +34,32 @@ public:
         const float w = (float) getWidth();
         const float h = (float) getHeight();
 
-        const float deflection = isPitch ? juce::jlimit (0.0f, 1.0f, std::abs (value01 - 0.5f) * 2.0f)
-                                         : juce::jlimit (0.0f, 1.0f, value01);
-        const bool active = deflection > 0.02f;
+        // LED unico alargado blanco calido encima de cada rueda
+        const float ledW = juce::jmin (18.0f, w * 0.72f);
+        const float ledH = 4.0f;
+        const auto lr = juce::Rectangle<float> ((w - ledW) * 0.5f, 2.0f, ledW, ledH);
+        const float normSigned = isPitch ? ((value01 - 0.5f) * 2.0f) : value01;
+        const float brightness = isPitch
+            ? juce::jlimit (0.08f, 1.0f, normSigned >= 0.0f ? (0.45f + normSigned * 0.55f)
+                                                            : (0.45f + normSigned * 0.37f))
+            : juce::jlimit (0.18f, 1.0f, 0.18f + value01 * 0.82f);
+        const bool active = isPitch ? (std::abs (value01 - 0.5f) > 0.02f) : (value01 > 0.02f);
 
-        // LEDs superiores estilo hardware
-        const int numLeds = 6;
-        const float ledGap = 2.0f;
-        const float ledW = juce::jmax (2.0f, (w * 0.72f - ledGap * (numLeds - 1)) / (float) numLeds);
-        const float ledStartX = (w - (ledW * numLeds + ledGap * (numLeds - 1))) * 0.5f;
-        const int litLeds = active ? juce::jlimit (1, numLeds, juce::roundToInt (deflection * numLeds)) : 0;
-
-        for (int i = 0; i < numLeds; ++i)
-        {
-            const auto lr = juce::Rectangle<float> (ledStartX + i * (ledW + ledGap), 2.5f, ledW, 3.2f);
-            if (i < litLeds)
-            {
-                g.setColour (juce::Colour (0xfff29b38).withAlpha (0.45f));
-                g.fillRoundedRectangle (lr.expanded (1.0f), 1.5f);
-                g.setColour (juce::Colour (0xffffc678));
-                g.fillRoundedRectangle (lr, 1.2f);
-            }
-            else
-            {
-                g.setColour (juce::Colour (0xff2e333d));
-                g.fillRoundedRectangle (lr, 1.2f);
-            }
-        }
+        g.setColour (diffrakt::kWarmWhite.withAlpha (brightness * 0.24f));
+        g.fillRoundedRectangle (lr.expanded (3.0f, 2.2f), 4.0f);
+        g.setColour (diffrakt::kWarmWhite.withAlpha (brightness * 0.42f));
+        g.fillRoundedRectangle (lr.expanded (1.4f, 1.0f), 2.8f);
+        g.setColour (diffrakt::kWarmWhite.withAlpha (brightness));
+        g.fillRoundedRectangle (lr, 2.0f);
 
         // Hueco de la rueda
         const auto slot = juce::Rectangle<float> (3.0f, 9.0f, w - 6.0f, h - 22.0f);
-        g.setColour (juce::Colour (0xff101216));
+        g.setColour (juce::Colour (0xff0c0e12));
         g.fillRoundedRectangle (slot, 3.5f);
-        g.setColour (juce::Colour (0xff353b47));
+        g.setColour (juce::Colour (0xff050608));
         g.drawRoundedRectangle (slot, 3.5f, 1.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.06f));
+        g.drawHorizontalLine (juce::roundToInt (slot.getBottom() + 0.5f), slot.getX() + 2.0f, slot.getRight() - 2.0f);
 
         // Cilindro mate con estria activa
         const auto body = slot.reduced (2.0f, 2.0f);
@@ -83,7 +76,7 @@ public:
                                                    body.getWidth() - 2.0f, 5.0f);
         g.setColour (juce::Colour (0xff0c0e12));
         g.fillRoundedRectangle (notch, 1.5f);
-        g.setColour ((active ? juce::Colour (0xfff29b38) : juce::Colours::white).withAlpha (active ? 0.90f : 0.25f));
+        g.setColour (diffrakt::kWarmWhite.withAlpha (active ? 0.92f : 0.28f));
         g.drawHorizontalLine (juce::roundToInt (notch.getY()), notch.getX() + 1.0f, notch.getRight() - 1.0f);
 
         g.setColour (juce::Colour (0xff9aa3b2));
@@ -140,13 +133,24 @@ public:
         state.removeListener (this);
     }
 
+    void setAccentColour (juce::Colour col) noexcept
+    {
+        if (accent != col)
+        {
+            accent = col;
+            repaint();
+        }
+    }
+
     void paint (juce::Graphics& g) override
     {
         const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
-        g.setColour (juce::Colour (0xff15171c));
+        g.setColour (juce::Colour (0xff13151a));
         g.fillRoundedRectangle (bounds, 5.0f);
-        g.setColour (juce::Colour (0xff323741));
+        g.setColour (juce::Colour (0xff090a0d));
         g.drawRoundedRectangle (bounds, 5.0f, 1.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.06f));
+        g.drawHorizontalLine (juce::roundToInt (bounds.getBottom() + 0.5f), bounds.getX() + 4.0f, bounds.getRight() - 4.0f);
 
         const float padX = 6.0f;
         const float padY = 5.0f;
@@ -161,8 +165,8 @@ public:
         const float whiteY = blackY + blackDiam + 5.0f;
         const float whiteH = innerY + innerH - whiteY;
 
-        const auto amberHi  = juce::Colour (0xffffbe6b);
-        const auto amberMid = juce::Colour (0xfff29b38);
+        const auto litTop = accent.brighter (0.28f);
+        const auto litBot = accent.withAlpha (0.70f);
 
         // 1. Teclas blancas: capsulas verticales redondeadas
         int wIdx = 0;
@@ -178,16 +182,19 @@ public:
 
             if (down)
             {
-                g.setColour (amberMid.withAlpha (0.35f));
+                g.setColour (accent.withAlpha (0.14f));
+                g.fillRoundedRectangle (kr.expanded (4.0f), rad + 4.0f);
+                g.setColour (accent.withAlpha (0.28f));
                 g.fillRoundedRectangle (kr.expanded (2.0f), rad + 2.0f);
 
-                juce::ColourGradient lit (amberHi, kr.getX(), kr.getY(),
-                                          amberMid, kr.getX(), kr.getBottom(), false);
+                juce::ColourGradient lit (litTop, kr.getX(), kr.getY(),
+                                          litBot, kr.getX(), kr.getBottom(), false);
+                lit.addColour (0.48, accent);
                 g.setGradientFill (lit);
                 g.fillRoundedRectangle (kr, rad);
 
-                g.setColour (juce::Colours::white.withAlpha (0.55f));
-                g.drawRoundedRectangle (kr, rad, 1.0f);
+                g.setColour (accent.withAlpha (0.38f));
+                g.drawRoundedRectangle (kr, rad, 0.9f);
             }
             else
             {
@@ -218,13 +225,19 @@ public:
 
             if (down)
             {
-                g.setColour (amberMid.withAlpha (0.40f));
-                g.fillEllipse (br.expanded (2.5f));
+                g.setColour (accent.withAlpha (0.14f));
+                g.fillEllipse (br.expanded (4.0f));
+                g.setColour (accent.withAlpha (0.28f));
+                g.fillEllipse (br.expanded (2.0f));
 
-                juce::ColourGradient lit (amberHi, br.getX(), br.getY(),
-                                          amberMid, br.getX(), br.getBottom(), false);
+                juce::ColourGradient lit (litTop, br.getX(), br.getY(),
+                                          litBot, br.getX(), br.getBottom(), false);
+                lit.addColour (0.48, accent);
                 g.setGradientFill (lit);
                 g.fillEllipse (br);
+
+                g.setColour (accent.withAlpha (0.38f));
+                g.drawEllipse (br, 0.9f);
             }
             else
             {
@@ -334,6 +347,7 @@ private:
     }
 
     juce::MidiKeyboardState& state;
+    juce::Colour accent { 0xfff5842a };
     int mouseNote = -1;
     std::atomic<bool> dirty { false };
 };
@@ -347,6 +361,11 @@ public:
         addAndMakeVisible (pbWheel);
         addAndMakeVisible (mwWheel);
         addAndMakeVisible (keyboard);
+    }
+
+    void setAccentColour (juce::Colour col) noexcept
+    {
+        keyboard.setAccentColour (col);
     }
 
     PitchModWheel pbWheel;

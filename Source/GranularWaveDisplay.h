@@ -122,10 +122,7 @@ public:
         const auto accent = diffrakt::oscAccent (diffrakt::OscGRA);
         const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
 
-        g.setColour (juce::Colour (0xff0b0e16));
-        g.fillRoundedRectangle (bounds, 6.0f);
-        g.setColour (dragHover ? accent : juce::Colour (0xff2b466b));
-        g.drawRoundedRectangle (bounds, 6.0f, dragHover ? 2.2f : 1.1f);
+        diffrakt::drawRecessedScreen (g, bounds, 6.0f, dragHover ? accent : juce::Colour (0xff090a0d), dragHover ? 2.2f : 1.15f);
 
         const auto data = getData ? getData (layer, slot) : nullptr;
         const bool isOn = (onRaw != nullptr) && (onRaw->load (std::memory_order_relaxed) > 0.5f);

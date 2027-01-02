@@ -49,10 +49,21 @@ public:
         g.setFont (juce::Font (juce::FontOptions (juce::jmax (9.0f, h * 0.25f), juce::Font::bold)));
         g.drawText (title, 0, 0, getWidth(), juce::roundToInt (h * 0.44f), juce::Justification::centred, false);
 
+        const float wellY = h * 0.44f;
+        const float wellH = juce::jmax (10.0f, h * 0.54f);
+        const auto well = juce::Rectangle<float> (1.0f, wellY, w - 2.0f, wellH).reduced (0.5f, 0.0f);
+        juce::ColourGradient wg (juce::Colour (0xff111317), well.getX(), well.getY(),
+                                 juce::Colour (0xff16191f), well.getX(), well.getBottom(), false);
+        g.setGradientFill (wg);
+        g.fillRoundedRectangle (well, 3.5f);
+        g.setColour (juce::Colour (0xff0c0d10));
+        g.drawRoundedRectangle (well, 3.5f, 1.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.06f));
+        g.drawHorizontalLine (juce::roundToInt (well.getBottom() + 0.5f), well.getX() + 2.5f, well.getRight() - 2.5f);
+
         g.setColour ((isDragging ? accent.brighter (0.3f) : juce::Colours::white.withAlpha (0.94f)).withAlpha (alpha));
-        g.setFont (juce::Font (juce::FontOptions (juce::jmax (11.0f, h * 0.34f), juce::Font::bold)));
-        g.drawText (formatCurrentValue(), 0, juce::roundToInt (h * 0.42f), getWidth(), juce::roundToInt (h * 0.56f),
-                    juce::Justification::centred, false);
+        g.setFont (juce::Font (juce::FontOptions (juce::jmax (10.5f, h * 0.33f), juce::Font::bold)));
+        g.drawText (formatCurrentValue(), well.toNearestInt(), juce::Justification::centred, false);
     }
 
     void mouseDown (const juce::MouseEvent& e) override

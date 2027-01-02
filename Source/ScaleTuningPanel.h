@@ -20,6 +20,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "GlobalTuning.h"
+#include "DiffraktParams.h"
 #include <array>
 #include <functional>
 
@@ -163,23 +164,16 @@ public:
         auto S = [sc] (float v) { return v * sc; };
         auto SI = [sc] (float v) { return juce::roundToInt (v * sc); };
 
-        // Fondo exacto muestreado de DIFFRAKT (#181a1f -> #16181d -> #131519)
-        juce::ColourGradient bg (juce::Colour (0xff181a1f), bounds.getX(), bounds.getY(),
-                                 juce::Colour (0xff131519), bounds.getX(), bounds.getBottom(), false);
-        bg.addColour (0.55, juce::Colour (0xff16181d));
-        g.setGradientFill (bg);
-        g.fillRoundedRectangle (bounds.reduced (0.5f), S (9.0f));
+        // Modulo biselado con tornillos en las 4 esquinas
+        diffrakt::drawBeveledModule (g, bounds.reduced (0.5f), S (9.0f), S (6.2f), S (9.5f), true);
 
-        g.setColour (juce::Colour (0xff2d323d));
-        g.drawRoundedRectangle (bounds.reduced (0.5f), S (9.0f), 1.0f);
-
-        // Titulo corregido "VOICES, SCALE & TUNING"
+        // Titulo corregido "VOICES, SCALE & TUNING" (despeja tornillo sup-izq)
         g.setFont (juce::Font (juce::FontOptions (juce::jmax (7.5f, S (10.5f)), juce::Font::bold)));
         g.setColour (juce::Colour (0xffe6eaf2));
-        g.drawText ("VOICES,", SI (12.0f), SI (5.0f), SI (46.0f), SI (16.0f), juce::Justification::centredLeft, false);
+        g.drawText ("VOICES,", SI (18.0f), SI (5.0f), SI (46.0f), SI (16.0f), juce::Justification::centredLeft, false);
         g.setFont (juce::Font (juce::FontOptions (juce::jmax (7.0f, S (10.0f)), juce::Font::plain)));
         g.setColour (juce::Colour (0xff9aa3b4));
-        g.drawText ("SCALE & TUNING", SI (57.0f), SI (5.0f), SI (106.0f), SI (16.0f), juce::Justification::centredLeft, false);
+        g.drawText ("SCALE & TUNING", SI (63.0f), SI (5.0f), SI (106.0f), SI (16.0f), juce::Justification::centredLeft, false);
 
         // LED BYP
         const float bypD = juce::jmax (4.5f, S (7.0f));
@@ -409,10 +403,12 @@ private:
 
             if (! scaleOn || (! active && ! pressed))
             {
-                g.setColour (juce::Colour (0xff232833).withAlpha (scaleOn ? 0.28f : 0.18f));
+                juce::ColourGradient skin (juce::Colour (0xff252931), r.getX(), r.getY(),
+                                           juce::Colour (0xff1a1d23), r.getX(), r.getBottom(), false);
+                g.setGradientFill (skin);
                 g.fillRoundedRectangle (r, corner);
-                g.setColour (juce::Colour (0xff606a7e).withAlpha (alphaDim));
-                g.drawRoundedRectangle (r, corner, juce::jmax (0.9f, 1.2f * sc));
+                g.setColour (juce::Colour (0xff4a5260).withAlpha (alphaDim));
+                g.drawRoundedRectangle (r, corner, juce::jmax (0.9f, 1.15f * sc));
             }
             else
             {
@@ -477,10 +473,13 @@ private:
 
     static void drawStepperFrame (juce::Graphics& g, juce::Rectangle<int> r, const juce::String& value, float sc)
     {
-        g.setColour (juce::Colour (0xff0f1116));
-        g.fillRoundedRectangle (r.toFloat(), 4.0f * sc);
-        g.setColour (juce::Colour (0xff2c313d));
-        g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 4.0f * sc, 1.0f);
+        const auto rf = r.toFloat();
+        g.setColour (juce::Colour (0xff101216));
+        g.fillRoundedRectangle (rf, 4.0f * sc);
+        g.setColour (juce::Colour (0xff090a0d));
+        g.drawRoundedRectangle (rf.reduced (0.5f), 4.0f * sc, 1.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.06f));
+        g.drawHorizontalLine (juce::roundToInt (rf.getBottom() + 0.5f), rf.getX() + 3.0f * sc, rf.getRight() - 3.0f * sc);
         g.setFont (juce::Font (juce::FontOptions (juce::jmax (7.5f, 10.0f * sc), juce::Font::plain)));
         g.setColour (juce::Colour (0xffe6eaf2));
         g.drawText (value, r.reduced (juce::roundToInt (13.0f * sc), 0), juce::Justification::centred, false);

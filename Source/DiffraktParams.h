@@ -109,6 +109,89 @@ namespace diffrakt
             default:       return juce::Colour (0xfff2ba49); // Noise / Sampler
         }
     }
+
+    inline void drawCornerScrew (juce::Graphics& g, float cx, float cy, float size)
+    {
+        const float r = size * 0.5f;
+        // Soft recessed pocket shadow
+        g.setColour (juce::Colours::black.withAlpha (0.55f));
+        g.fillEllipse (cx - r - 0.6f, cy - r - 0.3f, size + 1.2f, size + 1.2f);
+
+        // Brushed dark metallic screw head
+        juce::ColourGradient head (juce::Colour (0xff565d6a), cx - r * 0.65f, cy - r * 0.65f,
+                                   juce::Colour (0xff1a1d23), cx + r * 0.70f, cy + r * 0.70f, false);
+        g.setGradientFill (head);
+        g.fillEllipse (cx - r, cy - r, size, size);
+
+        g.setColour (juce::Colour (0xff0b0c10));
+        g.drawEllipse (cx - r, cy - r, size, size, 0.75f);
+
+        // Subtle rim highlight
+        g.setColour (juce::Colours::white.withAlpha (0.16f));
+        g.drawEllipse (cx - r + 0.6f, cy - r + 0.6f, size - 1.2f, size - 1.2f, 0.55f);
+
+        // Cross/hex slot
+        const float sl = r * 0.58f;
+        g.setColour (juce::Colour (0xff090a0d).withAlpha (0.85f));
+        g.drawLine (cx - sl * 0.7f, cy - sl * 0.7f, cx + sl * 0.7f, cy + sl * 0.7f, juce::jmax (0.8f, size * 0.14f));
+        g.drawLine (cx + sl * 0.7f, cy - sl * 0.7f, cx - sl * 0.7f, cy + sl * 0.7f, juce::jmax (0.8f, size * 0.14f));
+    }
+
+    inline void drawBeveledModule (juce::Graphics& g, juce::Rectangle<float> r, float radius,
+                                   float screwSize, float screwInset, bool drawScrews = true)
+    {
+        // Soft outer drop shadow
+        g.setColour (juce::Colours::black.withAlpha (0.42f));
+        g.fillRoundedRectangle (r.translated (0.0f, 1.5f).expanded (0.5f), radius + 0.5f);
+
+        // Anodized slate plate gradient
+        juce::ColourGradient plate (juce::Colour (0xff2b2f37), r.getX(), r.getY(),
+                                    juce::Colour (0xff1e2127), r.getX(), r.getBottom(), false);
+        plate.addColour (0.48, juce::Colour (0xff23262d));
+        g.setGradientFill (plate);
+        g.fillRoundedRectangle (r, radius);
+
+        // Crisp dark outer bevel border
+        g.setColour (juce::Colour (0xff0a0b0e));
+        g.drawRoundedRectangle (r, radius, 1.15f);
+
+        // Subtle inner top highlight bevel
+        const auto inner = r.reduced (1.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.08f));
+        g.drawHorizontalLine (juce::roundToInt (inner.getY()), inner.getX() + radius * 0.6f, inner.getRight() - radius * 0.6f);
+        g.setColour (juce::Colours::black.withAlpha (0.30f));
+        g.drawHorizontalLine (juce::roundToInt (inner.getBottom() - 0.5f), inner.getX() + radius * 0.6f, inner.getRight() - radius * 0.6f);
+
+        if (drawScrews && screwSize > 2.0f)
+        {
+            const float x0 = r.getX() + screwInset;
+            const float x1 = r.getRight() - screwInset;
+            const float y0 = r.getY() + screwInset;
+            const float y1 = r.getBottom() - screwInset;
+            drawCornerScrew (g, x0, y0, screwSize);
+            drawCornerScrew (g, x1, y0, screwSize);
+            drawCornerScrew (g, x0, y1, screwSize);
+            drawCornerScrew (g, x1, y1, screwSize);
+        }
+    }
+
+    inline void drawRecessedScreen (juce::Graphics& g, juce::Rectangle<float> bounds, float radius,
+                                    juce::Colour borderCol = juce::Colour (0xff090a0d), float borderWidth = 1.15f)
+    {
+        // Deep recessed dark glass well
+        juce::ColourGradient bg (juce::Colour (0xff101216), bounds.getX(), bounds.getY(),
+                                 juce::Colour (0xff111317), bounds.getX(), bounds.getBottom(), false);
+        bg.addColour (0.50, juce::Colour (0xff15181e));
+        g.setGradientFill (bg);
+        g.fillRoundedRectangle (bounds, radius);
+
+        // Crisp recessed dark border + subtle lower bevel highlight
+        g.setColour (borderCol);
+        g.drawRoundedRectangle (bounds, radius, borderWidth);
+        g.setColour (juce::Colours::white.withAlpha (0.07f));
+        g.drawHorizontalLine (juce::roundToInt (bounds.getBottom() + 0.6f),
+                              bounds.getX() + radius * 0.7f, bounds.getRight() - radius * 0.7f);
+    }
 }
 
 struct WtDisplayState
@@ -355,69 +438,58 @@ public:
             return;
         }
 
-        // VOL / PAN de oscilador: capsula oscura y esfera luminosa del color del oscilador
-        if ((bool) slider.getProperties().getWithDefault ("orbSlider", false))
-        {
-            const auto b = slider.getLocalBounds().toFloat();
-            const float u = b.getHeight() / 22.0f;
-            const float midY = b.getCentreY();
-            const auto capsule = juce::Rectangle<float> (b.getX() + 0.5f, midY - 6.25f * u,
-                                                         b.getWidth() - 1.0f, 12.5f * u);
-            g.setColour (juce::Colour (0xff0a0a0c));
-            g.fillRoundedRectangle (capsule, capsule.getHeight() * 0.5f);
-            g.setColour (juce::Colour (0xff3a3d46));
-            g.drawRoundedRectangle (capsule, capsule.getHeight() * 0.5f, 1.2f * u);
-
-            const auto col = slider.findColour (juce::Slider::trackColourId);
-            const float glowR = 11.0f * u, orbR = 10.0f * u;
-
-            juce::ColourGradient glow (col.withAlpha (0.55f), sliderPos, midY,
-                                       col.withAlpha (0.0f), sliderPos + glowR * 1.5f, midY, true);
-            g.setGradientFill (glow);
-            g.fillEllipse (sliderPos - glowR * 1.5f, midY - glowR * 1.5f, glowR * 3.0f, glowR * 3.0f);
-
-            g.setColour (col);
-            g.fillEllipse (sliderPos - orbR, midY - orbR, orbR * 2.0f, orbR * 2.0f);
-            g.setColour (col.interpolatedWith (juce::Colours::white, 0.45f));
-            g.fillEllipse (sliderPos - orbR * 0.5f, midY - orbR * 0.5f, orbR, orbR);
-            return;
-        }
-
-        const float cy = (float) y + (float) height * 0.5f;
-        const float trackH = juce::jmax (5.0f, (float) height * 0.36f);
-        const float pad = trackH * 0.8f;
-        const float tx = (float) x + pad;
-        const float tw = juce::jmax (8.0f, (float) width - pad * 2.0f);
+        const bool isOrb = (bool) slider.getProperties().getWithDefault ("orbSlider", false);
+        const auto b = isOrb ? slider.getLocalBounds().toFloat()
+                             : juce::Rectangle<float> ((float) x, (float) y, (float) width, (float) height);
+        const float cy = b.getCentreY();
+        const float trackH = isOrb ? juce::jmax (7.0f, b.getHeight() * 0.42f)
+                                   : juce::jmax (6.0f, b.getHeight() * 0.40f);
+        const float pad = isOrb ? 6.0f : 7.0f;
+        const float tx = b.getX() + pad;
+        const float tw = juce::jmax (10.0f, b.getWidth() - pad * 2.0f);
         const auto trackRect = juce::Rectangle<float> (tx, cy - trackH * 0.5f, tw, trackH);
+        const float trackRad = trackH * 0.5f;
 
-        const auto fillCol = slider.findColour (juce::Slider::trackColourId);
-        const auto haloCol = slider.getProperties().contains ("warmGlow")
-            ? diffrakt::kWarmGlow
-            : fillCol;
+        // Ranura negra pura empotrada (sin barra naranja ni relleno de color)
+        juce::ColourGradient grooveGrad (juce::Colour (0xff07080a), trackRect.getX(), trackRect.getY(),
+                                         juce::Colour (0xff0f1115), trackRect.getX(), trackRect.getBottom(), false);
+        g.setGradientFill (grooveGrad);
+        g.fillRoundedRectangle (trackRect, trackRad);
 
-        g.setColour (juce::Colour (0xff0b0d12));
-        g.fillRoundedRectangle (trackRect, trackH * 0.5f);
-        g.setColour (juce::Colour (0xff2b3342));
-        g.drawRoundedRectangle (trackRect, trackH * 0.5f, 0.9f);
+        g.setColour (juce::Colour (0xff060709));
+        g.drawRoundedRectangle (trackRect, trackRad, 1.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.08f));
+        g.drawHorizontalLine (juce::roundToInt (trackRect.getBottom() + 0.5f),
+                              trackRect.getX() + trackRad * 0.7f, trackRect.getRight() - trackRad * 0.7f);
 
+        // Deslizador metalico vertical esculpido
         const float px = juce::jlimit (trackRect.getX(), trackRect.getRight(), sliderPos);
-        const float orbR = juce::jmax (4.8f, trackH * 0.88f);
+        const float thumbW = isOrb ? juce::jmax (9.0f, b.getHeight() * 0.46f)
+                                   : juce::jmax (10.0f, b.getHeight() * 0.52f);
+        const float thumbH = isOrb ? juce::jmax (14.0f, b.getHeight() * 0.80f)
+                                   : juce::jmax (13.0f, b.getHeight() * 0.78f);
+        const auto thumbRect = juce::Rectangle<float> (px - thumbW * 0.5f, cy - thumbH * 0.5f, thumbW, thumbH);
+        const float thumbRad = juce::jmin (3.2f, thumbW * 0.34f);
 
-        // Barra activa sutil desde la izquierda cuando esta marcado como slider de nivel calido
-        if ((bool) slider.getProperties().getWithDefault ("fillFromLeft", false) && px > trackRect.getX() + 1.0f)
-        {
-            const auto fillRect = juce::Rectangle<float> (trackRect.getX(), trackRect.getY(),
-                                                          px - trackRect.getX(), trackRect.getHeight());
-            g.setColour (haloCol.withAlpha (0.35f));
-            g.fillRoundedRectangle (fillRect, trackH * 0.5f);
-        }
+        g.setColour (juce::Colours::black.withAlpha (0.58f));
+        g.fillRoundedRectangle (thumbRect.translated (0.0f, 1.2f).expanded (0.5f), thumbRad + 0.5f);
 
-        g.setColour (haloCol.withAlpha (0.34f));
-        g.fillEllipse (px - orbR * 1.9f, cy - orbR * 1.9f, orbR * 3.8f, orbR * 3.8f);
-        g.setColour (fillCol);
-        g.fillEllipse (px - orbR, cy - orbR, orbR * 2.0f, orbR * 2.0f);
-        g.setColour (juce::Colours::white.withAlpha (0.92f));
-        g.fillEllipse (px - orbR * 0.48f, cy - orbR * 0.48f, orbR * 0.96f, orbR * 0.96f);
+        juce::ColourGradient capGrad (juce::Colour (0xff565d6a), thumbRect.getX(), thumbRect.getY(),
+                                      juce::Colour (0xff181b21), thumbRect.getX(), thumbRect.getBottom(), false);
+        capGrad.addColour (0.48, juce::Colour (0xff2e323b));
+        g.setGradientFill (capGrad);
+        g.fillRoundedRectangle (thumbRect, thumbRad);
+
+        g.setColour (juce::Colour (0xff090a0d));
+        g.drawRoundedRectangle (thumbRect, thumbRad, 0.95f);
+
+        g.setColour (juce::Colours::white.withAlpha (0.22f));
+        g.drawHorizontalLine (juce::roundToInt (thumbRect.getY() + 1.0f),
+                              thumbRect.getX() + 1.5f, thumbRect.getRight() - 1.5f);
+
+        // Marca central sutil blanca/plateada en el capuchon
+        g.setColour (diffrakt::kWarmWhite.withAlpha (0.68f));
+        g.drawVerticalLine (juce::roundToInt (px), thumbRect.getY() + 3.0f, thumbRect.getBottom() - 3.0f);
     }
 
     void drawComboBox (juce::Graphics& g, int width, int height, bool,
@@ -427,22 +499,24 @@ public:
         if (! borderless)
         {
             const auto bounds = juce::Rectangle<float> (0.0f, 0.0f, (float) width, (float) height).reduced (0.5f);
-            const float corner = 5.0f;
+            const float corner = 4.5f;
 
-            juce::ColourGradient bg (juce::Colour (0xff1e2127), 0.0f, 0.0f,
-                                     juce::Colour (0xff131519), 0.0f, (float) height, false);
+            juce::ColourGradient bg (juce::Colour (0xff111317), 0.0f, 0.0f,
+                                     juce::Colour (0xff16191f), 0.0f, (float) height, false);
             g.setGradientFill (bg);
             g.fillRoundedRectangle (bounds, corner);
 
-            g.setColour (juce::Colour (0xff3a3e48));
+            g.setColour (juce::Colour (0xff0c0d10));
             g.drawRoundedRectangle (bounds, corner, 1.0f);
+            g.setColour (juce::Colours::white.withAlpha (0.06f));
+            g.drawHorizontalLine (height - 1, bounds.getX() + corner * 0.6f, bounds.getRight() - corner * 0.6f);
         }
 
         const float ax = (float) width - 10.0f;
         const float ay = (float) height * 0.5f;
         juce::Path arrow;
         arrow.addTriangle (ax - 3.2f, ay - 2.0f, ax + 3.2f, ay - 2.0f, ax, ay + 2.6f);
-        g.setColour (juce::Colours::white.withAlpha (0.82f));
+        g.setColour (juce::Colours::white.withAlpha (0.80f));
         g.fillPath (arrow);
     }
 
@@ -563,30 +637,39 @@ public:
 
         if (on)
         {
-            g.setColour (halo.withAlpha (0.20f));
-            g.fillRoundedRectangle (r.expanded (2.6f), corner + 2.6f);
-            g.setColour (halo.withAlpha (0.36f));
-            g.fillRoundedRectangle (r.expanded (1.2f), corner + 1.2f);
+            g.setColour (halo.withAlpha (0.16f));
+            g.fillRoundedRectangle (r.expanded (3.0f), corner + 3.0f);
+            g.setColour (halo.withAlpha (0.34f));
+            g.fillRoundedRectangle (r.expanded (1.3f), corner + 1.3f);
         }
 
         juce::ColourGradient bg (
-            on ? onColour.brighter (0.14f) : (isOver ? juce::Colour (0xff272b34) : juce::Colour (0xff1b1e25)),
+            on ? onColour.brighter (0.16f) : (isOver ? juce::Colour (0xff3a3f49) : juce::Colour (0xff32363f)),
             0.0f, r.getY(),
-            on ? onColour.darker (0.12f) : (isOver ? juce::Colour (0xff1d2027) : juce::Colour (0xff13161b)),
+            on ? onColour.darker (0.10f) : (isOver ? juce::Colour (0xff23262d) : juce::Colour (0xff1d2026)),
             0.0f, r.getBottom(), false);
+        if (! on)
+            bg.addColour (0.48, isOver ? juce::Colour (0xff2b2f38) : juce::Colour (0xff24272e));
         g.setGradientFill (bg);
         g.fillRoundedRectangle (r, corner);
 
-        g.setColour (on ? halo.brighter (0.45f) : (isOver ? juce::Colour (0xff4b505d) : juce::Colour (0xff353944)));
+        g.setColour (on ? halo.brighter (0.38f) : (isOver ? juce::Colour (0xff14161b) : juce::Colour (0xff0e1014)));
         g.drawRoundedRectangle (r, corner, 1.0f);
+
+        if (! on)
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.11f));
+            g.drawHorizontalLine (juce::roundToInt (r.getY() + 1.0f),
+                                  r.getX() + corner * 0.55f, r.getRight() - corner * 0.55f);
+        }
 
         if ((bool) getProperties().getWithDefault ("selected", false))
         {
             g.setColour (juce::Colours::white.withAlpha (0.95f));
-            g.drawRoundedRectangle (r.reduced (0.6f), corner, 1.8f);
+            g.drawRoundedRectangle (r.reduced (0.6f), corner, 1.6f);
         }
 
-        g.setColour (on ? onTextColour : juce::Colours::white.withAlpha (isOver ? 0.92f : 0.68f));
+        g.setColour (on ? onTextColour : juce::Colours::white.withAlpha (isOver ? 0.94f : 0.72f));
         g.setFont (juce::Font (juce::FontOptions (juce::jmax (8.5f, r.getHeight() * fontScale), juce::Font::bold)));
         g.drawText (getButtonText(), getLocalBounds(), juce::Justification::centred);
     }

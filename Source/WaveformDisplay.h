@@ -81,12 +81,7 @@ public:
         const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
         const auto accent = diffrakt::oscAccent (activeOsc);
 
-        juce::ColourGradient bg (juce::Colour (0xff191b1f), bounds.getX(), bounds.getY(),
-                                 juce::Colour (0xff121417), bounds.getX(), bounds.getBottom(), false);
-        g.setGradientFill (bg);
-        g.fillRoundedRectangle (bounds, 6.0f);
-        g.setColour (dragHover ? accent : juce::Colour (0xff2c313c));
-        g.drawRoundedRectangle (bounds, 6.0f, dragHover ? 2.2f : 1.1f);
+        diffrakt::drawRecessedScreen (g, bounds, 6.0f, dragHover ? accent : juce::Colour (0xff090a0d), dragHover ? 2.2f : 1.15f);
 
         const auto gridArea = bounds.reduced (10.0f, 12.0f);
         if (gridArea.getWidth() > 16.0f && gridArea.getHeight() > 16.0f)

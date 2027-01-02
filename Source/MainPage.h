@@ -100,25 +100,13 @@ public:
         {
             const auto r = juce::Rectangle<float> ((float) S ((float) x), (float) S ((float) y),
                                                    (float) S ((float) w), (float) S ((float) h));
-            const float rad = 9.0f * s;
-            g.setColour (juce::Colours::black.withAlpha (0.28f));
-            g.drawRoundedRectangle (r.expanded (1.0f), rad + 1.0f, 1.8f);
-
-            juce::ColourGradient glass (juce::Colour (0xff191c22).withAlpha (0.90f), r.getX(), r.getY(),
-                                        juce::Colour (0xff121419).withAlpha (0.92f), r.getX(), r.getBottom(), false);
-            g.setGradientFill (glass);
-            g.fillRoundedRectangle (r, rad);
-
-            juce::ColourGradient rim (juce::Colour (0xff3c414d), r.getX(), r.getY(),
-                                      juce::Colour (0xff252932), r.getX(), r.getBottom(), false);
-            g.setGradientFill (rim);
-            g.drawRoundedRectangle (r, rad, 1.1f);
+            diffrakt::drawBeveledModule (g, r, 9.0f * s, 6.2f * s, 9.5f * s, true);
 
             if (title.isNotEmpty())
             {
-                g.setColour (juce::Colours::white.withAlpha (0.72f));
+                g.setColour (juce::Colours::white.withAlpha (0.76f));
                 g.setFont (juce::Font (juce::FontOptions (10.5f * s, juce::Font::bold)));
-                g.drawText (title, S ((float) (x + 12)), S ((float) (y + 8)), S ((float) (w - 24)), S (16.0f),
+                g.drawText (title, S ((float) (x + 18)), S ((float) (y + 8)), S ((float) (w - 36)), S (16.0f),
                             juce::Justification::centredLeft);
             }
         };

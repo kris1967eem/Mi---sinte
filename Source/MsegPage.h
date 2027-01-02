@@ -251,7 +251,7 @@ public:
         const float len = length();
         const float w = (float) getWidth();
 
-        g.fillAll (juce::Colour (0xff0d0e12));
+        g.fillAll (juce::Colour (0xff101216));
 
         const auto mode = currentMode();
         if (mode == mseg::Mode::Loop || isSustainMode (mode))

@@ -35,7 +35,7 @@
 // ============================================================================
 namespace EffectsUI
 {
-    inline const juce::Colour kPanelColour { 0xff22232b };
+    inline const juce::Colour kPanelColour { 0xff23262d };
 
     inline juce::Colour getAccent (EffectId id)
     {

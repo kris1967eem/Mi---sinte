@@ -112,13 +112,17 @@ public:
     void paint (juce::Graphics& g) override
     {
         const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
-        g.setColour (juce::Colour (0xff090d16));
+        juce::ColourGradient bg (juce::Colour (0xff101216), bounds.getX(), bounds.getY(),
+                                 juce::Colour (0xff14171c), bounds.getX(), bounds.getBottom(), false);
+        g.setGradientFill (bg);
         g.fillRoundedRectangle (bounds, 7.0f);
         const auto borderCol = fileDragOver
             ? (draggingGrainPreset ? juce::Colour (0xfff59e0b) : juce::Colour (0xff2ee6a6))
-            : juce::Colour (0xff274770);
+            : juce::Colour (0xff090a0d);
         g.setColour (borderCol);
-        g.drawRoundedRectangle (bounds, 7.0f, fileDragOver ? 1.8f : 1.0f);
+        g.drawRoundedRectangle (bounds, 7.0f, fileDragOver ? 1.8f : 1.15f);
+        g.setColour (juce::Colours::white.withAlpha (0.07f));
+        g.drawHorizontalLine (juce::roundToInt (bounds.getBottom() + 0.6f), bounds.getX() + 5.0f, bounds.getRight() - 5.0f);
 
         if (store == nullptr)
             return;
@@ -128,7 +132,7 @@ public:
         const bool showFullAdsr = (adsrOverlayOpen && selNode != nullptr);
         const float bgDim       = showFullAdsr ? 0.22f : 1.0f;
 
-        g.setColour (juce::Colour (0xff0c121e));
+        g.setColour (juce::Colour (0xff0e1014));
         g.fillRoundedRectangle (waveArea, 5.0f);
 
         const auto& slices = store->getSlices();

@@ -84,56 +84,81 @@ namespace
 
     void drawDiffraktLogo (juce::Graphics& g, float rightX, float y, float h)
     {
-        const float fontH = h * 0.92f;
+        const float fontH = h * 0.88f;
         juce::Font logoFont (juce::FontOptions (fontH, juce::Font::bold));
+        logoFont.setExtraKerningFactor (0.0f);
         g.setFont (logoFont);
 
         const juce::String leftPart  ("DIFFRA");
         const juce::String rightPart ("T");
-        const float leftW  = logoFont.getStringWidthFloat (leftPart);
-        const float kW     = fontH * 0.68f;
-        const float rightW = logoFont.getStringWidthFloat (rightPart);
-        const float totalW = leftW + kW + rightW + 4.0f;
+
+        juce::GlyphArrangement leftGlyphs;
+        leftGlyphs.addLineOfText (logoFont, leftPart, 0.0f, 0.0f);
+        const auto leftBounds = leftGlyphs.getBoundingBox (0, -1, true);
+        const float leftW = leftBounds.getWidth();
+
+        juce::GlyphArrangement rightGlyphs;
+        rightGlyphs.addLineOfText (logoFont, rightPart, 0.0f, 0.0f);
+        const auto rightBounds = rightGlyphs.getBoundingBox (0, -1, true);
+        const float rightW = rightBounds.getWidth();
+
+        const float stemW  = juce::jmax (2.4f, fontH * 0.125f);
+        const float kW     = fontH * 0.56f;
+        const float gapL   = fontH * 0.045f;
+        const float gapR   = fontH * 0.025f;
+        const float totalW = leftW + gapL + kW + gapR + rightW;
         const float startX = rightX - totalW;
+
+        const float baselineY = y + (h + leftBounds.getHeight()) * 0.5f - leftBounds.getBottom();
 
         juce::ColourGradient metal (juce::Colour (0xfff4f7ff), startX, y,
                                     juce::Colour (0xff97a4bc), startX, y + h, false);
         g.setGradientFill (metal);
-        g.drawText (leftPart, juce::roundToInt (startX), juce::roundToInt (y),
-                    juce::roundToInt (leftW + 4.0f), juce::roundToInt (h), juce::Justification::centredLeft);
-        g.drawText (rightPart, juce::roundToInt (startX + leftW + kW + 1.0f), juce::roundToInt (y),
-                    juce::roundToInt (rightW + 4.0f), juce::roundToInt (h), juce::Justification::centredLeft);
 
-        const float kx = startX + leftW + 1.5f;
-        const float ky = y + h * 0.16f;
-        const float kh = h * 0.68f;
-        const float kw = kW * 0.78f;
+        juce::GlyphArrangement drawLeft;
+        drawLeft.addLineOfText (logoFont, leftPart, startX - leftBounds.getX(), baselineY);
+        drawLeft.draw (g);
 
+        const float kx = startX + leftW + gapL;
+        const float ky = y + (h - leftBounds.getHeight()) * 0.5f;
+        const float kh = leftBounds.getHeight();
+        const float legEndX = kx + kW;
+
+        // Vastago izquierdo de la K en metal
         g.setGradientFill (metal);
-        g.fillRoundedRectangle (kx, ky, 3.0f, kh, 1.0f);
+        g.fillRoundedRectangle (kx, ky, stemW, kh, 0.8f);
 
-        const float cx = kx + kw * 0.35f;
+        // Resplandor sutil del prisma K
+        const float cx = kx + kW * 0.42f;
         const float cy = ky + kh * 0.50f;
-        g.setColour (juce::Colour (0xff38e8ff).withAlpha (0.28f));
-        g.fillEllipse (cx - 9.0f, cy - 9.0f, 18.0f, 18.0f);
-        g.setColour (juce::Colour (0xffff4fd8).withAlpha (0.24f));
-        g.fillEllipse (cx - 5.0f, cy - 7.0f, 16.0f, 14.0f);
+        g.setColour (juce::Colour (0xff38e8ff).withAlpha (0.24f));
+        g.fillEllipse (cx - kh * 0.42f, cy - kh * 0.42f, kh * 0.84f, kh * 0.84f);
+        g.setColour (juce::Colour (0xffff4fd8).withAlpha (0.20f));
+        g.fillEllipse (cx - kh * 0.24f, cy - kh * 0.34f, kh * 0.72f, kh * 0.68f);
 
+        const float strokeT = juce::jmax (2.1f, fontH * 0.115f);
         juce::Path upperLeg;
-        upperLeg.startNewSubPath (kx + 2.8f, cy);
-        upperLeg.lineTo (kx + kw, ky);
-        juce::ColourGradient prismUp (juce::Colour (0xff38e8ff), kx + 3.0f, cy,
-                                      juce::Colour (0xffffffff), kx + kw, ky, false);
+        upperLeg.startNewSubPath (kx + stemW * 0.85f, cy);
+        upperLeg.lineTo (legEndX - strokeT * 0.3f, ky + strokeT * 0.42f);
+        juce::ColourGradient prismUp (juce::Colour (0xff38e8ff), kx + stemW, cy,
+                                      juce::Colour (0xffffffff), legEndX, ky, false);
         g.setGradientFill (prismUp);
-        g.strokePath (upperLeg, juce::PathStrokeType (2.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.strokePath (upperLeg, juce::PathStrokeType (strokeT, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
         juce::Path lowerLeg;
-        lowerLeg.startNewSubPath (kx + 2.8f, cy);
-        lowerLeg.lineTo (kx + kw, ky + kh);
-        juce::ColourGradient prismDown (juce::Colour (0xffff4fd8), kx + 3.0f, cy,
-                                        juce::Colour (0xffc9d6f0), kx + kw, ky + kh, false);
+        lowerLeg.startNewSubPath (kx + stemW * 0.85f, cy);
+        lowerLeg.lineTo (legEndX - strokeT * 0.3f, ky + kh - strokeT * 0.42f);
+        juce::ColourGradient prismDown (juce::Colour (0xffff4fd8), kx + stemW, cy,
+                                        juce::Colour (0xffc9d6f0), legEndX, ky + kh, false);
         g.setGradientFill (prismDown);
-        g.strokePath (lowerLeg, juce::PathStrokeType (2.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.strokePath (lowerLeg, juce::PathStrokeType (strokeT, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+        // T unida directamente a la derecha de la K (una sola palabra DIFFRAKT)
+        const float tx = legEndX + gapR - rightBounds.getX();
+        g.setGradientFill (metal);
+        juce::GlyphArrangement drawRight;
+        drawRight.addLineOfText (logoFont, rightPart, tx, baselineY);
+        drawRight.draw (g);
     }
 }
 
@@ -249,6 +274,9 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     };
     undoBtn.onClick = [this] { proc.undoManager.undo(); repaint(); };
     redoBtn.onClick = [this] { proc.undoManager.redo(); repaint(); };
+    settingsBtn.setOnColour (diffrakt::kWarmWhite, juce::Colour (0xff12141a));
+    settingsBtn.setGlowColour (diffrakt::kWarmGlow);
+    settingsBtn.setFontScale (0.46f);
     settingsBtn.onClick = [this] { showPage (currentPage == 6 ? 0 : 6); };
 
     // --- Pestanas principales + Slider global OUTPUT ---
@@ -871,6 +899,7 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     addToPage (0, filterAdsrDisplay);
 
     softClipBtn.setClickingTogglesState (true);
+    softClipBtn.setOnColour (diffrakt::kWarmWhite, juce::Colour (0xff12141a));
     softClipBtn.setGlowColour (diffrakt::kWarmGlow);
     softClipBtn.setFontScale (0.46f);
     addAndMakeVisible (softClipBtn);
@@ -1233,7 +1262,7 @@ void MiSinteEditor::refreshSlotButtons()
                                                                    : juce::Colours::white;
 
         slotBtn[s].setButtonText (isEmpty ? juce::String (s + 1)
-                                          : juce::String (diffrakt::oscKindShortName (kinds[s])));
+                                          : (juce::String (s + 1) + ":" + juce::String (diffrakt::oscKindShortName (kinds[s]))));
         slotBtn[s].setOnColour (accent, txtCol);
         slotBtn[s].setGlowColour (accent);
         slotBtn[s].setToggleState (lit[s], juce::dontSendNotification);
@@ -1351,6 +1380,7 @@ void MiSinteEditor::rebindActiveUnit()
 
     const juce::Colour unitAccent = isNs ? kAmber : diffrakt::oscAccent (unitOsc);
     scaleTuningPanel.setAccentColour (unitAccent);
+    keyboardBar.setAccentColour (unitAccent);
     for (auto* fc : { &cutoffCtrl, &resoCtrl, &envAmtCtrl, &keyTrackCtrl, &filterDriveCtrl, &filterMorphCtrl })
         fc->setAccentColour (unitAccent);
 
@@ -2632,18 +2662,49 @@ void MiSinteEditor::paint (juce::Graphics& g)
     const float s = (float) getWidth() / (float) kDesignW;
     auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
 
-    juce::ColourGradient bgGrad (juce::Colour (0xff101114), 0.0f, 0.0f,
-                                 juce::Colour (0xff14161a), 0.0f, (float) getHeight(), false);
+    // Chasis anodizado cepillado estilo hardware
+    juce::ColourGradient bgGrad (juce::Colour (0xff2d3138), 0.0f, 0.0f,
+                                 juce::Colour (0xff1a1d22), 0.0f, (float) getHeight(), false);
+    bgGrad.addColour (0.28, juce::Colour (0xff24282e));
+    bgGrad.addColour (0.70, juce::Colour (0xff1f2228));
     g.setGradientFill (bgGrad);
     g.fillAll();
 
-    g.setColour (juce::Colour (0xff131519));
-    g.fillRect (0, 0, getWidth(), S (kSubTop));
-    g.setColour (juce::Colour (0xff2e323b));
-    g.drawHorizontalLine (S (46), 0.0f, (float) getWidth());
-    g.drawHorizontalLine (S (kSubTop - 1), 0.0f, (float) getWidth());
+    // Micro-textura horizontal de aluminio cepillado
+    g.setColour (juce::Colours::white.withAlpha (0.015f));
+    const int scanStep = juce::jmax (2, S (3));
+    for (int sy = 0; sy < getHeight(); sy += scanStep)
+        g.drawHorizontalLine (sy, 0.0f, (float) getWidth());
 
-    g.setColour (juce::Colours::white.withAlpha (0.60f));
+    // Banda superior de cabecera en metal cepillado
+    juce::ColourGradient hdrGrad (juce::Colour (0xff32363e), 0.0f, 0.0f,
+                                  juce::Colour (0xff20242a), 0.0f, (float) S (kSubTop), false);
+    hdrGrad.addColour (0.50, juce::Colour (0xff262a31));
+    g.setGradientFill (hdrGrad);
+    g.fillRect (0, 0, getWidth(), S (kSubTop));
+    g.setColour (juce::Colour (0xff0d0f13));
+    g.drawHorizontalLine (S (46), 0.0f, (float) getWidth());
+    g.setColour (juce::Colours::white.withAlpha (0.06f));
+    g.drawHorizontalLine (S (47), 0.0f, (float) getWidth());
+    g.setColour (juce::Colour (0xff0b0c10));
+    g.drawHorizontalLine (S (kSubTop - 1), 0.0f, (float) getWidth());
+    g.setColour (juce::Colours::white.withAlpha (0.05f));
+    g.drawHorizontalLine (S (kSubTop), 0.0f, (float) getWidth());
+
+    // Ranura oscura empotrada detras de las pestanas centrales MAIN..MATRIX
+    {
+        const auto navGroove = juce::Rectangle<float> ((float) S (242), (float) S (52), (float) S (516), (float) S (33));
+        const float navRad = 8.5f * s;
+        g.setColour (juce::Colour (0xff14161b));
+        g.fillRoundedRectangle (navGroove, navRad);
+        g.setColour (juce::Colour (0xff090a0d));
+        g.drawRoundedRectangle (navGroove, navRad, 1.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.07f));
+        g.drawHorizontalLine (juce::roundToInt (navGroove.getBottom() + 0.5f),
+                              navGroove.getX() + navRad * 0.6f, navGroove.getRight() - navRad * 0.6f);
+    }
+
+    g.setColour (juce::Colours::white.withAlpha (0.64f));
     g.setFont (juce::Font (juce::FontOptions (10.5f * s, juce::Font::bold)));
     g.drawText ("VOICES", S (12), S (12), S (46), S (18), juce::Justification::left);
 
@@ -2656,23 +2717,20 @@ void MiSinteEditor::paint (juce::Graphics& g)
             const bool on = (kind != diffrakt::OscEmpty)
                             && (allOnRaws[(size_t) layer][(size_t) sl] != nullptr)
                             && (allOnRaws[(size_t) layer][(size_t) sl]->load (std::memory_order_relaxed) > 0.5f);
-            g.setColour (on ? diffrakt::oscAccent (kind) : juce::Colour (0xff2c303a));
+            g.setColour (on ? diffrakt::oscAccent (kind) : juce::Colour (0xff353944));
             g.fillEllipse ((float) S (baseX + sl * 6), (float) S (36), 3.4f * s, 3.4f * s);
         }
     }
 
-    // Preset display centrado con INIT/REDO a la izquierda y SAVE/UNDO a la derecha
-    const auto presetRect = juce::Rectangle<float> ((float) S (355), (float) S (6), (float) S (280), (float) S (28));
-    g.setColour (juce::Colour (0xff0c0d10));
-    g.fillRoundedRectangle (presetRect, 6.0f * s);
-    g.setColour (juce::Colour (0xff343842));
-    g.drawRoundedRectangle (presetRect, 6.0f * s, 1.0f);
-    g.setColour (juce::Colours::white.withAlpha (0.86f));
+    // Preset display matematicamente centrado en x = 500 (SAVE/UNDO izq., INIT/REDO der.)
+    const auto presetRect = juce::Rectangle<float> ((float) S (362), (float) S (6), (float) S (276), (float) S (28));
+    diffrakt::drawRecessedScreen (g, presetRect, 6.0f * s, juce::Colour (0xff090a0d), 1.0f);
+    g.setColour (juce::Colours::white.withAlpha (0.88f));
     g.setFont (juce::Font (juce::FontOptions (11.5f * s)));
-    g.drawText ("Default Init", S (367), S (6), S (212), S (28), juce::Justification::centredLeft);
+    g.drawText ("Default Init", S (374), S (6), S (210), S (28), juce::Justification::centredLeft);
 
-    // Logo DIFFRAKT reubicado antes de LIMITER / SET
-    drawDiffraktLogo (g, (float) S (856), (float) S (8), 30.0f * s);
+    // Logo DIFFRAKT en una sola palabra antes de LIMITER / SET
+    drawDiffraktLogo (g, (float) S (864), (float) S (7), 30.0f * s);
 
     // Indicador MIDI IN (blanco calido en actividad, gris oscuro inactivo) al lado de OUTPUT
     {
@@ -2702,26 +2760,13 @@ void MiSinteEditor::paint (juce::Graphics& g)
     auto drawGlassPanel = [&] (int x, int y, int w, int h, const juce::String& title)
     {
         const auto r = juce::Rectangle<float> ((float) S (x), (float) S (y), (float) S (w), (float) S (h));
-        const float rad = 9.0f * s;
-
-        g.setColour (juce::Colours::black.withAlpha (0.28f));
-        g.drawRoundedRectangle (r.expanded (1.2f), rad + 1.2f, 2.0f);
-
-        juce::ColourGradient glass (juce::Colour (0xff191b20), r.getX(), r.getY(),
-                                    juce::Colour (0xff121418), r.getX(), r.getBottom(), false);
-        g.setGradientFill (glass);
-        g.fillRoundedRectangle (r, rad);
-
-        juce::ColourGradient rim (juce::Colour (0xff3c404a), r.getX(), r.getY(),
-                                  juce::Colour (0xff262930), r.getX(), r.getBottom(), false);
-        g.setGradientFill (rim);
-        g.drawRoundedRectangle (r, rad, 1.15f);
+        diffrakt::drawBeveledModule (g, r, 9.0f * s, 6.2f * s, 9.5f * s, true);
 
         if (title.isNotEmpty())
         {
-            g.setColour (juce::Colours::white.withAlpha (0.72f));
-            g.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
-            g.drawText (title, S (x + 12), S (y + 6), S (220), S (16), juce::Justification::left);
+            g.setColour (juce::Colours::white.withAlpha (0.78f));
+            g.setFont (juce::Font (juce::FontOptions (10.5f * s, juce::Font::bold)));
+            g.drawText (title, S (x + 18), S (y + 5), S (220), S (16), juce::Justification::left);
         }
     };
 
@@ -2798,10 +2843,14 @@ void MiSinteEditor::paint (juce::Graphics& g)
         g.drawHorizontalLine (S (kLfoTop + 6 + kLfoBlockH - 12), (float) S (20), (float) S (kDesignW - 20));
     }
 
-    g.setColour (juce::Colour (0xff080a10));
+    juce::ColourGradient dockGrad (juce::Colour (0xff1e2127), 0.0f, (float) S (554 + kHeaderGain),
+                                   juce::Colour (0xff14161b), 0.0f, (float) getHeight(), false);
+    g.setGradientFill (dockGrad);
     g.fillRect (0, S (554 + kHeaderGain), getWidth(), getHeight() - S (554 + kHeaderGain));
-    g.setColour (juce::Colour (0xff274770).withAlpha (0.75f));
+    g.setColour (juce::Colour (0xff0b0c10));
     g.drawHorizontalLine (S (554 + kHeaderGain), 0.0f, (float) getWidth());
+    g.setColour (juce::Colours::white.withAlpha (0.06f));
+    g.drawHorizontalLine (S (555 + kHeaderGain), 0.0f, (float) getWidth());
 }
 
 void MiSinteEditor::paintOverChildren (juce::Graphics&)
@@ -2813,13 +2862,13 @@ void MiSinteEditor::resized()
     const float s = (float) getWidth() / (float) kDesignW;
     auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
 
-    // --- Cabecera Fila 1: VOICES A/B | INIT/REDO | Preset | SAVE/UNDO | DIFFRAKT | LIMITER | SET ---
+    // --- Cabecera Fila 1: VOICES A/B | SAVE/UNDO | Preset centrado en x=500 | INIT/REDO | DIFFRAKT | LIMITER | SET ---
     layerABtn.setBounds     (S (62),  S (10), S (28), S (22));
     layerBBtn.setBounds     (S (94),  S (10), S (28), S (22));
-    saveBtn.setBounds       (S (300), S (5),  S (46), S (17));
-    undoBtn.setBounds       (S (300), S (23), S (46), S (17));
-    prevPresetBtn.setBounds (S (585), S (9),  S (20), S (20));
-    nextPresetBtn.setBounds (S (609), S (9),  S (20), S (20));
+    saveBtn.setBounds       (S (309), S (5),  S (46), S (17));
+    undoBtn.setBounds       (S (309), S (23), S (46), S (17));
+    prevPresetBtn.setBounds (S (591), S (9),  S (20), S (20));
+    nextPresetBtn.setBounds (S (614), S (9),  S (20), S (20));
     initBtn.setBounds       (S (645), S (5),  S (46), S (17));
     redoBtn.setBounds       (S (645), S (23), S (46), S (17));
     softClipBtn.setBounds   (S (888), S (11), S (54), S (22));
@@ -2874,11 +2923,15 @@ void MiSinteEditor::resized()
     unisonSpreadCtrl.setBounds (S (148), S (320 + kHeaderGain), S (62), S (44));
     harmTiltCtrl.setBounds     (S (212), S (320 + kHeaderGain), S (62), S (44));
 
-    // --- Columna central: 4 slots asignables (1..4) + SMPL + NSE (x = 292, w = 416) ---
+    // --- Columna central: 4 slots asignables (1..4) + menu + SMPL + NSE (x = 292, w = 416) ---
     for (int sl = 0; sl < diffrakt::kNumSlots; ++sl)
-        slotBtn[sl].setBounds (S (354 + sl * 47), S (89 + kHeaderGain), S (43), S (22));
-    nsSmpBtn.setBounds   (S (542), S (89 + kHeaderGain), S (44), S (22));
-    nsNoiseBtn.setBounds (S (589), S (89 + kHeaderGain), S (43), S (22));
+    {
+        const int sx = 322 + sl * 67;
+        slotBtn[sl].setBounds     (S (sx),      S (89 + kHeaderGain), S (50), S (22));
+        slotDropBtn[sl].setBounds (S (sx + 51), S (89 + kHeaderGain), S (12), S (22));
+    }
+    nsSmpBtn.setBounds   (S (592), S (89 + kHeaderGain), S (46), S (22));
+    nsNoiseBtn.setBounds (S (641), S (89 + kHeaderGain), S (42), S (22));
     emptyAssignBtn.setBounds (S (432), S (288 + kHeaderGain), S (136), S (24));
 
     // Osciloscopio post-filtro en panel izquierdo NOISE + boton orb congelar/reanudar
