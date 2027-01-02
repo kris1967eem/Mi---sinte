@@ -165,9 +165,6 @@ public:
         const float whiteY = blackY + blackDiam + 5.0f;
         const float whiteH = innerY + innerH - whiteY;
 
-        const auto litTop = accent.brighter (0.28f);
-        const auto litBot = accent.withAlpha (0.70f);
-
         // 1. Teclas blancas: capsulas verticales redondeadas
         int wIdx = 0;
         for (int note = kMinNote; note <= kMaxNote; ++note)
@@ -182,19 +179,24 @@ public:
 
             if (down)
             {
-                g.setColour (accent.withAlpha (0.14f));
+                g.setColour (accent.withAlpha (0.16f));
                 g.fillRoundedRectangle (kr.expanded (4.0f), rad + 4.0f);
-                g.setColour (accent.withAlpha (0.28f));
+                g.setColour (accent.withAlpha (0.30f));
                 g.fillRoundedRectangle (kr.expanded (2.0f), rad + 2.0f);
 
-                juce::ColourGradient lit (litTop, kr.getX(), kr.getY(),
-                                          litBot, kr.getX(), kr.getBottom(), false);
-                lit.addColour (0.48, accent);
+                juce::ColourGradient base (juce::Colour (0xff3c414d), kr.getX(), kr.getY(),
+                                           juce::Colour (0xff2b2f38), kr.getX(), kr.getBottom(), false);
+                g.setGradientFill (base);
+                g.fillRoundedRectangle (kr, rad);
+
+                juce::ColourGradient lit (accent.withAlpha (0.62f), kr.getX(), kr.getY(),
+                                          accent.withAlpha (0.04f), kr.getX(), kr.getBottom(), false);
+                lit.addColour (0.48, accent.withAlpha (0.28f));
                 g.setGradientFill (lit);
                 g.fillRoundedRectangle (kr, rad);
 
-                g.setColour (accent.withAlpha (0.38f));
-                g.drawRoundedRectangle (kr, rad, 0.9f);
+                g.setColour (accent);
+                g.drawRoundedRectangle (kr, rad, 1.2f);
             }
             else
             {
@@ -225,19 +227,18 @@ public:
 
             if (down)
             {
-                g.setColour (accent.withAlpha (0.14f));
+                g.setColour (accent.withAlpha (0.16f));
                 g.fillEllipse (br.expanded (4.0f));
-                g.setColour (accent.withAlpha (0.28f));
+                g.setColour (accent.withAlpha (0.30f));
                 g.fillEllipse (br.expanded (2.0f));
 
-                juce::ColourGradient lit (litTop, br.getX(), br.getY(),
-                                          litBot, br.getX(), br.getBottom(), false);
-                lit.addColour (0.48, accent);
+                juce::ColourGradient lit (accent.withAlpha (0.96f), br.getX(), br.getY(),
+                                          accent.withAlpha (0.72f), br.getX(), br.getBottom(), false);
                 g.setGradientFill (lit);
                 g.fillEllipse (br);
 
-                g.setColour (accent.withAlpha (0.38f));
-                g.drawEllipse (br, 0.9f);
+                g.setColour (accent);
+                g.drawEllipse (br, 1.0f);
             }
             else
             {

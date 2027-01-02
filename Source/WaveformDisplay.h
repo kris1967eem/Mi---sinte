@@ -443,6 +443,8 @@ private:
                 }
             }
             juce::Path wave;
+            float minRowY = baseline;
+            float maxRowY = baseline;
             for (int column = 0; column <= kColumns; ++column)
             {
                 float sample = 0.0f;
@@ -476,12 +478,34 @@ private:
                 sample = std::clamp (sample, -1.15f, 1.15f);
                 const float x = rowX + (float) column / (float) kColumns * rowWidth;
                 const float y = baseline - sample * rowWaveHeight;
+                minRowY = std::min (minRowY, y);
+                maxRowY = std::max (maxRowY, y);
                 if (column == 0) wave.startNewSubPath (x, y);
                 else             wave.lineTo (x, y);
             }
 
+            juce::Path fill (wave);
+            fill.lineTo (rowX + rowWidth, baseline);
+            fill.lineTo (rowX, baseline);
+            fill.closeSubPath();
+
             if (selected)
             {
+                if (minRowY < baseline - 0.5f)
+                {
+                    juce::ColourGradient gradUp (accent.withAlpha (0.34f * dim), 0.0f, minRowY,
+                                                 accent.withAlpha (0.00f), 0.0f, baseline, false);
+                    g.setGradientFill (gradUp);
+                    g.fillPath (fill);
+                }
+                if (maxRowY > baseline + 0.5f)
+                {
+                    juce::ColourGradient gradDown (accent.withAlpha (0.34f * dim), 0.0f, maxRowY,
+                                                   accent.withAlpha (0.00f), 0.0f, baseline, false);
+                    g.setGradientFill (gradDown);
+                    g.fillPath (fill);
+                }
+
                 const juce::Colour selectedCol = accent.brighter (0.35f);
                 g.setColour (accent.withAlpha (0.18f * dim));
                 g.strokePath (wave, juce::PathStrokeType (5.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
@@ -495,6 +519,22 @@ private:
                 const bool alreadyPlayed = depth < snappedPos;
                 const float distance = std::abs (depth - snappedPos);
                 const float distanceFade = 1.0f - std::clamp (distance * 0.90f, 0.0f, 0.70f);
+                const float fillTopAlpha = (alreadyPlayed ? 0.085f : 0.042f) * distanceFade * dim;
+                if (minRowY < baseline - 0.5f)
+                {
+                    juce::ColourGradient rowUp (accent.withAlpha (fillTopAlpha), 0.0f, minRowY,
+                                                accent.withAlpha (0.00f), 0.0f, baseline, false);
+                    g.setGradientFill (rowUp);
+                    g.fillPath (fill);
+                }
+                if (maxRowY > baseline + 0.5f)
+                {
+                    juce::ColourGradient rowDown (accent.withAlpha (fillTopAlpha), 0.0f, maxRowY,
+                                                  accent.withAlpha (0.00f), 0.0f, baseline, false);
+                    g.setGradientFill (rowDown);
+                    g.fillPath (fill);
+                }
+
                 const float alpha = (alreadyPlayed ? (0.055f + 0.030f * distanceFade)
                                                    : (0.022f + 0.022f * distanceFade)) * dim;
                 g.setColour (accent.darker (alreadyPlayed ? 0.35f : 0.65f).withAlpha (alpha));

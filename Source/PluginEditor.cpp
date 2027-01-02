@@ -1971,6 +1971,7 @@ void MiSinteEditor::updateOscVisibility()
     auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
 
     const juce::Colour accent = isNs ? kAmber : diffrakt::oscAccent (activeOscTab);
+    keyboardBar.setAccentColour (accent);
     oscVolSlider.setColour (juce::Slider::trackColourId, accent);
     oscVolSlider.setAlpha ((isNoise || cachedUnitOn) ? 1.0f : 0.45f);
     oscVolLabel.setAlpha (cachedUnitOn ? 0.85f : 0.45f);

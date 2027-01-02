@@ -655,7 +655,7 @@ public:
         g.setGradientFill (bg);
         g.fillRoundedRectangle (r, corner);
 
-        g.setColour (on ? halo.brighter (0.38f) : (isOver ? juce::Colour (0xff14161b) : juce::Colour (0xff0e1014)));
+        g.setColour (on ? onColour : (isOver ? juce::Colour (0xff14161b) : juce::Colour (0xff0e1014)));
         g.drawRoundedRectangle (r, corner, 1.0f);
 
         if (! on)
@@ -665,7 +665,7 @@ public:
                                   r.getX() + corner * 0.55f, r.getRight() - corner * 0.55f);
         }
 
-        if ((bool) getProperties().getWithDefault ("selected", false))
+        if (! on && (bool) getProperties().getWithDefault ("selected", false))
         {
             g.setColour (juce::Colours::white.withAlpha (0.95f));
             g.drawRoundedRectangle (r.reduced (0.6f), corner, 1.6f);
