@@ -262,15 +262,17 @@ public:
             }
         }
 
-        // 2. Anillo inactivo: surco oscuro + color de acento apagado debajo
+        // 2. Anillo inactivo: surco oscuro + tono gris pardo cálido (#595149) mezclado con el color del knob
         juce::Path channelBg;
         channelBg.addCentredArc (cx, cy, r, r, 0.0f, rotaryStartAngle, rotaryEndAngle, true);
         g.setColour (juce::Colour (0xff07080b).withAlpha (0.85f));
         g.strokePath (channelBg, juce::PathStrokeType (thick + 1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        g.setColour (fillCol.withMultipliedBrightness (0.36f).withAlpha (0.55f));
+        
+        const auto inactiveRingCol = juce::Colour (0xff595149).interpolatedWith (fillCol, 0.18f);
+        g.setColour (inactiveRingCol.withAlpha (enabled ? 0.92f : 0.45f));
         g.strokePath (channelBg, juce::PathStrokeType (thick, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-        // 3. Arco LED activo con difusión gradual de 6 capas (sin cortes duros)
+        // 3. Arco LED activo con difusión gradual de 6 capas
         auto drawLedArc = [&] (float a0, float a1)
         {
             juce::Path valArc;
@@ -357,13 +359,11 @@ public:
             clipCircle.addEllipse (cx - faceR, cy - faceR, faceR * 2.0f, faceR * 2.0f);
             g.reduceClipRegion (clipCircle);
 
-            // Metal grafito oscuro
             juce::ColourGradient baseMetal (juce::Colour (0xff262931), cx - faceR, cy - faceR,
                                             juce::Colour (0xff0e1014), cx + faceR, cy + faceR, false);
             g.setGradientFill (baseMetal);
             g.fillEllipse (cx - faceR, cy - faceR, faceR * 2.0f, faceR * 2.0f);
 
-            // Haces cónicos de luz especular (eje 10:30 -> 4:30)
             const float lightAngles[2] = { -0.78f, 2.36f };
             for (int idx = 0; idx < 2; ++idx)
             {
@@ -383,7 +383,6 @@ public:
                 g.fillPath (specularCone);
             }
 
-            // Conos de sombra profunda
             const float darkAngles[2] = { 0.78f, 3.92f };
             for (float da : darkAngles)
             {
@@ -404,7 +403,6 @@ public:
         g.setGradientFill (chamfer);
         g.drawEllipse (cx - faceR, cy - faceR, faceR * 2.0f, faceR * 2.0f, 1.45f);
 
-        // Destello localizado entre las 10 y las 11 en punto en el borde exterior y la tapa
         {
             juce::Path rimHighlight;
             rimHighlight.addCentredArc (cx, cy, outerR - 0.5f, outerR - 0.5f, 0.0f, -1.15f, -0.35f, true);
@@ -417,7 +415,7 @@ public:
             g.strokePath (capHighlight, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
 
-        // 7. Puntero luminoso amarillo/ámbar con halo difuso (igual que el anillo)
+        // 7. Puntero luminoso amarillo/ámbar con halo difuso
         const float dirX = std::cos (angle - juce::MathConstants<float>::halfPi);
         const float dirY = std::sin (angle - juce::MathConstants<float>::halfPi);
         const float sx1 = cx + dirX * (faceR * 0.28f);
