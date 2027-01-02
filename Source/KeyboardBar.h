@@ -1,10 +1,11 @@
 #pragma once
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <atomic>
 #include <cmath>
 #include <functional>
 
-// Rueda vertical cilindrica 3D (PB / MW) fiel a la imagen DIFFRAKT
+// Rueda vertical cilindrica 3D (PB / MW) con estetica DIFFRAKT estilo_3
 class PitchModWheel final : public juce::Component
 {
 public:
@@ -32,51 +33,61 @@ public:
         const float w = (float) getWidth();
         const float h = (float) getHeight();
 
-        // LED blanco calido arriba con atenuacion dinamica proporcional al movimiento
         const float deflection = isPitch ? juce::jlimit (0.0f, 1.0f, std::abs (value01 - 0.5f) * 2.0f)
                                          : juce::jlimit (0.0f, 1.0f, value01);
         const bool active = deflection > 0.02f;
-        const auto ledRect = juce::Rectangle<float> (w * 0.18f, 2.0f, w * 0.64f, 4.0f);
-        const auto idleLed = juce::Colour (0xff3a3f4b);
-        const auto warmWhite = juce::Colour (0xfffff2dc);
-        const auto warmGlow  = juce::Colour (0xffffb86b);
-        const auto ledCol = idleLed.interpolatedWith (warmWhite, deflection);
-        if (active)
+
+        // LEDs superiores estilo hardware
+        const int numLeds = 6;
+        const float ledGap = 2.0f;
+        const float ledW = juce::jmax (2.0f, (w * 0.72f - ledGap * (numLeds - 1)) / (float) numLeds);
+        const float ledStartX = (w - (ledW * numLeds + ledGap * (numLeds - 1))) * 0.5f;
+        const int litLeds = active ? juce::jlimit (1, numLeds, juce::roundToInt (deflection * numLeds)) : 0;
+
+        for (int i = 0; i < numLeds; ++i)
         {
-            g.setColour (warmGlow.withAlpha (0.48f * deflection));
-            g.fillRoundedRectangle (ledRect.expanded (2.2f, 1.6f), 2.5f);
+            const auto lr = juce::Rectangle<float> (ledStartX + i * (ledW + ledGap), 2.5f, ledW, 3.2f);
+            if (i < litLeds)
+            {
+                g.setColour (juce::Colour (0xfff29b38).withAlpha (0.45f));
+                g.fillRoundedRectangle (lr.expanded (1.0f), 1.5f);
+                g.setColour (juce::Colour (0xffffc678));
+                g.fillRoundedRectangle (lr, 1.2f);
+            }
+            else
+            {
+                g.setColour (juce::Colour (0xff2e333d));
+                g.fillRoundedRectangle (lr, 1.2f);
+            }
         }
-        g.setColour (ledCol);
-        g.fillRoundedRectangle (ledRect, 2.0f);
 
         // Hueco de la rueda
         const auto slot = juce::Rectangle<float> (3.0f, 9.0f, w - 6.0f, h - 22.0f);
-        g.setColour (juce::Colour (0xff07090f));
-        g.fillRoundedRectangle (slot, 4.0f);
-        g.setColour (juce::Colour (0xff232d40));
-        g.drawRoundedRectangle (slot, 4.0f, 1.0f);
+        g.setColour (juce::Colour (0xff101216));
+        g.fillRoundedRectangle (slot, 3.5f);
+        g.setColour (juce::Colour (0xff353b47));
+        g.drawRoundedRectangle (slot, 3.5f, 1.0f);
 
-        // Cuerpo cilindrico metalico 3D de la rueda
+        // Cilindro mate con estria activa
         const auto body = slot.reduced (2.0f, 2.0f);
         const float ridgeY = body.getBottom() - value01 * body.getHeight();
-        juce::ColourGradient cyl (juce::Colour (0xff111520), body.getX(), body.getY(),
-                                  juce::Colour (0xff10141f), body.getX(), body.getBottom(), false);
+        juce::ColourGradient cyl (juce::Colour (0xff23272e), body.getX(), body.getY(),
+                                  juce::Colour (0xff171a20), body.getX(), body.getBottom(), false);
         cyl.addColour (juce::jlimit (0.05, 0.95, (double) ((ridgeY - body.getY()) / body.getHeight())),
-                       juce::Colour (0xff636d85));
+                       juce::Colour (0xff5c6576));
         g.setGradientFill (cyl);
-        g.fillRoundedRectangle (body, 3.0f);
+        g.fillRoundedRectangle (body, 2.5f);
 
-        // Hendidura central luminosa del cilindro
         const auto notch = juce::Rectangle<float> (body.getX() + 1.0f,
                                                    juce::jlimit (body.getY() + 2.0f, body.getBottom() - 6.0f, ridgeY - 2.5f),
                                                    body.getWidth() - 2.0f, 5.0f);
-        g.setColour (juce::Colour (0xff0a0d14));
+        g.setColour (juce::Colour (0xff0c0e12));
         g.fillRoundedRectangle (notch, 1.5f);
-        g.setColour (juce::Colours::white.withAlpha (active ? 0.55f : 0.25f));
+        g.setColour ((active ? juce::Colour (0xfff29b38) : juce::Colours::white).withAlpha (active ? 0.90f : 0.25f));
         g.drawHorizontalLine (juce::roundToInt (notch.getY()), notch.getX() + 1.0f, notch.getRight() - 1.0f);
 
-        g.setColour (juce::Colours::white.withAlpha (0.60f));
-        g.setFont (juce::Font (juce::FontOptions (9.0f, juce::Font::bold)));
+        g.setColour (juce::Colour (0xff9aa3b2));
+        g.setFont (juce::Font (juce::FontOptions (8.5f, juce::Font::bold)));
         g.drawText (label, 0, getHeight() - 12, getWidth(), 12, juce::Justification::centred);
     }
 
@@ -110,8 +121,8 @@ private:
     float value01 = 0.0f;
 };
 
-// Teclado DIFFRAKT: capsulas redondeadas abajo + pads circulares negros arriba,
-// iluminados con color neon mientras se pulsan y oscuros naturales al soltar.
+// Teclado DIFFRAKT estilo_3: capsulas redondeadas abajo + pads circulares arriba,
+// iluminados en ambar calido al pulsar.
 class DiffraktKeyboard final : public juce::Component,
                                private juce::MidiKeyboardState::Listener,
                                private juce::Timer
@@ -132,12 +143,12 @@ public:
     void paint (juce::Graphics& g) override
     {
         const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
-        g.setColour (juce::Colour (0xff0a0c12));
-        g.fillRoundedRectangle (bounds, 6.0f);
-        g.setColour (juce::Colour (0xff1f283b));
-        g.drawRoundedRectangle (bounds, 6.0f, 1.0f);
+        g.setColour (juce::Colour (0xff15171c));
+        g.fillRoundedRectangle (bounds, 5.0f);
+        g.setColour (juce::Colour (0xff323741));
+        g.drawRoundedRectangle (bounds, 5.0f, 1.0f);
 
-        const float padX = 5.0f;
+        const float padX = 6.0f;
         const float padY = 5.0f;
         const float innerX = bounds.getX() + padX;
         const float innerY = bounds.getY() + padY;
@@ -145,22 +156,13 @@ public:
         const float innerH = bounds.getHeight() - padY * 2.0f;
         const float whiteW = innerW / (float) kNumWhiteKeys;
 
-        // Fila superior para los pads circulares (teclas negras) y fila inferior para capsulas (teclas blancas)
-        const float blackDiam = juce::jmin (whiteW * 0.80f, innerH * 0.34f);
+        const float blackDiam = juce::jmin (whiteW * 0.78f, innerH * 0.34f);
         const float blackY = innerY + 1.0f;
         const float whiteY = blackY + blackDiam + 5.0f;
         const float whiteH = innerY + innerH - whiteY;
 
-        auto keyGlow = [] (int note) -> juce::Colour
-        {
-            // Arco iris por octava igual que la foto DIFFRAKT (rosa -> coral -> amarillo -> verde -> cian -> azul -> violeta)
-            static const juce::uint32 palette[12] = {
-                0xffff6b9d, 0xffff828a, 0xffffa16e, 0xffffc971,
-                0xfff7f07a, 0xff9ef79c, 0xff7bf5c8, 0xff70ebff,
-                0xff72c6ff, 0xff859bff, 0xffb388ff, 0xffe484ff
-            };
-            return juce::Colour (palette[note % 12]);
-        };
+        const auto amberHi  = juce::Colour (0xffffbe6b);
+        const auto amberMid = juce::Colour (0xfff29b38);
 
         // 1. Teclas blancas: capsulas verticales redondeadas
         int wIdx = 0;
@@ -170,38 +172,37 @@ public:
                 continue;
 
             const float kx = innerX + (float) wIdx * whiteW;
-            const auto kr = juce::Rectangle<float> (kx + 1.5f, whiteY, whiteW - 3.0f, whiteH);
-            const float rad = juce::jmin (kr.getWidth() * 0.42f, 7.0f);
+            const auto kr = juce::Rectangle<float> (kx + 1.6f, whiteY, whiteW - 3.2f, whiteH);
+            const float rad = juce::jmin (kr.getWidth() * 0.48f, 10.0f);
             const bool down = state.isNoteOn (1, note) || isAnyChannelOn (note);
 
             if (down)
             {
-                const auto col = keyGlow (note);
-                g.setColour (col.withAlpha (0.28f));
-                g.fillRoundedRectangle (kr.expanded (2.5f), rad + 2.5f);
+                g.setColour (amberMid.withAlpha (0.35f));
+                g.fillRoundedRectangle (kr.expanded (2.0f), rad + 2.0f);
 
-                juce::ColourGradient lit (juce::Colours::white.interpolatedWith (col, 0.35f), kr.getX(), kr.getY(),
-                                          col, kr.getX(), kr.getBottom(), false);
+                juce::ColourGradient lit (amberHi, kr.getX(), kr.getY(),
+                                          amberMid, kr.getX(), kr.getBottom(), false);
                 g.setGradientFill (lit);
                 g.fillRoundedRectangle (kr, rad);
 
-                g.setColour (juce::Colours::white.withAlpha (0.65f));
+                g.setColour (juce::Colours::white.withAlpha (0.55f));
                 g.drawRoundedRectangle (kr, rad, 1.0f);
             }
             else
             {
-                juce::ColourGradient dark (juce::Colour (0xff343a4d), kr.getX(), kr.getY(),
-                                           juce::Colour (0xff202432), kr.getX(), kr.getBottom(), false);
+                juce::ColourGradient dark (juce::Colour (0xff3c414d), kr.getX(), kr.getY(),
+                                           juce::Colour (0xff2b2f38), kr.getX(), kr.getBottom(), false);
                 g.setGradientFill (dark);
                 g.fillRoundedRectangle (kr, rad);
-                g.setColour (juce::Colour (0xff434c63).withAlpha (0.6f));
+                g.setColour (juce::Colour (0xff4d5463).withAlpha (0.55f));
                 g.drawRoundedRectangle (kr, rad, 0.8f);
             }
 
             ++wIdx;
         }
 
-        // 2. Teclas negras: pads circulares / ovalados en la fila superior
+        // 2. Teclas negras: pads circulares en fila superior
         wIdx = 0;
         for (int note = kMinNote; note <= kMaxNote; ++note)
         {
@@ -217,22 +218,21 @@ public:
 
             if (down)
             {
-                const auto col = keyGlow (note);
-                g.setColour (col.withAlpha (0.35f));
-                g.fillEllipse (br.expanded (3.0f));
+                g.setColour (amberMid.withAlpha (0.40f));
+                g.fillEllipse (br.expanded (2.5f));
 
-                juce::ColourGradient lit (juce::Colours::white.interpolatedWith (col, 0.25f), br.getX(), br.getY(),
-                                          col, br.getX(), br.getBottom(), false);
+                juce::ColourGradient lit (amberHi, br.getX(), br.getY(),
+                                          amberMid, br.getX(), br.getBottom(), false);
                 g.setGradientFill (lit);
                 g.fillEllipse (br);
             }
             else
             {
-                juce::ColourGradient dark (juce::Colour (0xff2b3142), br.getX(), br.getY(),
-                                           juce::Colour (0xff171a24), br.getX(), br.getBottom(), false);
+                juce::ColourGradient dark (juce::Colour (0xff343944), br.getX(), br.getY(),
+                                           juce::Colour (0xff20232b), br.getX(), br.getBottom(), false);
                 g.setGradientFill (dark);
                 g.fillEllipse (br);
-                g.setColour (juce::Colour (0xff3c4459).withAlpha (0.7f));
+                g.setColour (juce::Colour (0xff4b5260).withAlpha (0.65f));
                 g.drawEllipse (br, 0.8f);
             }
         }
@@ -250,8 +250,8 @@ public:
     }
 
 private:
-    static constexpr int kMinNote = 24; // C1
-    static constexpr int kMaxNote = 84; // C6 (5 octavas)
+    static constexpr int kMinNote = 24;
+    static constexpr int kMaxNote = 84;
     static constexpr int kNumWhiteKeys = 36;
 
     static bool isBlackKey (int midiNote)
@@ -271,15 +271,15 @@ private:
     int hitTestNote (juce::Point<float> pt) const
     {
         const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
-        const float innerX = bounds.getX() + 5.0f;
+        const float innerX = bounds.getX() + 6.0f;
         const float innerY = bounds.getY() + 5.0f;
-        const float innerW = bounds.getWidth() - 10.0f;
+        const float innerW = bounds.getWidth() - 12.0f;
         const float innerH = bounds.getHeight() - 10.0f;
         if (! juce::Rectangle<float> (innerX, innerY, innerW, innerH).contains (pt))
             return -1;
 
         const float whiteW = innerW / (float) kNumWhiteKeys;
-        const float blackDiam = juce::jmin (whiteW * 0.80f, innerH * 0.34f);
+        const float blackDiam = juce::jmin (whiteW * 0.78f, innerH * 0.34f);
         const float blackY = innerY + 1.0f;
 
         if (pt.y <= blackY + blackDiam + 3.0f)
@@ -338,7 +338,6 @@ private:
     std::atomic<bool> dirty { false };
 };
 
-// Barra inferior completa: PB + MW + Teclado 5 octavas
 class KeyboardBar final : public juce::Component
 {
 public:
