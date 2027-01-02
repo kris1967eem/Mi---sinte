@@ -3,7 +3,8 @@
 
 namespace
 {
-    constexpr int kHeaderGain = 16;
+    constexpr int kTopMargin  = 12;
+    constexpr int kHeaderGain = 16 + kTopMargin;
     constexpr int kDesignW    = 1000;
     constexpr int kDesignH    = 656 + kHeaderGain;
     constexpr int kSubTop     = 76 + kHeaderGain;
@@ -862,7 +863,6 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     addToPage (0, chordLabel);
 
     fillCombo (proc.apvts, filterBox, defP + "ftype");
-    filterBox.getProperties().set ("borderlessBox", true);
     filterBox.onChange = [this] { updateOscVisibility(); };
     addToPage (0, filterBox);
     addToPage (0, filterDisplay);
@@ -2683,30 +2683,17 @@ void MiSinteEditor::paint (juce::Graphics& g)
     g.setGradientFill (hdrGrad);
     g.fillRect (0, 0, getWidth(), S (kSubTop));
     g.setColour (juce::Colour (0xff0d0f13));
-    g.drawHorizontalLine (S (46), 0.0f, (float) getWidth());
+    g.drawHorizontalLine (S (46 + kTopMargin), 0.0f, (float) getWidth());
     g.setColour (juce::Colours::white.withAlpha (0.06f));
-    g.drawHorizontalLine (S (47), 0.0f, (float) getWidth());
+    g.drawHorizontalLine (S (47 + kTopMargin), 0.0f, (float) getWidth());
     g.setColour (juce::Colour (0xff0b0c10));
     g.drawHorizontalLine (S (kSubTop - 1), 0.0f, (float) getWidth());
     g.setColour (juce::Colours::white.withAlpha (0.05f));
     g.drawHorizontalLine (S (kSubTop), 0.0f, (float) getWidth());
 
-    // Ranura oscura empotrada detras de las pestanas centrales MAIN..MATRIX
-    {
-        const auto navGroove = juce::Rectangle<float> ((float) S (242), (float) S (52), (float) S (516), (float) S (33));
-        const float navRad = 8.5f * s;
-        g.setColour (juce::Colour (0xff14161b));
-        g.fillRoundedRectangle (navGroove, navRad);
-        g.setColour (juce::Colour (0xff090a0d));
-        g.drawRoundedRectangle (navGroove, navRad, 1.0f);
-        g.setColour (juce::Colours::white.withAlpha (0.07f));
-        g.drawHorizontalLine (juce::roundToInt (navGroove.getBottom() + 0.5f),
-                              navGroove.getX() + navRad * 0.6f, navGroove.getRight() - navRad * 0.6f);
-    }
-
     g.setColour (juce::Colours::white.withAlpha (0.64f));
     g.setFont (juce::Font (juce::FontOptions (10.5f * s, juce::Font::bold)));
-    g.drawText ("VOICES", S (12), S (12), S (46), S (18), juce::Justification::left);
+    g.drawText ("VOICES", S (12), S (12 + kTopMargin), S (46), S (18), juce::Justification::left);
 
     for (int layer = 0; layer < diffrakt::kNumLayers; ++layer)
     {
@@ -2718,24 +2705,24 @@ void MiSinteEditor::paint (juce::Graphics& g)
                             && (allOnRaws[(size_t) layer][(size_t) sl] != nullptr)
                             && (allOnRaws[(size_t) layer][(size_t) sl]->load (std::memory_order_relaxed) > 0.5f);
             g.setColour (on ? diffrakt::oscAccent (kind) : juce::Colour (0xff353944));
-            g.fillEllipse ((float) S (baseX + sl * 6), (float) S (36), 3.4f * s, 3.4f * s);
+            g.fillEllipse ((float) S (baseX + sl * 6), (float) S (36 + kTopMargin), 3.4f * s, 3.4f * s);
         }
     }
 
-    // Preset display matematicamente centrado en x = 500 (SAVE/UNDO izq., INIT/REDO der.)
-    const auto presetRect = juce::Rectangle<float> ((float) S (362), (float) S (6), (float) S (276), (float) S (28));
+    // Preset display matematicamente centrado en x = 500 (con espacio superior para arrastrar ventana en el DAW)
+    const auto presetRect = juce::Rectangle<float> ((float) S (362), (float) S (6 + kTopMargin), (float) S (276), (float) S (28));
     diffrakt::drawRecessedScreen (g, presetRect, 6.0f * s, juce::Colour (0xff090a0d), 1.0f);
     g.setColour (juce::Colours::white.withAlpha (0.88f));
     g.setFont (juce::Font (juce::FontOptions (11.5f * s)));
-    g.drawText ("Default Init", S (374), S (6), S (210), S (28), juce::Justification::centredLeft);
+    g.drawText ("Default Init", S (374), S (6 + kTopMargin), S (210), S (28), juce::Justification::centredLeft);
 
     // Logo DIFFRAKT en una sola palabra antes de LIMITER / SET
-    drawDiffraktLogo (g, (float) S (864), (float) S (7), 30.0f * s);
+    drawDiffraktLogo (g, (float) S (864), (float) S (7 + kTopMargin), 30.0f * s);
 
     // Indicador MIDI IN (blanco calido en actividad, gris oscuro inactivo) al lado de OUTPUT
     {
         const float midX = (float) S (790);
-        const float midY = (float) S (55);
+        const float midY = (float) S (55 + kTopMargin);
         const float midD = 12.0f * s;
         const auto idleMidi = juce::Colour (0xff383e4a);
         const auto midiCol  = idleMidi.interpolatedWith (diffrakt::kWarmWhite, midiLedAlpha);
@@ -2750,12 +2737,12 @@ void MiSinteEditor::paint (juce::Graphics& g)
         g.fillEllipse (midX + midD * 0.28f, midY + midD * 0.22f, midD * 0.44f, midD * 0.44f);
         g.setColour (juce::Colours::white.withAlpha (0.60f));
         g.setFont (juce::Font (juce::FontOptions (8.5f * s, juce::Font::bold)));
-        g.drawText ("MIDI IN", S (772), S (73), S (48), S (12), juce::Justification::centred);
+        g.drawText ("MIDI IN", S (772), S (73 + kTopMargin), S (48), S (12), juce::Justification::centred);
     }
 
     g.setColour (juce::Colours::white.withAlpha (0.60f));
     g.setFont (juce::Font (juce::FontOptions (8.5f * s, juce::Font::bold)));
-    g.drawText ("OUTPUT", S (832), S (73), S (152), S (12), juce::Justification::centred);
+    g.drawText ("OUTPUT", S (832), S (73 + kTopMargin), S (152), S (12), juce::Justification::centred);
 
     auto drawGlassPanel = [&] (int x, int y, int w, int h, const juce::String& title)
     {
@@ -2863,26 +2850,26 @@ void MiSinteEditor::resized()
     auto S = [s] (int v) { return juce::roundToInt ((float) v * s); };
 
     // --- Cabecera Fila 1: VOICES A/B | SAVE/UNDO | Preset centrado en x=500 | INIT/REDO | DIFFRAKT | LIMITER | SET ---
-    layerABtn.setBounds     (S (62),  S (10), S (28), S (22));
-    layerBBtn.setBounds     (S (94),  S (10), S (28), S (22));
-    saveBtn.setBounds       (S (309), S (5),  S (46), S (17));
-    undoBtn.setBounds       (S (309), S (23), S (46), S (17));
-    prevPresetBtn.setBounds (S (591), S (9),  S (20), S (20));
-    nextPresetBtn.setBounds (S (614), S (9),  S (20), S (20));
-    initBtn.setBounds       (S (645), S (5),  S (46), S (17));
-    redoBtn.setBounds       (S (645), S (23), S (46), S (17));
-    softClipBtn.setBounds   (S (888), S (11), S (54), S (22));
-    settingsBtn.setBounds   (S (946), S (11), S (42), S (22));
+    layerABtn.setBounds     (S (62),  S (10 + kTopMargin), S (28), S (22));
+    layerBBtn.setBounds     (S (94),  S (10 + kTopMargin), S (28), S (22));
+    saveBtn.setBounds       (S (309), S (5 + kTopMargin),  S (46), S (17));
+    undoBtn.setBounds       (S (309), S (23 + kTopMargin), S (46), S (17));
+    prevPresetBtn.setBounds (S (591), S (9 + kTopMargin),  S (20), S (20));
+    nextPresetBtn.setBounds (S (614), S (9 + kTopMargin),  S (20), S (20));
+    initBtn.setBounds       (S (645), S (5 + kTopMargin),  S (46), S (17));
+    redoBtn.setBounds       (S (645), S (23 + kTopMargin), S (46), S (17));
+    softClipBtn.setBounds   (S (888), S (11 + kTopMargin), S (54), S (22));
+    settingsBtn.setBounds   (S (946), S (11 + kTopMargin), S (42), S (22));
 
     // --- Cabecera Fila 2: MAIN | OSC | MSEGs | LFOs | EFFECTS | ARPs | MATRIX | MIDI IN | OUTPUT ---
-    pageMainBtn.setBounds   (S (248), S (56), S (64), S (25));
-    pageOscBtn.setBounds    (S (318), S (56), S (60), S (25));
-    pageMsegBtn.setBounds   (S (384), S (56), S (70), S (25));
-    pageLfoBtn.setBounds    (S (460), S (56), S (62), S (25));
-    pageFxBtn.setBounds     (S (528), S (56), S (78), S (25));
-    pageArpBtn.setBounds    (S (612), S (56), S (62), S (25));
-    pageMatrixBtn.setBounds (S (680), S (56), S (72), S (25));
-    outputVolSlider.setBounds (S (832), S (52), S (152), S (20));
+    pageMainBtn.setBounds   (S (248), S (56 + kTopMargin), S (64), S (25));
+    pageOscBtn.setBounds    (S (318), S (56 + kTopMargin), S (60), S (25));
+    pageMsegBtn.setBounds   (S (384), S (56 + kTopMargin), S (70), S (25));
+    pageLfoBtn.setBounds    (S (460), S (56 + kTopMargin), S (62), S (25));
+    pageFxBtn.setBounds     (S (528), S (56 + kTopMargin), S (78), S (25));
+    pageArpBtn.setBounds    (S (612), S (56 + kTopMargin), S (62), S (25));
+    pageMatrixBtn.setBounds (S (680), S (56 + kTopMargin), S (72), S (25));
+    outputVolSlider.setBounds (S (832), S (52 + kTopMargin), S (152), S (20));
 
     // --- Columna izquierda: ROUTING (10 Effects + 4 ARPs + Knob MIX) ---
     routingFxLabel.setBounds  (S (22), S (102 + kHeaderGain), S (80), S (14));

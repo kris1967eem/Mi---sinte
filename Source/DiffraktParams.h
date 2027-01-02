@@ -501,14 +501,16 @@ public:
             const auto bounds = juce::Rectangle<float> (0.0f, 0.0f, (float) width, (float) height).reduced (0.5f);
             const float corner = 4.5f;
 
-            juce::ColourGradient bg (juce::Colour (0xff111317), 0.0f, 0.0f,
-                                     juce::Colour (0xff16191f), 0.0f, (float) height, false);
+            juce::ColourGradient bg (juce::Colour (0xff101216), 0.0f, 0.0f,
+                                     juce::Colour (0xff171a21), 0.0f, (float) height, false);
             g.setGradientFill (bg);
             g.fillRoundedRectangle (bounds, corner);
 
-            g.setColour (juce::Colour (0xff0c0d10));
+            g.setColour (juce::Colour (0xff343a46));
             g.drawRoundedRectangle (bounds, corner, 1.0f);
-            g.setColour (juce::Colours::white.withAlpha (0.06f));
+            g.setColour (juce::Colours::black.withAlpha (0.45f));
+            g.drawHorizontalLine (1, bounds.getX() + corner * 0.6f, bounds.getRight() - corner * 0.6f);
+            g.setColour (juce::Colours::white.withAlpha (0.09f));
             g.drawHorizontalLine (height - 1, bounds.getX() + corner * 0.6f, bounds.getRight() - corner * 0.6f);
         }
 
