@@ -60,10 +60,7 @@ public:
     void paint (juce::Graphics& g) override
     {
         const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
-        g.setColour (juce::Colour (0xff0b0e16));
-        g.fillRoundedRectangle (bounds, 6.0f);
-        g.setColour (juce::Colour (0xff2a4162));
-        g.drawRoundedRectangle (bounds, 6.0f, 1.1f);
+        diffrakt::drawRecessedScreen (g, bounds, 6.0f);
 
         const int algoIdx = (algoRaw != nullptr)
             ? juce::jlimit (0, fm_synth::kNumAlgorithms - 1, (int) algoRaw->load (std::memory_order_relaxed))
@@ -240,10 +237,7 @@ public:
     void paint (juce::Graphics& g) override
     {
         const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
-        g.setColour (juce::Colour (0xff0a0d15));
-        g.fillRoundedRectangle (bounds, 5.5f);
-        g.setColour (juce::Colour (0xff273d5c));
-        g.drawRoundedRectangle (bounds, 5.5f, 1.0f);
+        diffrakt::drawRecessedScreen (g, bounds, 5.5f);
 
         const auto area = bounds.reduced (10.0f, 10.0f);
         const int algoIdx = (algoRaw != nullptr)
