@@ -271,7 +271,6 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     outputVolSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     outputVolSlider.setColour (juce::Slider::trackColourId, diffrakt::kWarmWhite);
     outputVolSlider.getProperties().set ("warmGlow", true);
-    outputVolSlider.getProperties().set ("fillFromLeft", true);
     addAndMakeVisible (outputVolSlider);
     outputVolAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
         proc.apvts, "volume", outputVolSlider);
@@ -340,9 +339,9 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
     {
         addToPage (0, slotLedBtn[s]);
 
-        slotBtn[s].setFontScale (0.42f);
+        slotBtn[s].setFontScale (0.48f);
         slotBtn[s].setClickingTogglesState (false);
-        slotBtn[s].onClick = [this, s] { selectSlot (s); };
+        slotBtn[s].onClick = [this, s] { clickSlot (s); };
         slotClickListeners[(size_t) s] = std::make_unique<SlotRightClickListener> (*this, s);
         slotBtn[s].addMouseListener (slotClickListeners[(size_t) s].get(), false);
         addToPage (0, slotBtn[s]);
@@ -367,8 +366,19 @@ MiSinteEditor::MiSinteEditor (MiSinteProcessor& p)
 
     addToPage (0, nsNoiseBtn);
     addToPage (0, nsSmpBtn);
-    nsNoiseBtn.onClick = [this] { selectNsSubTab (0); };
-    nsSmpBtn.onClick   = [this] { selectNsSubTab (1); };
+    // Primer clic: selecciona. Clic sobre el seleccionado: enciende / apaga
+    nsNoiseBtn.onClick = [this]
+    {
+        if (isNsTab && nsSubTab == 0) toggleParam ("noise_on");
+        else                          selectNsSubTab (0);
+        refreshSlotButtons();
+    };
+    nsSmpBtn.onClick = [this]
+    {
+        if (isNsTab && nsSubTab == 1) toggleParam ("smp_on");
+        else                          selectNsSubTab (1);
+        refreshSlotButtons();
+    };
 
     addToPage (0, noiseScopeDisplay);
     noiseScopeFreezeBtn.setTooltip ("Congelar / reanudar osciloscopio (0% CPU pausado)");
@@ -1165,35 +1175,80 @@ void MiSinteEditor::showSlotMenu (int slot)
     });
 }
 
+void MiSinteEditor::toggleParam (const juce::String& paramID)
+{
+    if (auto* p = proc.apvts.getParameter (paramID))
+    {
+        p->beginChangeGesture();
+        p->setValueNotifyingHost (p->getValue() > 0.5f ? 0.0f : 1.0f);
+        p->endChangeGesture();
+    }
+}
+
+void MiSinteEditor::clickSlot (int slot)
+{
+    if (slotPopupDown) // el menu del boton derecho ya lo gestiona el listener
+        return;
+
+    if (slot != activeSlot || isNsTab)
+        selectSlot (slot);
+    else if (getSlotOscKind (activeLayer, slot) == diffrakt::OscEmpty)
+        showSlotMenu (slot);
+    else
+        toggleParam (diffrakt::unitPrefix (activeLayer, slot) + "on");
+
+    refreshSlotButtons();
+}
+
+// Vacio: gris con numero. Cargado y encendido: color del oscilador. Apagado: gris con su nombre.
 void MiSinteEditor::refreshSlotButtons()
 {
+    auto isOn = [this] (const juce::String& paramID)
+    {
+        const auto* v = proc.apvts.getRawParameterValue (paramID);
+        return v != nullptr && v->load() > 0.5f;
+    };
+
+    int kinds[diffrakt::kNumSlots] {};
+    bool lit[diffrakt::kNumSlots] {};
+    const bool noiseLit = isOn ("noise_on"), smpLit = isOn ("smp_on");
+
+    juce::int64 signature = activeLayer + 2 * activeSlot + 16 * (isNsTab ? 1 : 0) + 32 * nsSubTab
+                            + 64 * (noiseLit ? 1 : 0) + 128 * (smpLit ? 1 : 0);
     for (int s = 0; s < diffrakt::kNumSlots; ++s)
     {
-        const int kind = getSlotOscKind (activeLayer, s);
-        const bool isEmpty = (kind == diffrakt::OscEmpty);
-        const auto accent = diffrakt::oscAccent (kind);
-        const auto txtCol = accent.getPerceivedBrightness() > 0.55f
-                                ? juce::Colour (0xff0d0f14)
-                                : juce::Colours::white;
-
-        juce::String label = juce::String (s + 1);
-        if (! isEmpty)
-            label << ":" << diffrakt::oscKindShortName (kind);
-        slotBtn[s].setButtonText (label);
-        slotBtn[s].setOnColour (isEmpty ? diffrakt::kWarmWhite : accent,
-                                isEmpty ? juce::Colour (0xff12141a) : txtCol);
-        slotBtn[s].setGlowColour (isEmpty ? diffrakt::kWarmGlow : accent);
-        slotBtn[s].setToggleState (! isNsTab && activeSlot == s, juce::dontSendNotification);
-        slotBtn[s].setTooltip ("Slot " + juce::String (s + 1) + ": " + diffrakt::oscKindShortName (kind)
-                               + " (right-click or press v to change engine)");
-
-        slotDropBtn[s].setOnColour (accent, txtCol);
-        slotDropBtn[s].setToggleState (false, juce::dontSendNotification);
-
-        slotLedBtn[s].setActiveColour (isEmpty ? juce::Colour (0xff3c414d) : accent);
-        slotLedBtn[s].setEnabled (! isEmpty);
-        slotLedBtn[s].setAlpha (isEmpty ? 0.35f : 1.0f);
+        kinds[s] = getSlotOscKind (activeLayer, s);
+        lit[s] = kinds[s] != diffrakt::OscEmpty && isOn (diffrakt::unitPrefix (activeLayer, s) + "on");
+        signature = signature * 32 + (kinds[s] + 2) * 2 + (lit[s] ? 1 : 0);
     }
+    if (signature == generatorSignature)
+        return;
+    generatorSignature = signature;
+
+    for (int s = 0; s < diffrakt::kNumSlots; ++s)
+    {
+        const bool isEmpty = kinds[s] == diffrakt::OscEmpty;
+        const auto accent = diffrakt::oscAccent (kinds[s]);
+        const auto txtCol = accent.getPerceivedBrightness() > 0.55f ? juce::Colour (0xff0d0f14)
+                                                                   : juce::Colours::white;
+
+        slotBtn[s].setButtonText (isEmpty ? juce::String (s + 1)
+                                          : juce::String (diffrakt::oscKindShortName (kinds[s])));
+        slotBtn[s].setOnColour (accent, txtCol);
+        slotBtn[s].setGlowColour (accent);
+        slotBtn[s].setToggleState (lit[s], juce::dontSendNotification);
+        slotBtn[s].getProperties().set ("selected", ! isNsTab && activeSlot == s);
+        slotBtn[s].setTooltip ("Slot " + juce::String (s + 1)
+                               + " | clic: seleccionar, otro clic: on/off | clic derecho: cambiar motor");
+        slotBtn[s].repaint();
+    }
+
+    nsNoiseBtn.setToggleState (noiseLit, juce::dontSendNotification);
+    nsNoiseBtn.getProperties().set ("selected", isNsTab && nsSubTab == 0);
+    nsSmpBtn.setToggleState (smpLit, juce::dontSendNotification);
+    nsSmpBtn.getProperties().set ("selected", isNsTab && nsSubTab == 1);
+    nsNoiseBtn.repaint();
+    nsSmpBtn.repaint();
 }
 
 void MiSinteEditor::selectNsSubTab (int sub)
@@ -1256,8 +1311,6 @@ void MiSinteEditor::rebindActiveUnit()
     layerABtn.setToggleState (activeLayer == 0, juce::dontSendNotification);
     layerBBtn.setToggleState (activeLayer == 1, juce::dontSendNotification);
 
-    nsNoiseBtn.setToggleState (isNs && nsSubTab == 0, juce::dontSendNotification);
-    nsSmpBtn.setToggleState   (isNs && nsSubTab == 1, juce::dontSendNotification);
 
     for (int s = 0; s < diffrakt::kNumSlots; ++s)
     {
@@ -1265,6 +1318,7 @@ void MiSinteEditor::rebindActiveUnit()
         slotOnAttach[s] = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
             proc.apvts, diffrakt::unitPrefix (activeLayer, s) + "on", slotLedBtn[s]);
     }
+    generatorSignature = -1;
     refreshSlotButtons();
     oscVolAttach.reset();
     oscVolAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
@@ -1678,6 +1732,7 @@ void MiSinteEditor::chooseGranularFile()
 
 void MiSinteEditor::timerCallback()
 {
+    refreshSlotButtons();
     const int w     = (waveRaw != nullptr)        ? (int) waveRaw->load() : 0;
     const bool sy   = (syncRaw != nullptr)        && (syncRaw->load() > 0.5f);
     const int m     = (modeRaw != nullptr)        ? (int) modeRaw->load() : 0;
@@ -1956,13 +2011,13 @@ void MiSinteEditor::updateOscVisibility()
     // Slots 1..4 + SMPL + NSE siempre visibles en OSC
     for (int s = 0; s < diffrakt::kNumSlots; ++s)
     {
-        slotLedBtn[s].setVisible  (onOsc);
+        slotLedBtn[s].setVisible  (false);
         slotBtn[s].setVisible     (onOsc);
         slotDropBtn[s].setVisible (onOsc);
     }
-    nsSmpLedBtn.setVisible   (onOsc);
+    nsSmpLedBtn.setVisible   (false);
     nsSmpBtn.setVisible      (onOsc);
-    nsNoiseLedBtn.setVisible (onOsc);
+    nsNoiseLedBtn.setVisible (false);
     nsNoiseBtn.setVisible    (onOsc);
 
     noiseScopeDisplay.setVisible   (onOsc && isNoise);
@@ -2607,17 +2662,17 @@ void MiSinteEditor::paint (juce::Graphics& g)
     }
 
     // Preset display centrado con INIT/REDO a la izquierda y SAVE/UNDO a la derecha
-    const auto presetRect = juce::Rectangle<float> ((float) S (266), (float) S (8), (float) S (282), (float) S (30));
+    const auto presetRect = juce::Rectangle<float> ((float) S (355), (float) S (6), (float) S (280), (float) S (28));
     g.setColour (juce::Colour (0xff0c0d10));
     g.fillRoundedRectangle (presetRect, 6.0f * s);
     g.setColour (juce::Colour (0xff343842));
     g.drawRoundedRectangle (presetRect, 6.0f * s, 1.0f);
     g.setColour (juce::Colours::white.withAlpha (0.86f));
     g.setFont (juce::Font (juce::FontOptions (11.5f * s)));
-    g.drawText ("Default Init", S (278), S (8), S (212), S (30), juce::Justification::centredLeft);
+    g.drawText ("Default Init", S (367), S (6), S (212), S (28), juce::Justification::centredLeft);
 
     // Logo DIFFRAKT reubicado antes de LIMITER / SET
-    drawDiffraktLogo (g, (float) S (834), (float) S (8), 30.0f * s);
+    drawDiffraktLogo (g, (float) S (856), (float) S (8), 30.0f * s);
 
     // Indicador MIDI IN (blanco calido en actividad, gris oscuro inactivo) al lado de OUTPUT
     {
@@ -2761,14 +2816,14 @@ void MiSinteEditor::resized()
     // --- Cabecera Fila 1: VOICES A/B | INIT/REDO | Preset | SAVE/UNDO | DIFFRAKT | LIMITER | SET ---
     layerABtn.setBounds     (S (62),  S (10), S (28), S (22));
     layerBBtn.setBounds     (S (94),  S (10), S (28), S (22));
-    initBtn.setBounds       (S (208), S (5),  S (50), S (17));
-    redoBtn.setBounds       (S (208), S (24), S (50), S (17));
-    prevPresetBtn.setBounds (S (496), S (12), S (22), S (22));
-    nextPresetBtn.setBounds (S (520), S (12), S (22), S (22));
-    saveBtn.setBounds       (S (556), S (5),  S (50), S (17));
-    undoBtn.setBounds       (S (556), S (24), S (50), S (17));
-    softClipBtn.setBounds   (S (852), S (12), S (76), S (22));
-    settingsBtn.setBounds   (S (936), S (12), S (50), S (22));
+    saveBtn.setBounds       (S (300), S (5),  S (46), S (17));
+    undoBtn.setBounds       (S (300), S (23), S (46), S (17));
+    prevPresetBtn.setBounds (S (585), S (9),  S (20), S (20));
+    nextPresetBtn.setBounds (S (609), S (9),  S (20), S (20));
+    initBtn.setBounds       (S (645), S (5),  S (46), S (17));
+    redoBtn.setBounds       (S (645), S (23), S (46), S (17));
+    softClipBtn.setBounds   (S (888), S (11), S (54), S (22));
+    settingsBtn.setBounds   (S (946), S (11), S (42), S (22));
 
     // --- Cabecera Fila 2: MAIN | OSC | MSEGs | LFOs | EFFECTS | ARPs | MATRIX | MIDI IN | OUTPUT ---
     pageMainBtn.setBounds   (S (248), S (56), S (64), S (25));
@@ -2821,16 +2876,9 @@ void MiSinteEditor::resized()
 
     // --- Columna central: 4 slots asignables (1..4) + SMPL + NSE (x = 292, w = 416) ---
     for (int sl = 0; sl < diffrakt::kNumSlots; ++sl)
-    {
-        const int sx = 300 + sl * 70;
-        slotLedBtn[sl].setBounds  (S (sx),      S (90 + kHeaderGain), S (9),  S (18));
-        slotBtn[sl].setBounds     (S (sx + 10), S (89 + kHeaderGain), S (42), S (20));
-        slotDropBtn[sl].setBounds (S (sx + 53), S (89 + kHeaderGain), S (14), S (20));
-    }
-    nsSmpLedBtn.setBounds    (S (584), S (90 + kHeaderGain), S (9),  S (18));
-    nsSmpBtn.setBounds       (S (594), S (89 + kHeaderGain), S (48), S (20));
-    nsNoiseLedBtn.setBounds  (S (646), S (90 + kHeaderGain), S (9),  S (18));
-    nsNoiseBtn.setBounds     (S (656), S (89 + kHeaderGain), S (44), S (20));
+        slotBtn[sl].setBounds (S (354 + sl * 47), S (89 + kHeaderGain), S (43), S (22));
+    nsSmpBtn.setBounds   (S (542), S (89 + kHeaderGain), S (44), S (22));
+    nsNoiseBtn.setBounds (S (589), S (89 + kHeaderGain), S (43), S (22));
     emptyAssignBtn.setBounds (S (432), S (288 + kHeaderGain), S (136), S (24));
 
     // Osciloscopio post-filtro en panel izquierdo NOISE + boton orb congelar/reanudar

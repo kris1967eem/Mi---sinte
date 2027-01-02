@@ -121,6 +121,7 @@ private:
     {
         MiSinteEditor& owner;
         int slotIndex = 0;
+        void mouseDown (const juce::MouseEvent& e) override { owner.slotPopupDown = e.mods.isPopupMenu(); }
         SlotRightClickListener (MiSinteEditor& o, int s) : owner (o), slotIndex (s) {}
         void mouseUp (const juce::MouseEvent& e) override
         {
@@ -133,6 +134,10 @@ private:
     int currentPage = 0;
     int activeLayer = 0;
     int activeSlot = 0;
+    bool slotPopupDown = false;          // el ultimo clic fue con el boton derecho
+    juce::int64 generatorSignature = -1; // evita repintar si nada cambia
+    void toggleParam (const juce::String& paramID);
+    void clickSlot (int slot);
     bool isNsTab = false;
     int activeOscTab = 0;
     int nsSubTab = 0;

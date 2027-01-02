@@ -580,6 +580,12 @@ public:
         g.setColour (on ? halo.brighter (0.45f) : (isOver ? juce::Colour (0xff4b505d) : juce::Colour (0xff353944)));
         g.drawRoundedRectangle (r, corner, 1.0f);
 
+        if ((bool) getProperties().getWithDefault ("selected", false))
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.95f));
+            g.drawRoundedRectangle (r.reduced (0.6f), corner, 1.8f);
+        }
+
         g.setColour (on ? onTextColour : juce::Colours::white.withAlpha (isOver ? 0.92f : 0.68f));
         g.setFont (juce::Font (juce::FontOptions (juce::jmax (8.5f, r.getHeight() * fontScale), juce::Font::bold)));
         g.drawText (getButtonText(), getLocalBounds(), juce::Justification::centred);
