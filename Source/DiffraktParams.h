@@ -191,6 +191,7 @@ struct WtDisplayState
     std::atomic<int>   activeVoices { 0 };
 };
 
+
 class DiffraktLookAndFeel final : public juce::LookAndFeel_V4
 {
 public:
@@ -229,41 +230,70 @@ public:
                            juce::Slider& slider) override
     {
         const float minDim = juce::jmin ((float) width, (float) height);
-        const float r = minDim * 0.41f;
+        const float r = minDim * 0.40f;
         if (r <= 2.0f)
             return;
 
         const float cx = (float) x + (float) width * 0.5f;
-        const float cy = (float) y + (float) height * 0.5f;
+        const float cy = (float) y + (float) height * 0.48f;
         const float angle = rotaryStartAngle + sliderPos * (rotaryEndAngle - rotaryStartAngle);
-        const float thick = juce::jmax (3.2f, r * 0.17f);
+        const float thick = juce::jmax (3.0f, r * 0.16f);
         const bool enabled = slider.isEnabled();
 
         const auto rawFill = slider.findColour (juce::Slider::rotarySliderFillColourId);
         const auto fillCol = enabled ? rawFill : rawFill.withAlpha (0.25f);
 
+        const float outerR = r * 0.77f;
+        const float bezelR = r * 0.68f;
+        const float faceR  = r * 0.64f;
+        const bool isLargeKnob = (minDim >= 56.0f);
+
+        // 1. Sombra profunda proyectada sobre el panel (hacia las 5 en punto)
+        if (isLargeKnob)
+        {
+            for (int s = 10; s >= 1; --s)
+            {
+                const float t  = (float) s / 10.0f;
+                const float sx = cx + outerR * 0.16f * t;
+                const float sy = cy + outerR * 0.44f * t;
+                const float sr = outerR * (0.98f + 0.16f * t);
+                g.setColour (juce::Colours::black.withAlpha (0.14f * (1.15f - t * 0.65f)));
+                g.fillEllipse (sx - sr, sy - sr, sr * 2.0f, sr * 2.0f);
+            }
+        }
+
+        // 2. Anillo inactivo: surco oscuro + color de acento apagado debajo
         juce::Path channelBg;
         channelBg.addCentredArc (cx, cy, r, r, 0.0f, rotaryStartAngle, rotaryEndAngle, true);
-        g.setColour (juce::Colour (0xff060709));
-        g.strokePath (channelBg, juce::PathStrokeType (thick + 2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        g.setColour (juce::Colour (0xff15181e));
+        g.setColour (juce::Colour (0xff07080b).withAlpha (0.85f));
+        g.strokePath (channelBg, juce::PathStrokeType (thick + 1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour (fillCol.withMultipliedBrightness (0.36f).withAlpha (0.55f));
         g.strokePath (channelBg, juce::PathStrokeType (thick, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
+        // 3. Arco LED activo con difusión gradual de 6 capas (sin cortes duros)
         auto drawLedArc = [&] (float a0, float a1)
         {
             juce::Path valArc;
             valArc.addCentredArc (cx, cy, r, r, 0.0f, a0, a1, true);
+
             if (enabled)
             {
-                g.setColour (fillCol.withAlpha (0.28f));
-                g.strokePath (valArc, juce::PathStrokeType (thick * 2.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                for (int gl = 5; gl >= 1; --gl)
+                {
+                    const float gt = (float) gl / 5.0f;
+                    g.setColour (fillCol.withAlpha (0.045f * (1.25f - gt * 0.5f)));
+                    g.strokePath (valArc, juce::PathStrokeType (thick * (1.3f + 2.5f * gt),
+                                  juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                }
             }
-            g.setColour (fillCol.withAlpha (enabled ? 0.96f : 0.30f));
+
+            g.setColour (fillCol.withAlpha (enabled ? 0.95f : 0.30f));
             g.strokePath (valArc, juce::PathStrokeType (thick, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
             if (enabled)
             {
-                g.setColour (fillCol.interpolatedWith (juce::Colours::white, 0.62f));
-                g.strokePath (valArc, juce::PathStrokeType (thick * 0.40f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.setColour (fillCol.interpolatedWith (juce::Colours::white, 0.58f));
+                g.strokePath (valArc, juce::PathStrokeType (thick * 0.46f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             }
         };
 
@@ -279,14 +309,13 @@ public:
             drawLedArc (rotaryStartAngle, angle);
         }
 
-        const bool isLargeKnob = (minDim >= 56.0f);
         if (! isLargeKnob)
         {
             const float innerR = r * 0.62f;
-            g.setColour (juce::Colours::black.withAlpha (0.78f));
-            g.fillEllipse (cx - innerR + 1.5f, cy - innerR + 2.5f, innerR * 2.0f, innerR * 2.0f);
-            juce::ColourGradient centerGrad (juce::Colour (0xff434954), cx - innerR, cy - innerR,
-                                             juce::Colour (0xff121419), cx + innerR, cy + innerR, false);
+            g.setColour (juce::Colours::black.withAlpha (0.80f));
+            g.fillEllipse (cx - innerR + 1.2f, cy - innerR + 2.4f, innerR * 2.0f, innerR * 2.0f);
+            juce::ColourGradient centerGrad (juce::Colour (0xff2e323b), cx - innerR, cy - innerR,
+                                             juce::Colour (0xff0e1014), cx + innerR, cy + innerR, false);
             g.setGradientFill (centerGrad);
             g.fillEllipse (cx - innerR, cy - innerR, innerR * 2.0f, innerR * 2.0f);
             const float dotR = juce::jmax (2.4f, thick * 0.68f);
@@ -297,40 +326,29 @@ public:
             return;
         }
 
-        const float outerR = r * 0.77f;
-        const float bezelR = r * 0.68f;
-        const float faceR  = r * 0.64f;
-
-        for (int s = 6; s >= 1; --s)
-        {
-            const float t = (float) s / 6.0f;
-            const float sx = cx + outerR * 0.24f * t;
-            const float sy = cy + outerR * 0.36f * t;
-            const float sr = outerR * (1.0f + 0.09f * t);
-            g.setColour (juce::Colours::black.withAlpha (0.19f * (1.1f - t * 0.5f)));
-            g.fillEllipse (sx - sr, sy - sr, sr * 2.0f, sr * 2.0f);
-        }
-
-        juce::ColourGradient skirtGrad (juce::Colour (0xff2b2f37), cx - outerR, cy - outerR,
-                                        juce::Colour (0xff090a0d), cx + outerR, cy + outerR, false);
+        // 4. Cuerpo cilíndrico oscuro con estrías moleteadas
+        juce::ColourGradient skirtGrad (juce::Colour (0xff242830), cx - outerR * 0.7f, cy - outerR * 0.8f,
+                                        juce::Colour (0xff08090c), cx + outerR * 0.7f, cy + outerR * 0.8f, false);
         g.setGradientFill (skirtGrad);
         g.fillEllipse (cx - outerR, cy - outerR, outerR * 2.0f, outerR * 2.0f);
 
-        constexpr int kTeeth = 30;
+        constexpr int kTeeth = 32;
         for (int t = 0; t < kTeeth; ++t)
         {
             const float a = angle + (float) t * (juce::MathConstants<float>::twoPi / (float) kTeeth);
             const float cosA = std::cos (a);
             const float sinA = std::sin (a);
-            g.setColour (juce::Colour (0xff040507));
+            g.setColour (juce::Colour (0xff040507).withAlpha (0.90f));
             g.drawLine (cx + bezelR * cosA, cy + bezelR * sinA,
-                        cx + outerR * cosA, cy + outerR * sinA, 1.5f);
+                        cx + outerR * cosA, cy + outerR * sinA, 1.3f);
             g.setColour (juce::Colours::white.withAlpha (0.14f));
-            g.drawLine (cx + bezelR * std::cos (a + 0.05f), cy + bezelR * std::sin (a + 0.05f),
-                        cx + outerR * std::cos (a + 0.05f), cy + outerR * std::sin (a + 0.05f), 0.8f);
+            g.drawLine (cx + bezelR * std::cos (a + 0.045f), cy + bezelR * std::sin (a + 0.045f),
+                        cx + outerR * std::cos (a + 0.045f), cy + outerR * std::sin (a + 0.045f), 0.75f);
         }
 
-        g.setColour (juce::Colour (0xff060709));
+
+        // 5. Garganta negra y tapa metálica oscura torneada
+        g.setColour (juce::Colour (0xff050608));
         g.fillEllipse (cx - bezelR, cy - bezelR, bezelR * 2.0f, bezelR * 2.0f);
 
         {
@@ -339,61 +357,89 @@ public:
             clipCircle.addEllipse (cx - faceR, cy - faceR, faceR * 2.0f, faceR * 2.0f);
             g.reduceClipRegion (clipCircle);
 
-            juce::ColourGradient baseMetal (juce::Colour (0xff343841), cx - faceR, cy - faceR,
-                                            juce::Colour (0xff15171c), cx + faceR, cy + faceR, false);
+            // Metal grafito oscuro
+            juce::ColourGradient baseMetal (juce::Colour (0xff262931), cx - faceR, cy - faceR,
+                                            juce::Colour (0xff0e1014), cx + faceR, cy + faceR, false);
             g.setGradientFill (baseMetal);
             g.fillEllipse (cx - faceR, cy - faceR, faceR * 2.0f, faceR * 2.0f);
 
-            const float lightAngles[2] = { -0.58f, 2.56f };
-            for (float la : lightAngles)
+            // Haces cónicos de luz especular (eje 10:30 -> 4:30)
+            const float lightAngles[2] = { -0.78f, 2.36f };
+            for (int idx = 0; idx < 2; ++idx)
             {
+                const float la = lightAngles[idx];
+                const float peakAlpha = (idx == 0) ? 0.34f : 0.22f;
                 juce::Path specularCone;
                 specularCone.startNewSubPath (cx, cy);
                 specularCone.addArc (cx - faceR * 1.3f, cy - faceR * 1.3f, faceR * 2.6f, faceR * 2.6f,
-                                     la - 0.34f, la + 0.34f, false);
+                                     la - 0.36f, la + 0.36f, false);
                 specularCone.closeSubPath();
 
-                juce::ColourGradient specGrad (juce::Colours::white.withAlpha (0.04f), cx, cy,
-                                               juce::Colours::white.withAlpha (0.28f),
+                juce::ColourGradient specGrad (juce::Colours::white.withAlpha (0.03f), cx, cy,
+                                               juce::Colours::white.withAlpha (peakAlpha),
                                                cx + std::cos (la - juce::MathConstants<float>::halfPi) * faceR,
                                                cy + std::sin (la - juce::MathConstants<float>::halfPi) * faceR, false);
                 g.setGradientFill (specGrad);
                 g.fillPath (specularCone);
             }
 
-            const float darkAngles[2] = { 0.98f, 4.12f };
+            // Conos de sombra profunda
+            const float darkAngles[2] = { 0.78f, 3.92f };
             for (float da : darkAngles)
             {
                 juce::Path shadowCone;
                 shadowCone.startNewSubPath (cx, cy);
                 shadowCone.addArc (cx - faceR * 1.3f, cy - faceR * 1.3f, faceR * 2.6f, faceR * 2.6f,
-                                     da - 0.45f, da + 0.45f, false);
+                                     da - 0.48f, da + 0.48f, false);
                 shadowCone.closeSubPath();
-                g.setColour (juce::Colours::black.withAlpha (0.36f));
+                g.setColour (juce::Colours::black.withAlpha (0.44f));
                 g.fillPath (shadowCone);
             }
         }
 
-        juce::ColourGradient chamfer (juce::Colours::white.withAlpha (0.62f), cx - faceR * 0.7f, cy - faceR * 0.7f,
-                                      juce::Colour (0xff1a1d24), cx + faceR * 0.7f, cy + faceR * 0.7f, false);
+        // 6. Bisel plateado con brillo intenso entre las 10 y las 11 en punto
+        juce::ColourGradient chamfer (juce::Colours::white.withAlpha (0.85f), cx - faceR * 0.72f, cy - faceR * 0.72f,
+                                      juce::Colour (0xff121419), cx + faceR * 0.72f, cy + faceR * 0.72f, false);
+        chamfer.addColour (0.35, juce::Colours::white.withAlpha (0.24f));
         g.setGradientFill (chamfer);
         g.drawEllipse (cx - faceR, cy - faceR, faceR * 2.0f, faceR * 2.0f, 1.45f);
 
+        // Destello localizado entre las 10 y las 11 en punto en el borde exterior y la tapa
+        {
+            juce::Path rimHighlight;
+            rimHighlight.addCentredArc (cx, cy, outerR - 0.5f, outerR - 0.5f, 0.0f, -1.15f, -0.35f, true);
+            g.setColour (juce::Colours::white.withAlpha (0.42f));
+            g.strokePath (rimHighlight, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+            juce::Path capHighlight;
+            capHighlight.addCentredArc (cx, cy, faceR, faceR, 0.0f, -1.15f, -0.35f, true);
+            g.setColour (juce::Colours::white.withAlpha (0.72f));
+            g.strokePath (capHighlight, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+
+        // 7. Puntero luminoso amarillo/ámbar con halo difuso (igual que el anillo)
         const float dirX = std::cos (angle - juce::MathConstants<float>::halfPi);
         const float dirY = std::sin (angle - juce::MathConstants<float>::halfPi);
-        const float perpX = -dirY;
-        const float perpY = dirX;
-        const float sx1 = cx + dirX * (faceR * 0.30f);
-        const float sy1 = cy + dirY * (faceR * 0.30f);
+        const float sx1 = cx + dirX * (faceR * 0.28f);
+        const float sy1 = cy + dirY * (faceR * 0.28f);
         const float sx2 = cx + dirX * (faceR * 0.90f);
         const float sy2 = cy + dirY * (faceR * 0.90f);
-        const float slotW = juce::jmax (2.0f, r * 0.08f);
+        const float slotW = juce::jmax (2.2f, r * 0.088f);
 
-        g.setColour (juce::Colour (0xff050608));
-        g.drawLine (sx1 + perpX * 0.8f, sy1 + perpY * 0.8f, sx2 + perpX * 0.8f, sy2 + perpY * 0.8f, slotW * 1.35f);
-
-        g.setColour (enabled ? juce::Colour (0xfff4f7ff) : juce::Colour (0xff666e7d));
-        g.drawLine (sx1, sy1, sx2, sy2, slotW * 0.82f);
+        if (enabled)
+        {
+            g.setColour (fillCol.withAlpha (0.16f));
+            g.drawLine (sx1, sy1, sx2, sy2, slotW * 2.8f);
+            g.setColour (fillCol.withAlpha (0.34f));
+            g.drawLine (sx1, sy1, sx2, sy2, slotW * 1.8f);
+        }
+        g.setColour (fillCol.withAlpha (enabled ? 0.96f : 0.35f));
+        g.drawLine (sx1, sy1, sx2, sy2, slotW);
+        if (enabled)
+        {
+            g.setColour (fillCol.interpolatedWith (juce::Colours::white, 0.55f));
+            g.drawLine (sx1, sy1, sx2, sy2, slotW * 0.45f);
+        }
     }
 
     int getSliderThumbRadius (juce::Slider& slider) override
@@ -464,6 +510,7 @@ public:
         g.setColour (diffrakt::kWarmWhite.withAlpha (0.68f));
         g.drawVerticalLine (juce::roundToInt (px), thumbRect.getY() + 3.0f, thumbRect.getBottom() - 3.0f);
     }
+
 
     void drawComboBox (juce::Graphics& g, int width, int height, bool,
                        int, int, int, int, juce::ComboBox& box) override
@@ -656,5 +703,6 @@ private:
     bool hasCustomGlow = false;
     float fontScale = 0.50f;
 };
+
 
 
