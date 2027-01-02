@@ -86,12 +86,14 @@ namespace arp_ui
 
     inline void drawGlassFrame (juce::Graphics& g, juce::Rectangle<float> r, float radius = 6.0f)
     {
-        juce::ColourGradient bg (juce::Colour (0xff11141b), r.getX(), r.getY(),
-                                 juce::Colour (0xff171b24), r.getX(), r.getBottom(), false);
+        juce::ColourGradient bg (juce::Colour (0xff101216), r.getX(), r.getY(),
+                                 juce::Colour (0xff14171c), r.getX(), r.getBottom(), false);
         g.setGradientFill (bg);
         g.fillRoundedRectangle (r, radius);
-        g.setColour (juce::Colour (0xff2d3340));
+        g.setColour (juce::Colour (0xff090a0d));
         g.drawRoundedRectangle (r.reduced (0.5f), radius, 1.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.06f));
+        g.drawHorizontalLine (juce::roundToInt (r.getBottom() + 0.5f), r.getX() + radius * 0.7f, r.getRight() - radius * 0.7f);
     }
 
     // =========================================================================
